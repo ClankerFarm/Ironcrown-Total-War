@@ -17,13 +17,16 @@ if(NOT EXISTS "${MFMTW_LIFTED_DIR}/table.cpp")
 endif()
 
 recomp_add_lifted(mfmtw_lifted "${MFMTW_LIFTED_DIR}")
-add_executable(mod_for_mac_tw src/main.cpp src/hle_compat.cpp src/shader_asm.cpp $<TARGET_OBJECTS:mfmtw_lifted>)
+# SDL3 for the host cursor (src/hle_compat.cpp); the same package x86recomp uses.
+find_package(SDL3 REQUIRED CONFIG)
+add_executable(mod_for_mac_tw src/main.cpp src/hle_compat.cpp src/shader_asm.cpp src/cursor_files.cpp $<TARGET_OBJECTS:mfmtw_lifted>)
 target_compile_features(mod_for_mac_tw PRIVATE cxx_std_20)
 
 # Register the platform/media HLE modules used by this PE. Steamworks and
 # several legacy utility DLLs are not implemented here yet; the import audit
 # and first runtime report will identify the exact compatibility work needed.
 target_link_libraries(mod_for_mac_tw PRIVATE
+  SDL3::SDL3
   recomp_runtime
   recomp_d3d9
   recomp_d3d8

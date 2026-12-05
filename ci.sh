@@ -28,3 +28,8 @@ trap 'rm -rf "$out"' EXIT
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
   native-port/src/shader_asm.cpp native-port/tests/shader_asm_test.cpp -o "$out/shader_asm_test"
 "$out/shader_asm_test"
+
+echo "== cursor file decoder unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
+  native-port/src/cursor_files.cpp native-port/tests/cursor_files_test.cpp -o "$out/cursor_files_test"
+"$out/cursor_files_test"

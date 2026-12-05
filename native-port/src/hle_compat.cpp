@@ -3,7 +3,11 @@
 #include "runtime/hle/win32.h"
 #include "runtime/log.h"
 #include "runtime/runtime.h"
+#include "cursor_files.h"
 #include "shader_asm.h"
+
+#include <SDL3/SDL.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <array>
@@ -12,6 +16,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -740,6 +747,9 @@ uint32_t FindImageResource(uint32_t type, uint32_t id, uint32_t* size) {
 }
 }  // namespace
 
+// A cursor file LoadImageA decoded (defined with the cursor code below).
+const mfmtw::CursorImage* FileCursorImage(uint32_t handle);
+
 // (hIcon, piconinfo)
 HLE("user32.dll", GetIconInfo, 2) {
   using namespace recomp;
@@ -749,7 +759,14 @@ HLE("user32.dll", GetIconInfo, 2) {
   bool cursor = (handle >> 16) == 1, icon = (handle >> 16) == 2;
   const uint32_t id = handle & 0xFFFF;
   uint32_t width = 32, height = 32, bpp = 1, hot_x = 0, hot_y = 0;
-  if ((handle >> 16) == 4 && id < g_created_icons.size()) {
+  if (const mfmtw::CursorImage* file = FileCursorImage(handle)) {
+    icon = false;
+    width = file->frames[0].width;
+    height = file->frames[0].height;
+    bpp = 32;
+    hot_x = file->hot_x;
+    hot_y = file->hot_y;
+  } else if ((handle >> 16) == 4 && id < g_created_icons.size()) {
     const CreatedIcon& made = g_created_icons[id];
     icon = made.icon;
     width = made.width;
@@ -876,13 +893,136 @@ HLE("user32.dll", CreateIconIndirect, 1) {
 
 HLE("user32.dll", DestroyCursor, 1) { return 1; }
 
-// Upstream's SetCursor, plus the current cursor for GetCursor.
+// ---- The game's own cursor files as the host cursor ------------------------
+// medieval2.exe loads data/cursors/*.cur|.ani with LoadImageA
+// (LR_LOADFROMFILE; TESTW overrides arrow, pressed, enabled, sandwatch...)
+// and switches them with SetCursor, relying on Windows to draw them. Here
+// they are decoded (src/cursor_files.cpp) and shown as the SDL/macOS cursor,
+// animated ones as SDL animated cursors, scaled by how much larger the game's
+// screen is shown than its resolution (so the cursor keeps the proportion it
+// has on Windows). SetCursor(NULL) hides the cursor, as on Windows; handles
+// that are not cursor files show the system arrow.
+namespace {
+struct FileCursor {
+  mfmtw::CursorImage image;
+  SDL_Cursor* sdl = nullptr;
+  int scale_percent = 0;  // the scale `sdl` was made at
+};
+std::map<uint32_t, FileCursor> g_file_cursors;
+uint32_t g_next_image_handle = 0x00030000u;  // upstream LoadImageA's numbering
+
+// The game screen's on-screen scale: window height / the game's screen
+// height (GetSystemMetrics(SM_CYSCREEN) as the game sees it).
+int CursorScalePercent(recomp::Ctx& c) {
+  SDL_Window* window = SDL_GetMouseFocus();
+  if (!window) window = SDL_GetKeyboardFocus();
+  int ww = 0, wh = 0;
+  if (!window || !SDL_GetWindowSize(window, &ww, &wh) || wh <= 0) return 100;
+  const uint32_t screen_h =
+      uint32_t(recomp::CallGuest(c, recomp::hle::ThunkFor("user32.dll", "GetSystemMetrics"), {1}));
+  if (!screen_h) return 100;
+  return std::clamp(int(std::lround(100.0 * wh / screen_h)), 100, 400);
+}
+
+SDL_Surface* FrameSurface(const mfmtw::CursorFrame& f, int scale_percent) {
+  SDL_Surface* src = SDL_CreateSurface(int(f.width), int(f.height), SDL_PIXELFORMAT_RGBA32);
+  if (!src) return nullptr;
+  for (uint32_t y = 0; y < f.height; ++y)
+    std::memcpy(static_cast<uint8_t*>(src->pixels) + size_t(y) * size_t(src->pitch),
+                f.rgba.data() + size_t(y) * f.width * 4, size_t(f.width) * 4);
+  if (scale_percent == 100) return src;
+  SDL_Surface* scaled = SDL_ScaleSurface(src, int(f.width) * scale_percent / 100,
+                                         int(f.height) * scale_percent / 100, SDL_SCALEMODE_LINEAR);
+  SDL_DestroySurface(src);
+  return scaled;
+}
+
+SDL_Cursor* MakeSdlCursor(const mfmtw::CursorImage& image, int scale_percent) {
+  const int hx = int(image.hot_x) * scale_percent / 100, hy = int(image.hot_y) * scale_percent / 100;
+  std::vector<SDL_CursorFrameInfo> frames;
+  for (const mfmtw::CursorFrame& f : image.frames) {
+    SDL_Surface* surface = FrameSurface(f, scale_percent);
+    if (!surface) break;
+    frames.push_back({surface, f.duration_ms});
+  }
+  SDL_Cursor* cursor = nullptr;
+  if (frames.size() == image.frames.size() && !frames.empty())
+    cursor = frames.size() == 1 ? SDL_CreateColorCursor(frames[0].surface, hx, hy)
+                                : SDL_CreateAnimatedCursor(frames.data(), int(frames.size()), hx, hy);
+  for (SDL_CursorFrameInfo& f : frames) SDL_DestroySurface(f.surface);
+  if (!cursor) recomp::WarnF("cursor: SDL cursor not created: %s\n", SDL_GetError());
+  return cursor;
+}
+
+void ShowGameCursor(recomp::Ctx& c, uint32_t handle) {
+  if (!(SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO)) return;
+  if (!handle) {
+    SDL_HideCursor();
+    return;
+  }
+  SDL_Cursor* cursor = SDL_GetDefaultCursor();
+  auto it = g_file_cursors.find(handle);
+  if (it != g_file_cursors.end()) {
+    const int scale = CursorScalePercent(c);
+    if (!it->second.sdl || it->second.scale_percent != scale) {
+      if (it->second.sdl) SDL_DestroyCursor(it->second.sdl);
+      it->second.sdl = MakeSdlCursor(it->second.image, scale);
+      it->second.scale_percent = scale;
+    }
+    if (it->second.sdl) cursor = it->second.sdl;
+  }
+  if (cursor && SDL_GetCursor() != cursor) SDL_SetCursor(cursor);
+  SDL_ShowCursor();
+}
+}  // namespace
+
+const mfmtw::CursorImage* FileCursorImage(uint32_t handle) {
+  auto it = g_file_cursors.find(handle);
+  return it == g_file_cursors.end() || it->second.image.frames.empty() ? nullptr : &it->second.image;
+}
+
+// (hCursor): the previous cursor, as Windows returns it.
 HLE("user32.dll", SetCursor, 1) {
   const uint32_t old = g_current_cursor;
   g_current_cursor = uint32_t(recomp::hle::Arg(c, 0));
+  ShowGameCursor(c, g_current_cursor);
   return old;
 }
 HLE("user32.dll", GetCursor, 0) { return g_current_cursor; }
+
+// (hInst, name, type, cx, cy, fuLoad): upstream's LoadImageA (opaque
+// handles; a file must exist), plus decoding cursor and icon files.
+HLE("user32.dll", LoadImageA, 6) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t name = uint32_t(Arg(c, 1)), type = uint32_t(Arg(c, 2)), flags = uint32_t(Arg(c, 5));
+  if (flags & 0x10) {  // LR_LOADFROMFILE
+    const std::string guest_path = GStr(name);
+    const std::string path = HostPath(guest_path);
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+      SetLastError(2);  // ERROR_FILE_NOT_FOUND
+      return 0;
+    }
+    const uint32_t handle = g_next_image_handle += 0x10;
+    if (type == 1 || type == 2) {  // IMAGE_ICON, IMAGE_CURSOR
+      std::ifstream in(path, std::ios::binary);
+      const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      FileCursor cursor;
+      std::string error;
+      if (mfmtw::DecodeCursorFile(bytes, &cursor.image, &error))
+        g_file_cursors[handle] = std::move(cursor);
+      else
+        WarnF("LoadImageA(%s): cursor not decoded (%s); the system arrow stands in\n",
+              guest_path.c_str(), error.c_str());
+    }
+    return handle;
+  }
+  if (type == 1) return 0x00020000u | (name & 0xFFFF);
+  if (type == 2) return 0x00010000u | (name & 0xFFFF);
+  WarnF("LoadImageA: bitmap resource %X not read; returning a handle\n", name);
+  return g_next_image_handle += 0x10;
+}
 
 // (hInstance, uID, lpBuffer, cchBufferMax) from the main image's RT_STRING
 // tables: block uID / 16 + 1 holds 16 counted UTF-16 strings.
