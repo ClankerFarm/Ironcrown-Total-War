@@ -16,4 +16,12 @@ every launch result or fix.
   (`native-port/out/`); never modify the user's game install or the TESTW
   folder; game launches open windows on the user's screen.
 
-Følg ClankerFarm-standarden (skill: clankerfarm-standard).
+Følg ClankerFarm-standarden. Pluginen `clanker-workflow` laster arbeidsvanene inn i starten av
+hver økt:
+https://github.com/ClankerFarm/clanker-farm-standard/blob/main/plugins/clanker-workflow/arbeidsvaner.md
+
+Kort:
+- Spør før push til `main`, merge, sletting, endring av innstillinger og publisering.
+- Commit og push bare når du blir bedt om det; lag gren først hvis du står på `main`.
+- Aldri hemmeligheter eller ekte persondata i repo, kommandoer eller svar. Testdata er oppdiktet.
+- Les tilstanden tilbake etter en endring.
