@@ -54,6 +54,11 @@ custom cursor that can also leave the window without quitting):
   warnings or fatals. NOT yet seen by eye: the cursor over the game (needs
   the user's real pointer over the window).
 
+- build-native.sh: when any patch in native-port/patches is not applied
+  (new or updated, e.g. after `git pull`), it resets the managed x86recomp
+  checkout to the pin and applies all patches in order (verified with an
+  outdated copy). GitHub CI green on 8c012ff, 7a224f6, 7478f00, 301a8c5.
+
 Latest port state: TESTW main menu renders; user reached campaign loading;
 last fix (patch 0006, lenient DDS header) awaits the user's next run.
 
