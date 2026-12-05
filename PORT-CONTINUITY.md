@@ -24,6 +24,12 @@ to `../TESTW-launcher-git-history.git`; the new repo history starts from the
 GitHub README commit. Commit identity: Jacob Bergfald
 <jacber01@users.noreply.github.com> (repo-local config).
 
+First push: commit 8c012ff on main (fast-forward over the GitHub README
+commit 48b463c); GitHub CI (`ci`, macos-15) passed on it. Renamed build
+verified locally: full rebuild 138,235 functions, arm64, TESTW smoke run
+reached its menu movie with no fatal. Workflow from here: work in this
+checkout, `./ci.sh`, commit, push (ask the user first; ClankerFarm rules).
+
 `Update.command` (double-click): `git pull --ff-only` + incremental
 `build-native.sh`, prints the new commits; requested via the user's side chat
 so they can test changes without re-downloading. Later option (not done): a
