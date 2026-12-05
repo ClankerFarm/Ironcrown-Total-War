@@ -1,0 +1,1145 @@
+#include "runtime/hle/hle.h"
+#include "runtime/hle/kernel32_state.h"
+#include "runtime/hle/win32.h"
+#include "runtime/log.h"
+#include "runtime/runtime.h"
+#include "shader_asm.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+uint32_t SteamClientObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(21 * 4, true);
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+    Wr32(vtable + 0x50,
+         ThunkFor("steam_api.dll", "ISteamClient::SetWarningMessageHook"));
+  }
+  return object;
+}
+
+uint32_t SteamUserObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(3 * 4, true);
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+    Wr32(vtable + 0x04, ThunkFor("steam_api.dll", "ISteamUser::BLoggedOn"));
+    Wr32(vtable + 0x08, ThunkFor("steam_api.dll", "ISteamUser::GetSteamID"));
+  }
+  return object;
+}
+
+}  // namespace
+
+// The user wants the single-player game to work without a Steam client.
+// This is an explicit offline identity shim, not a Steam implementation:
+// no authentication, callback event delivery, networking, ownership checks,
+// or multiplayer.
+HLE("steam_api.dll", SteamAPI_RestartAppIfNecessary, recomp::hle::kCdecl) {
+  return 0;
+}
+
+HLE("steam_api.dll", SteamAPI_Init, 0) { return 1; }
+HLE("steam_api.dll", SteamAPI_RunCallbacks, 0) { return 0; }
+HLE("steam_api.dll", SteamAPI_Shutdown, 0) { return 0; }
+HLE("steam_api.dll", SteamClient, 0) { return SteamClientObject(); }
+HLE("steam_api.dll", SteamUser, 0) { return SteamUserObject(); }
+
+// Accept Steam listener registration for offline single-player startup. With
+// no Steam event source, RunCallbacks intentionally dispatches no guest events.
+HLE("steam_api.dll", SteamAPI_RegisterCallback, recomp::hle::kCdecl) { return 0; }
+HLE("steam_api.dll", SteamAPI_UnregisterCallback, recomp::hle::kCdecl) { return 0; }
+HLE("steam_api.dll", SteamAPI_RegisterCallResult, recomp::hle::kCdecl) { return 0; }
+HLE("steam_api.dll", SteamAPI_UnregisterCallResult, recomp::hle::kCdecl) { return 0; }
+
+// The lifted EXE invokes these ISteam* methods via MSVC __thiscall (this in
+// ECX, callee cleans stack arguments). Both SetWarningMessageHook and
+// GetSteamID take one stack dword (verified in f_00EB20B0), so nargs = 1.
+HLE_NAMED("steam_api.dll", "ISteamClient::SetWarningMessageHook",
+          SteamClient_SetWarningMessageHook, 1) {
+  return 0;
+}
+
+HLE_NAMED("steam_api.dll", "ISteamUser::BLoggedOn", SteamUser_BLoggedOn, 0) {
+  return 1;
+}
+
+// The x86 caller passes the non-trivial CSteamID return buffer on its stack
+// and expects callee cleanup (__thiscall, 1 stack arg).
+// Use a stable, synthetic local ID; it carries no online account authority.
+HLE_NAMED("steam_api.dll", "ISteamUser::GetSteamID", SteamUser_GetSteamID, 1) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  recomp::Wr32(out, 0x00000001u);
+  recomp::Wr32(out + 4, 0x01100001u);
+  return out;
+}
+
+namespace {
+
+using Matrix = std::array<float, 16>;
+using Plane = std::array<float, 4>;
+
+Matrix ReadMatrix(uint32_t address) {
+  Matrix value;
+  std::memcpy(value.data(), recomp::GPtr(address), sizeof(value));
+  return value;
+}
+
+void WriteMatrix(uint32_t address, const Matrix& value) {
+  std::memcpy(recomp::GPtr(address), value.data(), sizeof(value));
+}
+
+Plane ReadPlane(uint32_t address) {
+  Plane value;
+  std::memcpy(value.data(), recomp::GPtr(address), sizeof(value));
+  return value;
+}
+
+void WritePlane(uint32_t address, const Plane& value) {
+  std::memcpy(recomp::GPtr(address), value.data(), sizeof(value));
+}
+
+float FloatArg(const recomp::Ctx& c, int index) {
+  const uint32_t bits = uint32_t(recomp::hle::Arg(c, index));
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+
+bool Invert(const Matrix& input, Matrix* output, double* determinant) {
+  double a[4][8]{};
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) a[row][col] = input[row * 4 + col];
+    a[row][row + 4] = 1.0;
+  }
+  double det = 1.0;
+  for (int col = 0; col < 4; ++col) {
+    int pivot = col;
+    for (int row = col + 1; row < 4; ++row)
+      if (std::abs(a[row][col]) > std::abs(a[pivot][col])) pivot = row;
+    if (a[pivot][col] == 0.0) {
+      if (determinant) *determinant = 0.0;
+      return false;
+    }
+    if (pivot != col) {
+      for (int j = 0; j < 8; ++j) std::swap(a[pivot][j], a[col][j]);
+      det = -det;
+    }
+    const double scale = a[col][col];
+    det *= scale;
+    for (int j = 0; j < 8; ++j) a[col][j] /= scale;
+    for (int row = 0; row < 4; ++row) {
+      if (row == col) continue;
+      const double factor = a[row][col];
+      for (int j = 0; j < 8; ++j) a[row][j] -= factor * a[col][j];
+    }
+  }
+  if (determinant) *determinant = det;
+  for (int row = 0; row < 4; ++row)
+    for (int col = 0; col < 4; ++col)
+      (*output)[row * 4 + col] = float(a[row][col + 4]);
+  return true;
+}
+
+}  // namespace
+
+// D3DX row-major matrices use row vectors; preserve the input before writing
+// so in-place transposes and reflections are valid.
+HLE("d3dx9_30.dll", D3DXMatrixTranspose, 2) {
+  const Matrix input = ReadMatrix(uint32_t(recomp::hle::Arg(c, 1)));
+  Matrix output;
+  for (int row = 0; row < 4; ++row)
+    for (int col = 0; col < 4; ++col) output[row * 4 + col] = input[col * 4 + row];
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  WriteMatrix(out, output);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixInverse, 3) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  const Matrix input = ReadMatrix(uint32_t(recomp::hle::Arg(c, 2)));
+  Matrix output;
+  double determinant = 0.0;
+  const bool invertible = Invert(input, &output, &determinant);
+  if (const uint32_t det = uint32_t(recomp::hle::Arg(c, 1))) {
+    const float det32 = float(determinant);
+    std::memcpy(recomp::GPtr(det), &det32, sizeof(det32));
+  }
+  if (!invertible) return 0;
+  WriteMatrix(out, output);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixOrthoOffCenterLH, 7) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  const float left = FloatArg(c, 1), right = FloatArg(c, 2);
+  const float bottom = FloatArg(c, 3), top = FloatArg(c, 4);
+  const float zn = FloatArg(c, 5), zf = FloatArg(c, 6);
+  Matrix m{};
+  m[0] = 2.0f / (right - left);
+  m[5] = 2.0f / (top - bottom);
+  m[10] = 1.0f / (zf - zn);
+  m[12] = (left + right) / (left - right);
+  m[13] = (top + bottom) / (bottom - top);
+  m[14] = zn / (zn - zf);
+  m[15] = 1.0f;
+  WriteMatrix(out, m);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixPerspectiveFovLH, 5) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  const float fov = FloatArg(c, 1), aspect = FloatArg(c, 2);
+  const float zn = FloatArg(c, 3), zf = FloatArg(c, 4);
+  const float y = 1.0f / std::tan(fov * 0.5f);
+  Matrix m{};
+  m[0] = y / aspect;
+  m[5] = y;
+  m[10] = zf / (zf - zn);
+  m[11] = 1.0f;
+  m[14] = zn * zf / (zn - zf);
+  WriteMatrix(out, m);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixPerspectiveOffCenterLH, 7) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  const float left = FloatArg(c, 1), right = FloatArg(c, 2);
+  const float bottom = FloatArg(c, 3), top = FloatArg(c, 4);
+  const float zn = FloatArg(c, 5), zf = FloatArg(c, 6);
+  Matrix m{};
+  m[0] = 2.0f * zn / (right - left);
+  m[5] = 2.0f * zn / (top - bottom);
+  m[8] = (left + right) / (left - right);
+  m[9] = (top + bottom) / (bottom - top);
+  m[10] = zf / (zf - zn);
+  m[11] = 1.0f;
+  m[14] = zn * zf / (zn - zf);
+  WriteMatrix(out, m);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixReflect, 2) {
+  Plane p = ReadPlane(uint32_t(recomp::hle::Arg(c, 1)));
+  // Per D3DX9 spec, D3DXMatrixReflect normalizes the input plane before
+  // constructing the reflection matrix.
+  const float length = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+  if (length != 0.0f) {
+    for (float& component : p) component /= length;
+  }
+  Matrix m{};
+  for (int row = 0; row < 3; ++row)
+    for (int col = 0; col < 3; ++col)
+      m[row * 4 + col] = (row == col ? 1.0f : 0.0f) - 2.0f * p[row] * p[col];
+  m[12] = -2.0f * p[0] * p[3];
+  m[13] = -2.0f * p[1] * p[3];
+  m[14] = -2.0f * p[2] * p[3];
+  m[15] = 1.0f;
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  WriteMatrix(out, m);
+  return out;
+}
+
+HLE("d3dx9_30.dll", D3DXPlaneNormalize, 2) {
+  Plane p = ReadPlane(uint32_t(recomp::hle::Arg(c, 1)));
+  const float length = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+  if (length != 0.0f)
+    for (float& component : p) component /= length;
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  WritePlane(out, p);
+  return out;
+}
+
+// Per D3DX9 spec (and verified at the lifted caller in gen_059.cpp, which
+// passes Transpose(Inverse(Transpose(M)))), D3DXPlaneTransform multiplies the
+// plane row-vector directly by the supplied inverse-transpose matrix pM.
+HLE("d3dx9_30.dll", D3DXPlaneTransform, 3) {
+  const Plane p = ReadPlane(uint32_t(recomp::hle::Arg(c, 1)));
+  const Matrix m = ReadMatrix(uint32_t(recomp::hle::Arg(c, 2)));
+  Plane transformed{};
+  for (int col = 0; col < 4; ++col) {
+    for (int row = 0; row < 4; ++row) {
+      transformed[col] += p[row] * m[row * 4 + col];
+    }
+  }
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  WritePlane(out, transformed);
+  return out;
+}
+
+// Medieval II imports D3DX 9.30, while the pinned runtime registers its
+// compatible implementations under D3DX 9.35. Forward only the two matrix
+// routines that are both implemented upstream and referenced by the game's
+// reachable static call graph. Unsupported exports remain loud runtime gaps.
+HLE("d3dx9_30.dll", D3DXMatrixLookAtLH, 4) {
+  return recomp::CallGuest(c,
+                           recomp::hle::ThunkFor("d3dx9_35.dll", "D3DXMatrixLookAtLH"),
+                           {recomp::hle::Arg(c, 0), recomp::hle::Arg(c, 1),
+                            recomp::hle::Arg(c, 2), recomp::hle::Arg(c, 3)});
+}
+
+HLE("d3dx9_30.dll", D3DXMatrixOrthoLH, 5) {
+  return recomp::CallGuest(c,
+                           recomp::hle::ThunkFor("d3dx9_35.dll", "D3DXMatrixOrthoLH"),
+                           {recomp::hle::Arg(c, 0), recomp::hle::Arg(c, 1),
+                            recomp::hle::Arg(c, 2), recomp::hle::Arg(c, 3),
+                            recomp::hle::Arg(c, 4)});
+}
+
+namespace {
+
+uint32_t WriteWidePathOut(uint32_t buf, uint32_t cap, const std::u16string& w) {
+  if (!buf || cap < w.size() + 1) return uint32_t(w.size() + 1);
+  for (size_t i = 0; i < w.size(); ++i) recomp::Wr16(buf + 2u * uint32_t(i), w[i]);
+  recomp::Wr16(buf + 2u * uint32_t(w.size()), 0);
+  return uint32_t(w.size());
+}
+
+std::vector<std::string> SplitPathParts(std::string s) {
+  std::replace(s.begin(), s.end(), '/', '\\');
+  std::vector<std::string> parts;
+  size_t i = 0;
+  while (i < s.size()) {
+    while (i < s.size() && s[i] == '\\') ++i;
+    size_t j = i;
+    while (j < s.size() && s[j] != '\\') ++j;
+    if (j > i) parts.push_back(s.substr(i, j - i));
+    i = j;
+  }
+  return parts;
+}
+
+bool EqIgnoreCase(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+// ---- Win32 startup / window / wide-CRT shims -------------------------------
+
+HLE("user32.dll", RegisterClassExW, 1) {
+  const uint32_t wc = uint32_t(recomp::hle::Arg(c, 0));
+  if (!wc || recomp::Rd32(wc) != 48u) {  // sizeof(WNDCLASSEXW)
+    recomp::hle::SetLastError(recomp::win32::kErrorInvalidParameter);
+    return 0;
+  }
+  // WNDCLASSEXW matches WNDCLASSW layout starting 4 bytes past cbSize.
+  return recomp::CallGuest(c, recomp::hle::ThunkFor("user32.dll", "RegisterClassW"),
+                           {wc + 4u});
+}
+
+HLE("user32.dll", SetWindowLongW, 3) {
+  return recomp::CallGuest(c, recomp::hle::ThunkFor("user32.dll", "SetWindowLongA"),
+                           {recomp::hle::Arg(c, 0), recomp::hle::Arg(c, 1),
+                            recomp::hle::Arg(c, 2)});
+}
+
+HLE("user32.dll", CallWindowProcW, 5) {
+  return recomp::CallGuest(c, recomp::hle::ThunkFor("user32.dll", "CallWindowProcA"),
+                           {recomp::hle::Arg(c, 0), recomp::hle::Arg(c, 1),
+                            recomp::hle::Arg(c, 2), recomp::hle::Arg(c, 3),
+                            recomp::hle::Arg(c, 4)});
+}
+
+HLE("user32.dll", GetWindowPlacement, 2) {
+  const uint32_t hwnd = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 1));
+  if (!out || recomp::Rd32(out) < 44u) {
+    recomp::hle::SetLastError(recomp::win32::kErrorInvalidParameter);
+    return 0;
+  }
+  const uint32_t ok = uint32_t(recomp::CallGuest(
+      c, recomp::hle::ThunkFor("user32.dll", "GetWindowRect"), {hwnd, out + 28u}));
+  if (!ok) return 0;
+  recomp::Wr32(out + 4u, 0u);           // flags
+  recomp::Wr32(out + 8u, 1u);           // showCmd = SW_SHOWNORMAL
+  recomp::Wr32(out + 12u, 0xFFFFFFFFu); // ptMinPosition.x
+  recomp::Wr32(out + 16u, 0xFFFFFFFFu); // ptMinPosition.y
+  recomp::Wr32(out + 20u, 0xFFFFFFFFu); // ptMaxPosition.x
+  recomp::Wr32(out + 24u, 0xFFFFFFFFu); // ptMaxPosition.y
+  return 1;
+}
+
+HLE("user32.dll", GetClipCursor, 1) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  if (!out) {
+    recomp::hle::SetLastError(recomp::win32::kErrorInvalidParameter);
+    return 0;
+  }
+  const uint32_t w = uint32_t(recomp::CallGuest(
+      c, recomp::hle::ThunkFor("user32.dll", "GetSystemMetrics"), {0u}));
+  const uint32_t h = uint32_t(recomp::CallGuest(
+      c, recomp::hle::ThunkFor("user32.dll", "GetSystemMetrics"), {1u}));
+  recomp::Wr32(out + 0u, 0u);
+  recomp::Wr32(out + 4u, 0u);
+  recomp::Wr32(out + 8u, w);
+  recomp::Wr32(out + 12u, h);
+  return 1;
+}
+
+HLE("user32.dll", CharLowerA, 1) {
+  const uint32_t p = uint32_t(recomp::hle::Arg(c, 0));
+  if ((p & 0xFFFF0000u) == 0u) {
+    return uint32_t(std::tolower(static_cast<unsigned char>(p & 0xFFu)));
+  }
+  for (uint32_t cur = p;; ++cur) {
+    const uint8_t ch = recomp::Rd8(cur);
+    if (!ch) break;
+    recomp::Wr8(cur, uint8_t(std::tolower(ch)));
+  }
+  return p;
+}
+
+HLE("user32.dll", CharUpperA, 1) {
+  const uint32_t p = uint32_t(recomp::hle::Arg(c, 0));
+  if ((p & 0xFFFF0000u) == 0u) {
+    return uint32_t(std::toupper(static_cast<unsigned char>(p & 0xFFu)));
+  }
+  for (uint32_t cur = p;; ++cur) {
+    const uint8_t ch = recomp::Rd8(cur);
+    if (!ch) break;
+    recomp::Wr8(cur, uint8_t(std::toupper(ch)));
+  }
+  return p;
+}
+
+HLE("gdi32.dll", PatBlt, 6) { return 1; }
+
+HLE("kernel32.dll", GetCurrentDirectoryW, 2) {
+  const uint32_t cap = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t buf = uint32_t(recomp::hle::Arg(c, 1));
+  const std::u16string w = recomp::win32::Widen(recomp::GuestCurrentDir());
+  return WriteWidePathOut(buf, cap, w);
+}
+
+HLE("kernel32.dll", GetFullPathNameW, 4) {
+  const uint32_t name_va = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t cap = uint32_t(recomp::hle::Arg(c, 1));
+  const uint32_t buf = uint32_t(recomp::hle::Arg(c, 2));
+  const uint32_t file_part = uint32_t(recomp::hle::Arg(c, 3));
+  if (!name_va) {
+    recomp::hle::SetLastError(recomp::win32::kErrorInvalidParameter);
+    return 0;
+  }
+  const std::string narrow_in = recomp::win32::Narrow(recomp::GWStr(name_va));
+  const uint32_t in_buf = uint32_t(recomp::HeapAllocProcess(narrow_in.size() + 1, true));
+  recomp::PutStr(in_buf, narrow_in);
+  const auto thunk = recomp::hle::ThunkFor("kernel32.dll", "GetFullPathNameA");
+  const uint32_t need = uint32_t(recomp::CallGuest(c, thunk, {in_buf, 0u, 0u, 0u}));
+  std::string resolved;
+  if (need > 0u) {
+    const uint32_t out_buf = uint32_t(recomp::HeapAllocProcess(need + 1, true));
+    const uint32_t written =
+        uint32_t(recomp::CallGuest(c, thunk, {in_buf, need + 1, out_buf, 0u}));
+    if (written > 0u) resolved = recomp::GStr(out_buf);
+    recomp::HeapFreeProcess(out_buf);
+  }
+  recomp::HeapFreeProcess(in_buf);
+  if (resolved.empty()) return 0;
+
+  const std::u16string w = recomp::win32::Widen(resolved);
+  const uint32_t r = WriteWidePathOut(buf, cap, w);
+  if (r == w.size() && file_part) {
+    const size_t slash = w.find_last_of(u'\\');
+    recomp::Wr32(file_part,
+                 (slash == std::u16string::npos || slash + 1 == w.size())
+                     ? 0u
+                     : buf + 2u * uint32_t(slash + 1));
+  }
+  return r;
+}
+
+HLE("kernel32.dll", GetDriveTypeW, 1) { return 3; }  // DRIVE_FIXED
+
+HLE("shlwapi.dll", PathRelativePathToA, 5) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t from_va = uint32_t(recomp::hle::Arg(c, 1));
+  const uint32_t from_attr = uint32_t(recomp::hle::Arg(c, 2));
+  const uint32_t to_va = uint32_t(recomp::hle::Arg(c, 3));
+  if (!out || !from_va || !to_va) return 0;
+
+  constexpr uint32_t kFileAttributeDirectory = 0x10u;
+  auto from_parts = SplitPathParts(recomp::GStr(from_va));
+  auto to_parts = SplitPathParts(recomp::GStr(to_va));
+  if (from_parts.empty() || to_parts.empty()) return 0;
+  if (!EqIgnoreCase(from_parts[0], to_parts[0])) return 0;  // different roots
+  if ((from_attr & kFileAttributeDirectory) == 0u && from_parts.size() > 1) {
+    from_parts.pop_back();
+  }
+
+  size_t common = 1;
+  while (common < from_parts.size() && common < to_parts.size() &&
+         EqIgnoreCase(from_parts[common], to_parts[common])) {
+    ++common;
+  }
+
+  std::string rel;
+  const size_t up = from_parts.size() - common;
+  if (up == 0) {
+    rel = ".";
+  } else {
+    for (size_t i = 0; i < up; ++i) {
+      if (!rel.empty()) rel += '\\';
+      rel += "..";
+    }
+  }
+  for (size_t i = common; i < to_parts.size(); ++i) {
+    rel += '\\';
+    rel += to_parts[i];
+  }
+  if (rel.size() >= 260u) return 0;
+  recomp::PutStr(out, rel);
+  return 1;
+}
+
+// ---- IDirect3DDevice9 methods the pinned upstream lists but does not
+// implement (mirrors upstream's D3D8 gamma handling). Observed: medieval2.exe
+// calls GetGammaRamp during renderer setup (return address 00FF3C84).
+// The ramp is stored and read back; it is not applied to the display, so the
+// in-game brightness/gamma setting currently has no visual effect.
+namespace {
+std::array<uint16_t, 768> g_d3d9_gamma = [] {
+  std::array<uint16_t, 768> ramp{};
+  for (int i = 0; i < 256; ++i)
+    ramp[size_t(i)] = ramp[size_t(256 + i)] = ramp[size_t(512 + i)] = uint16_t(i * 257);
+  return ramp;
+}();
+}  // namespace
+
+// (this, iSwapChain, Flags, const D3DGAMMARAMP*) -> void
+HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetGammaRamp", D3DDev9_SetGammaRamp_Compat, 4) {
+  if (const uint32_t ramp = uint32_t(recomp::hle::Arg(c, 3)))
+    for (size_t i = 0; i < g_d3d9_gamma.size(); ++i)
+      g_d3d9_gamma[i] = uint16_t(recomp::Rd16(ramp + uint32_t(i * 2)));
+  return 0;
+}
+
+// (this, iSwapChain, D3DGAMMARAMP*) -> void
+HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetGammaRamp", D3DDev9_GetGammaRamp_Compat, 3) {
+  if (const uint32_t ramp = uint32_t(recomp::hle::Arg(c, 2)))
+    for (size_t i = 0; i < g_d3d9_gamma.size(); ++i)
+      recomp::Wr16(ramp + uint32_t(i * 2), g_d3d9_gamma[i]);
+  return 0;
+}
+
+// ---- SetEnvironmentVariable: allow Windows' leading-'=' names.
+// The pinned upstream rejects any name containing '='. Windows accepts a
+// leading '=' (the per-drive "=C:" current-directory variables) and only
+// rejects '=' after the first character. MSVCR71's _chdir/_wchdir call
+// SetEnvironmentVariable("=C:", cwd) after a successful SetCurrentDirectory
+// and return -1 when it fails. medieval2.exe's chdir wrapper f_00EFD770 then
+// retried with _chdir and reported failure, so the guest's working directory
+// drifted into "logs\logs\..." on every run, the packs were not found
+// relative to it, and text loading crashed. Otherwise identical to upstream.
+namespace recomp {
+void SetEnvironmentBlock(const std::vector<std::string>& vars);
+}  // namespace recomp
+
+namespace {
+uint32_t SetEnvVarCompat(const std::string& name, const std::string* value) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  using recomp::win32::kErrorInvalidParameter;
+  if (name.empty() || name.find('=', 1) != std::string::npos) {
+    SetLastError(kErrorInvalidParameter);
+    return 0;
+  }
+  auto lower = [](std::string s) {
+    for (char& ch : s) ch = char(std::tolower(uint8_t(ch)));
+    return s;
+  };
+  std::vector<std::string> vars = EnvironmentVars();
+  const std::string key = lower(name) + "=";
+  std::erase_if(vars, [&](const std::string& kv) {
+    return lower(kv.substr(0, key.size())) == key;
+  });
+  if (value) vars.push_back(name + "=" + *value);
+  SetEnvironmentBlock(vars);
+  return 1;
+}
+}  // namespace
+
+HLE_NAMED("kernel32.dll", "SetEnvironmentVariableA", SetEnvironmentVariableA_Compat, 2) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const std::string value = Arg(c, 1) ? GStr(Arg(c, 1)) : "";
+  return SetEnvVarCompat(GStr(Arg(c, 0)), Arg(c, 1) ? &value : nullptr);
+}
+
+HLE_NAMED("kernel32.dll", "SetEnvironmentVariableW", SetEnvironmentVariableW_Compat, 2) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const std::string value = Arg(c, 1) ? win32::Narrow(GWStr(Arg(c, 1))) : "";
+  return SetEnvVarCompat(win32::Narrow(GWStr(Arg(c, 0))), Arg(c, 1) ? &value : nullptr);
+}
+
+// ---- D3DX 9.30 shader assembly and texture loading -------------------------
+// medieval2.exe imports d3dx9_30.dll. Its only shader path is
+// D3DXAssembleShader (vs_1_1 text from data/shaders/*.vsh); the pinned
+// upstream implements no assembler, so src/shader_asm.cpp assembles the
+// text to D3D9 tokens, which upstream's CreateVertexShader translates.
+// The returned ID3DXBuffer is upstream's (d3dx9_35 D3DXCreateBuffer).
+// MFMTW_SHADER_DUMP=<dir> writes every source and its result there.
+
+namespace {
+uint32_t CallD3dx35(recomp::Ctx& c, const char* name, std::initializer_list<uint64_t> args) {
+  return uint32_t(recomp::CallGuest(c, recomp::hle::ThunkFor("d3dx9_35.dll", name), args));
+}
+
+// A new upstream ID3DXBuffer holding `size` bytes of `data`.
+uint32_t NewD3dxBuffer(recomp::Ctx& c, const void* data, uint32_t size) {
+  const uint32_t slot = recomp::HeapAllocProcess(4, true);
+  if (CallD3dx35(c, "D3DXCreateBuffer", {size, slot}) != 0) return 0;
+  const uint32_t buffer = recomp::Rd32(slot);
+  recomp::HeapFreeProcess(slot);
+  const uint32_t memory = CallD3dx35(c, "ID3DXBuffer::GetBufferPointer", {buffer});
+  std::memcpy(recomp::GPtr(memory), data, size);
+  return buffer;
+}
+
+void DumpShaderAssembly(const std::string& source, const std::string& result) {
+  const char* dir = std::getenv("MFMTW_SHADER_DUMP");
+  if (!dir || !*dir) return;
+  uint64_t hash = 1469598103934665603ull;
+  for (unsigned char ch : source) hash = (hash ^ ch) * 1099511628211ull;
+  char path[1024];
+  std::snprintf(path, sizeof path, "%s/%016llx.vsh", dir, (unsigned long long)hash);
+  if (FILE* f = std::fopen(path, "wb")) {
+    std::fprintf(f, "; %s\n", result.c_str());
+    std::fwrite(source.data(), 1, source.size(), f);
+    std::fclose(f);
+  }
+}
+}  // namespace
+
+// (pSrcData, SrcDataLen, pDefines, pInclude, Flags, ppShader, ppErrorMsgs)
+HLE("d3dx9_30.dll", D3DXAssembleShader, 7) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  constexpr uint32_t kEFail = 0x80004005u, kInvalidCall = 0x8876086Cu;
+  const uint32_t src = uint32_t(Arg(c, 0)), len = uint32_t(Arg(c, 1));
+  const uint32_t defines = uint32_t(Arg(c, 2));
+  const uint32_t out_shader = uint32_t(Arg(c, 5)), out_errors = uint32_t(Arg(c, 6));
+  if (out_shader) Wr32(out_shader, 0);
+  if (out_errors) Wr32(out_errors, 0);
+  if (!src || !out_shader) return kInvalidCall;
+  std::string source = len ? std::string(reinterpret_cast<const char*>(GPtr(src)), len) : GStr(src);
+  if (const size_t nul = source.find('\0'); nul != std::string::npos) source.resize(nul);
+  mfmtw::ShaderMacros macros;
+  for (uint32_t m = defines; m && Rd32(m); m += 8)
+    macros.emplace_back(GStr(Rd32(m)), Rd32(m + 4) ? GStr(Rd32(m + 4)) : "");
+  std::vector<uint32_t> tokens;
+  std::string error;
+  if (!mfmtw::AssembleShader(source, macros, &tokens, &error)) {
+    DumpShaderAssembly(source, "FAILED: " + error);
+    std::fprintf(stderr, "mod-for-mac-tw: D3DXAssembleShader failed: %s\n", error.c_str());
+    if (out_errors) {
+      std::string message = "D3DXAssembleShader: " + error;
+      Wr32(out_errors, NewD3dxBuffer(c, message.c_str(), uint32_t(message.size() + 1)));
+    }
+    return kEFail;
+  }
+  DumpShaderAssembly(source, "ok, " + std::to_string(tokens.size()) + " tokens");
+  const uint32_t buffer = NewD3dxBuffer(c, tokens.data(), uint32_t(tokens.size() * 4));
+  if (!buffer) return kEFail;
+  Wr32(out_shader, buffer);
+  return 0;
+}
+
+// The 9.30 texture loaders take the same arguments as upstream's 9.35 ones.
+HLE("d3dx9_30.dll", D3DXCreateTextureFromFileInMemoryEx, 15) {
+  using recomp::hle::Arg;
+  return CallD3dx35(c, "D3DXCreateTextureFromFileInMemoryEx",
+                    {Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3), Arg(c, 4), Arg(c, 5),
+                     Arg(c, 6), Arg(c, 7), Arg(c, 8), Arg(c, 9), Arg(c, 10), Arg(c, 11),
+                     Arg(c, 12), Arg(c, 13), Arg(c, 14)});
+}
+
+HLE("d3dx9_30.dll", D3DXCreateCubeTextureFromFileInMemory, 4) {
+  using recomp::hle::Arg;
+  return CallD3dx35(c, "D3DXCreateCubeTextureFromFileInMemory",
+                    {Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3)});
+}
+
+// ---- GetIconInfo / GetObjectA for cursor and icon handles ------------------
+// Upstream's LoadCursorA/LoadIconA/LoadImageA return opaque handles
+// (0x0001xxxx cursor, 0x0002xxxx icon, the resource id in the low word) and
+// implement neither GetIconInfo nor GetObjectA. medieval2.exe's f_00C684B0
+// calls GetIconInfo on its cursor (resource 107) and GetObjectA(hbmMask) to
+// record the cursor size: width, and height (halved for a monochrome
+// cursor, whose mask holds AND and XOR halves). Sizes and hotspots come from
+// the main image's RT_GROUP_CURSOR/RT_CURSOR (or RT_GROUP_ICON) resources;
+// system cursors/icons and unknown ids get Windows' standard 32x32
+// monochrome shape. Bitmap handles returned here only answer GetObjectA.
+namespace {
+struct PseudoBitmap {
+  uint32_t width, height, bits_per_pixel;
+};
+std::vector<PseudoBitmap> g_pseudo_bitmaps;
+constexpr uint32_t kPseudoBitmapBase = 0x00B10000u;
+// Cursors/icons CreateIconIndirect made (handles 0x0004xxxx).
+struct CreatedIcon {
+  bool icon;
+  uint32_t hot_x, hot_y, width, height, bpp;
+};
+std::vector<CreatedIcon> g_created_icons;
+
+uint32_t NewPseudoBitmap(uint32_t width, uint32_t height, uint32_t bpp) {
+  g_pseudo_bitmaps.push_back({width, height, bpp});
+  return kPseudoBitmapBase + uint32_t(g_pseudo_bitmaps.size() - 1) * 4;
+}
+
+// The data of resource type/id (first language) in the main image, or 0.
+uint32_t FindImageResource(uint32_t type, uint32_t id, uint32_t* size) {
+  using recomp::Rd16;
+  using recomp::Rd32;
+  const uint32_t base = uint32_t(recomp::g_proc->img.image_base);
+  const uint32_t pe = base + Rd32(base + 0x3C);
+  const uint32_t rsrc_rva = Rd32(pe + 24 + 96 + 2 * 8);  // DataDirectory[RESOURCE]
+  if (!rsrc_rva) return 0;
+  const uint32_t root = base + rsrc_rva;
+  auto find = [&](uint32_t dir, uint32_t want, bool any) -> uint32_t {
+    const uint32_t count = uint32_t(Rd16(dir + 12)) + Rd16(dir + 14);
+    for (uint32_t k = 0; k < count; ++k) {
+      const uint32_t name = Rd32(dir + 16 + 8 * k), offset = Rd32(dir + 20 + 8 * k);
+      if (any || (!(name & 0x80000000u) && name == want)) return offset;
+    }
+    return 0xFFFFFFFFu;
+  };
+  uint32_t entry = find(root, type, false);
+  if (entry == 0xFFFFFFFFu || !(entry & 0x80000000u)) return 0;
+  entry = find(root + (entry & 0x7FFFFFFFu), id, false);
+  if (entry == 0xFFFFFFFFu || !(entry & 0x80000000u)) return 0;
+  entry = find(root + (entry & 0x7FFFFFFFu), 0, true);
+  if (entry == 0xFFFFFFFFu || (entry & 0x80000000u)) return 0;
+  if (size) *size = Rd32(root + entry + 4);
+  return base + Rd32(root + entry);
+}
+}  // namespace
+
+// (hIcon, piconinfo)
+HLE("user32.dll", GetIconInfo, 2) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t handle = uint32_t(Arg(c, 0)), info = uint32_t(Arg(c, 1));
+  if (!info) return 0;
+  bool cursor = (handle >> 16) == 1, icon = (handle >> 16) == 2;
+  const uint32_t id = handle & 0xFFFF;
+  uint32_t width = 32, height = 32, bpp = 1, hot_x = 0, hot_y = 0;
+  if ((handle >> 16) == 4 && id < g_created_icons.size()) {
+    const CreatedIcon& made = g_created_icons[id];
+    icon = made.icon;
+    width = made.width;
+    height = made.height;
+    bpp = made.bpp;
+    hot_x = made.hot_x;
+    hot_y = made.hot_y;
+  } else if ((cursor || icon) && id < 0x7F00) {
+    uint32_t group_size = 0;
+    const uint32_t group = FindImageResource(cursor ? 12 : 14, id, &group_size);
+    if (group && group_size >= 6 + 14 && Rd16(group + 4) > 0) {
+      // First directory entry. Cursor: w, h (doubled), planes, bpp, bytes,
+      // id. Icon: w (byte), h (byte), colors, reserved, planes, bpp, bytes, id.
+      const uint32_t entry = group + 6;
+      const uint32_t image_id = Rd16(entry + 12);
+      if (cursor) {
+        width = Rd16(entry);
+        height = Rd16(entry + 2) / 2;
+        bpp = Rd16(entry + 6);
+        uint32_t data_size = 0;
+        if (const uint32_t data = FindImageResource(1, image_id, &data_size); data && data_size >= 4) {
+          hot_x = Rd16(data);
+          hot_y = Rd16(data + 2);
+        }
+      } else {
+        width = Rd8(entry) ? Rd8(entry) : 256;
+        height = Rd8(entry + 1) ? Rd8(entry + 1) : 256;
+        bpp = Rd16(entry + 6);
+        hot_x = width / 2;
+        hot_y = height / 2;
+      }
+    } else {
+      WarnF("GetIconInfo(%08X): resource not found; using a 32x32 monochrome shape\n", handle);
+    }
+  }
+  const bool color = bpp > 1;
+  Wr32(info + 0, icon ? 1 : 0);
+  Wr32(info + 4, hot_x);
+  Wr32(info + 8, hot_y);
+  Wr32(info + 12, NewPseudoBitmap(width, color ? height : height * 2, 1));
+  Wr32(info + 16, color ? NewPseudoBitmap(width, height, bpp) : 0);
+  return 1;
+}
+
+// (hgdiobj, cbBuffer, lpvObject): BITMAP for the bitmaps GetIconInfo made.
+HLE("gdi32.dll", GetObjectA, 3) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t handle = uint32_t(Arg(c, 0)), size = uint32_t(Arg(c, 1)), out = uint32_t(Arg(c, 2));
+  const uint32_t index = (handle - kPseudoBitmapBase) / 4;
+  if (handle < kPseudoBitmapBase || (handle - kPseudoBitmapBase) % 4 || index >= g_pseudo_bitmaps.size()) {
+    WarnF("GetObjectA(%08X): not a known GDI object\n", handle);
+    return 0;
+  }
+  constexpr uint32_t kBitmapSize = 24;  // BITMAP
+  if (!out) return kBitmapSize;
+  if (size < kBitmapSize) return 0;
+  const PseudoBitmap& b = g_pseudo_bitmaps[index];
+  Wr32(out + 0, 0);                                         // bmType
+  Wr32(out + 4, b.width);                                   // bmWidth
+  Wr32(out + 8, b.height);                                  // bmHeight
+  Wr32(out + 12, ((b.width * b.bits_per_pixel + 15) / 16) * 2);  // bmWidthBytes
+  Wr16(out + 16, 1);                                        // bmPlanes
+  Wr16(out + 18, uint16_t(b.bits_per_pixel));               // bmBitsPixel
+  Wr32(out + 20, 0);                                        // bmBits
+  return kBitmapSize;
+}
+
+// ---- Cursor handle bookkeeping (no GDI drawing; the visible cursor is
+// SDL's). medieval2.exe's f_00C67050 builds cursors with CreateBitmap +
+// SetDIBits + CreateIconIndirect; f_00C684B0 and others destroy them and
+// query the current one (GetCursor). Bitmaps are pseudo handles that only
+// answer GetObjectA; created cursors are 0x0004xxxx handles GetIconInfo
+// answers from what CreateIconIndirect was given. The cursor images are not
+// displayed (SDL keeps the system arrow): a known visual gap.
+namespace {
+uint32_t g_current_cursor = 0;
+
+const PseudoBitmap* PseudoBitmapOf(uint32_t handle) {
+  if (handle < kPseudoBitmapBase || (handle - kPseudoBitmapBase) % 4) return nullptr;
+  const uint32_t index = (handle - kPseudoBitmapBase) / 4;
+  return index < g_pseudo_bitmaps.size() ? &g_pseudo_bitmaps[index] : nullptr;
+}
+}  // namespace
+
+// (nWidth, nHeight, nPlanes, nBitCount, lpBits)
+HLE("gdi32.dll", CreateBitmap, 5) {
+  using recomp::hle::Arg;
+  const uint32_t width = uint32_t(Arg(c, 0)), height = uint32_t(Arg(c, 1));
+  const uint32_t bpp = uint32_t(Arg(c, 2)) * uint32_t(Arg(c, 3));
+  if (!width || !height) return 0;
+  return NewPseudoBitmap(width, height, bpp ? bpp : 1);
+}
+
+// (hdc, hbm, start, cLines, lpBits, lpbmi, ColorUse): pixels are not kept.
+HLE("gdi32.dll", SetDIBits, 7) {
+  using recomp::hle::Arg;
+  return PseudoBitmapOf(uint32_t(Arg(c, 1))) ? uint32_t(Arg(c, 3)) : 0u;
+}
+
+// (piconinfo)
+HLE("user32.dll", CreateIconIndirect, 1) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t info = uint32_t(Arg(c, 0));
+  if (!info) return 0;
+  const PseudoBitmap* mask = PseudoBitmapOf(Rd32(info + 12));
+  const PseudoBitmap* color = PseudoBitmapOf(Rd32(info + 16));
+  if (!mask && !color) {
+    WarnF("CreateIconIndirect: unknown bitmaps %08X/%08X\n", Rd32(info + 12), Rd32(info + 16));
+    return 0;
+  }
+  CreatedIcon icon{};
+  icon.icon = Rd32(info) != 0;
+  icon.hot_x = Rd32(info + 4);
+  icon.hot_y = Rd32(info + 8);
+  icon.width = color ? color->width : mask->width;
+  icon.height = color ? color->height : mask->height / 2;
+  icon.bpp = color ? color->bits_per_pixel : 1;
+  if (icon.icon) icon.hot_x = icon.width / 2, icon.hot_y = icon.height / 2;
+  g_created_icons.push_back(icon);
+  return 0x00040000u | uint32_t(g_created_icons.size() - 1);
+}
+
+HLE("user32.dll", DestroyCursor, 1) { return 1; }
+
+// Upstream's SetCursor, plus the current cursor for GetCursor.
+HLE("user32.dll", SetCursor, 1) {
+  const uint32_t old = g_current_cursor;
+  g_current_cursor = uint32_t(recomp::hle::Arg(c, 0));
+  return old;
+}
+HLE("user32.dll", GetCursor, 0) { return g_current_cursor; }
+
+// (hInstance, uID, lpBuffer, cchBufferMax) from the main image's RT_STRING
+// tables: block uID / 16 + 1 holds 16 counted UTF-16 strings.
+HLE("user32.dll", LoadStringA, 4) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t id = uint32_t(Arg(c, 1)), buffer = uint32_t(Arg(c, 2)), max = uint32_t(Arg(c, 3));
+  if (!buffer || !max) return 0;
+  Wr8(buffer, 0);
+  uint32_t size = 0;
+  uint32_t p = FindImageResource(6, id / 16 + 1, &size);
+  if (!p) return 0;
+  const uint32_t end = p + size;
+  for (uint32_t k = 0; k < id % 16 && p + 2 <= end; ++k) p += 2 + 2 * Rd16(p);
+  if (p + 2 > end) return 0;
+  std::u16string text;
+  for (uint32_t k = 0, n = Rd16(p); k < n; ++k) text.push_back(char16_t(Rd16(p + 2 + 2 * k)));
+  std::string narrow = win32::Narrow(text);
+  if (narrow.size() > max - 1) narrow.resize(max - 1);
+  for (size_t k = 0; k < narrow.size(); ++k) Wr8(buffer + uint32_t(k), uint8_t(narrow[k]));
+  Wr8(buffer + uint32_t(narrow.size()), 0);
+  return uint32_t(narrow.size());
+}
+
+// (pOut, pM): D3DX's rotation-matrix-to-quaternion (as Wine implements it).
+HLE("d3dx9_30.dll", D3DXQuaternionRotationMatrix, 2) {
+  using recomp::hle::Arg;
+  const uint32_t out = uint32_t(Arg(c, 0));
+  const Matrix m = ReadMatrix(uint32_t(Arg(c, 1)));
+  auto at = [&](int row, int col) { return m[size_t(row * 4 + col)]; };
+  float q[4];  // x, y, z, w
+  const float trace = at(0, 0) + at(1, 1) + at(2, 2) + 1.0f;
+  if (trace > 1.0f) {
+    const float s = 2.0f * std::sqrt(trace);
+    q[0] = (at(1, 2) - at(2, 1)) / s;
+    q[1] = (at(2, 0) - at(0, 2)) / s;
+    q[2] = (at(0, 1) - at(1, 0)) / s;
+    q[3] = 0.25f * s;
+  } else {
+    int maxi = 0;
+    for (int i = 1; i < 3; ++i)
+      if (at(i, i) > at(maxi, maxi)) maxi = i;
+    float s;
+    switch (maxi) {
+      case 0:
+        s = 2.0f * std::sqrt(1.0f + at(0, 0) - at(1, 1) - at(2, 2));
+        q[0] = 0.25f * s;
+        q[1] = (at(0, 1) + at(1, 0)) / s;
+        q[2] = (at(0, 2) + at(2, 0)) / s;
+        q[3] = (at(1, 2) - at(2, 1)) / s;
+        break;
+      case 1:
+        s = 2.0f * std::sqrt(1.0f + at(1, 1) - at(0, 0) - at(2, 2));
+        q[0] = (at(0, 1) + at(1, 0)) / s;
+        q[1] = 0.25f * s;
+        q[2] = (at(1, 2) + at(2, 1)) / s;
+        q[3] = (at(2, 0) - at(0, 2)) / s;
+        break;
+      default:
+        s = 2.0f * std::sqrt(1.0f + at(2, 2) - at(0, 0) - at(1, 1));
+        q[0] = (at(0, 2) + at(2, 0)) / s;
+        q[1] = (at(1, 2) + at(2, 1)) / s;
+        q[2] = 0.25f * s;
+        q[3] = (at(0, 1) - at(1, 0)) / s;
+        break;
+    }
+  }
+  std::memcpy(recomp::GPtr(out), q, sizeof q);
+  return out;
+}
+
+// ---- D3DXLoadSurfaceFromSurface (d3dx9_30) ---------------------------------
+// medieval2.exe's f_00F0FD50 copies a sub-rectangle between surfaces with
+// D3DX_FILTER_NONE and no palettes. Implemented over the surfaces' own COM
+// methods (GetDesc, LockRect, UnlockRect): equal-size rectangles of one
+// format copy as bytes (block-compressed formats by 4x4 blocks); other
+// uncompressed formats in the table below convert through A8R8G8B8, with
+// the colour key applied. Different sizes: an exact 2:1 reduction averages
+// 2x2 blocks (BOX/LINEAR/TRIANGLE filters), anything else samples the
+// nearest pixel (warned once). Unknown formats fail with D3DERR_INVALIDCALL
+// and a warning naming them.
+namespace {
+constexpr uint32_t kD3dOk = 0, kD3dErrInvalidCall = 0x8876086Cu;
+
+uint32_t CallSurface(recomp::Ctx& c, const char* method, std::initializer_list<uint64_t> args) {
+  return uint32_t(recomp::CallGuest(c, recomp::hle::ThunkFor("d3d9.dll", method), args));
+}
+
+uint32_t BytesPerPixel(uint32_t format) {
+  switch (format) {
+    case 21: case 22: return 4;                      // A8R8G8B8, X8R8G8B8
+    case 20: return 3;                               // R8G8B8
+    case 23: case 24: case 25: case 26: return 2;    // R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4
+    case 51: return 2;                               // A8L8
+    case 28: case 50: return 1;                      // A8, L8
+    default: return 0;
+  }
+}
+
+// Bytes per 4x4 block of a block-compressed format, else 0.
+uint32_t BlockBytes(uint32_t format) {
+  switch (format) {
+    case 0x31545844u: return 8;                      // DXT1
+    case 0x32545844u: case 0x33545844u:              // DXT2, DXT3
+    case 0x34545844u: case 0x35545844u: return 16;   // DXT4, DXT5
+    default: return 0;
+  }
+}
+
+uint32_t Expand(uint32_t v, uint32_t bits) { return (v << (8 - bits)) | (v >> (2 * bits - 8)); }
+
+uint32_t ToArgb(const uint8_t* p, uint32_t format) {
+  uint32_t v;
+  switch (format) {
+    case 21: return p[0] | p[1] << 8 | p[2] << 16 | uint32_t(p[3]) << 24;
+    case 20: return p[0] | p[1] << 8 | p[2] << 16 | 0xFF000000u;
+    case 22: return p[0] | p[1] << 8 | p[2] << 16 | 0xFF000000u;
+    case 23:
+      v = p[0] | p[1] << 8;
+      return 0xFF000000u | Expand(v >> 11, 5) << 16 | Expand((v >> 5) & 63, 6) << 8 | Expand(v & 31, 5);
+    case 24: case 25:
+      v = p[0] | p[1] << 8;
+      return ((format == 24 || (v & 0x8000)) ? 0xFF000000u : 0) | Expand((v >> 10) & 31, 5) << 16 |
+             Expand((v >> 5) & 31, 5) << 8 | Expand(v & 31, 5);
+    case 26:
+      v = p[0] | p[1] << 8;
+      return (((v >> 12) & 15) * 17) << 24 | (((v >> 8) & 15) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 |
+             (v & 15) * 17;
+    case 28: return uint32_t(p[0]) << 24;
+    case 50: return 0xFF000000u | p[0] << 16 | p[0] << 8 | p[0];
+    case 51: return uint32_t(p[1]) << 24 | p[0] << 16 | p[0] << 8 | p[0];
+    default: return 0;
+  }
+}
+
+void FromArgb(uint32_t argb, uint8_t* p, uint32_t format) {
+  const uint32_t a = argb >> 24, r = (argb >> 16) & 255, g = (argb >> 8) & 255, b = argb & 255;
+  uint32_t v;
+  switch (format) {
+    case 21: case 22: p[0] = uint8_t(b); p[1] = uint8_t(g); p[2] = uint8_t(r); p[3] = uint8_t(format == 21 ? a : 255); return;
+    case 20: p[0] = uint8_t(b); p[1] = uint8_t(g); p[2] = uint8_t(r); return;
+    case 23: v = (r >> 3) << 11 | (g >> 2) << 5 | (b >> 3); break;
+    case 24: v = 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3); break;
+    case 25: v = (a >= 128 ? 0x8000 : 0) | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3); break;
+    case 26: v = (a >> 4) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4); break;
+    case 28: p[0] = uint8_t(a); return;
+    case 50: p[0] = uint8_t((r * 77 + g * 150 + b * 29) >> 8); return;
+    case 51: p[0] = uint8_t((r * 77 + g * 150 + b * 29) >> 8); p[1] = uint8_t(a); return;
+    default: return;
+  }
+  p[0] = uint8_t(v);
+  p[1] = uint8_t(v >> 8);
+}
+
+struct SurfaceInfo {
+  uint32_t format = 0, width = 0, height = 0;
+  int32_t left = 0, top = 0, right = 0, bottom = 0;
+};
+
+bool ReadSurfaceInfo(recomp::Ctx& c, uint32_t surface, uint32_t rect, uint32_t scratch, SurfaceInfo* out) {
+  using recomp::Rd32;
+  if (CallSurface(c, "IDirect3DSurface9::GetDesc", {surface, scratch}) != kD3dOk) return false;
+  out->format = Rd32(scratch);
+  out->width = Rd32(scratch + 24);
+  out->height = Rd32(scratch + 28);
+  if (rect) {
+    out->left = int32_t(Rd32(rect));
+    out->top = int32_t(Rd32(rect + 4));
+    out->right = int32_t(Rd32(rect + 8));
+    out->bottom = int32_t(Rd32(rect + 12));
+  } else {
+    out->right = int32_t(out->width);
+    out->bottom = int32_t(out->height);
+  }
+  return out->left >= 0 && out->top >= 0 && out->left < out->right && out->top < out->bottom &&
+         uint32_t(out->right) <= out->width && uint32_t(out->bottom) <= out->height;
+}
+}  // namespace
+
+// (pDestSurface, pDestPalette, pDestRect, pSrcSurface, pSrcPalette,
+//  pSrcRect, Filter, ColorKey)
+HLE("d3dx9_30.dll", D3DXLoadSurfaceFromSurface, 8) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t dst = uint32_t(Arg(c, 0)), dst_rect = uint32_t(Arg(c, 2));
+  const uint32_t src = uint32_t(Arg(c, 3)), src_rect = uint32_t(Arg(c, 5));
+  const uint32_t filter = uint32_t(Arg(c, 6)) & 0xFF, color_key = uint32_t(Arg(c, 7));
+  if (!dst || !src) return kD3dErrInvalidCall;
+  if (Arg(c, 1) || Arg(c, 4)) WarnF("D3DXLoadSurfaceFromSurface: palettes are ignored\n");
+  const uint32_t scratch = HeapAllocProcess(64, true);
+  SurfaceInfo d, s;
+  uint32_t result = kD3dErrInvalidCall;
+  if (ReadSurfaceInfo(c, dst, dst_rect, scratch, &d) && ReadSurfaceInfo(c, src, src_rect, scratch + 32, &s)) {
+    const uint32_t dw = uint32_t(d.right - d.left), dh = uint32_t(d.bottom - d.top);
+    const uint32_t sw = uint32_t(s.right - s.left), sh = uint32_t(s.bottom - s.top);
+    const uint32_t block = BlockBytes(s.format);
+    const bool same = d.format == s.format && dw == sw && dh == sh;
+    const bool convertible = BytesPerPixel(d.format) && BytesPerPixel(s.format);
+    if (!(same && (block || BytesPerPixel(s.format))) && !convertible) {
+      WarnF("D3DXLoadSurfaceFromSurface: format %08X -> %08X (%ux%u -> %ux%u) not supported\n", s.format,
+            d.format, sw, sh, dw, dh);
+    } else {
+      // Lock both: D3DLOCKED_RECT {Pitch, pBits} at scratch+48 / scratch+56,
+      // the source read-only (D3DLOCK_READONLY 0x10).
+      const uint32_t dl = scratch + 48, sl = scratch + 56;
+      const uint32_t dr = dst_rect, sr = src_rect;
+      if (CallSurface(c, "IDirect3DSurface9::LockRect", {src, sl, sr, 0x10}) == kD3dOk) {
+        if (CallSurface(c, "IDirect3DSurface9::LockRect", {dst, dl, dr, 0}) == kD3dOk) {
+          const uint32_t dpitch = Rd32(dl), spitch = Rd32(sl);
+          uint8_t* dbits = static_cast<uint8_t*>(GPtr(Rd32(dl + 4)));  // D3DLOCKED_RECT.pBits
+          const uint8_t* sbits = static_cast<const uint8_t*>(GPtr(Rd32(sl + 4)));
+          if (same && block) {
+            const uint32_t rows = (sh + 3) / 4, row_bytes = (sw + 3) / 4 * block;
+            for (uint32_t y = 0; y < rows; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
+          } else if (same && !color_key) {
+            const uint32_t row_bytes = sw * BytesPerPixel(s.format);
+            for (uint32_t y = 0; y < sh; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
+          } else {
+            const uint32_t dbpp = BytesPerPixel(d.format), sbpp = BytesPerPixel(s.format);
+            const bool halve = dw * 2 == sw && dh * 2 == sh && filter >= 3;  // BOX 5, LINEAR 3, TRIANGLE 4
+            if (!(dw == sw && dh == sh) && !halve) {
+              static bool warned = false;
+              if (!warned) WarnF("D3DXLoadSurfaceFromSurface: %ux%u -> %ux%u resampled with nearest pixels\n", sw, sh, dw, dh);
+              warned = true;
+            }
+            auto read = [&](uint32_t x, uint32_t y) {
+              uint32_t v = ToArgb(sbits + y * spitch + x * sbpp, s.format);
+              if (color_key && v == color_key) v = 0;
+              return v;
+            };
+            for (uint32_t y = 0; y < dh; ++y)
+              for (uint32_t x = 0; x < dw; ++x) {
+                uint32_t v;
+                if (halve) {
+                  uint32_t px[4] = {read(2 * x, 2 * y), read(2 * x + 1, 2 * y), read(2 * x, 2 * y + 1),
+                                    read(2 * x + 1, 2 * y + 1)};
+                  v = 0;
+                  for (int ch = 0; ch < 32; ch += 8) {
+                    uint32_t sum = 0;
+                    for (uint32_t p : px) sum += (p >> ch) & 255;
+                    v |= ((sum + 2) / 4) << ch;
+                  }
+                } else {
+                  v = read(x * sw / dw, y * sh / dh);
+                }
+                FromArgb(v, dbits + y * dpitch + x * dbpp, d.format);
+              }
+          }
+          CallSurface(c, "IDirect3DSurface9::UnlockRect", {dst});
+          result = kD3dOk;
+        }
+        CallSurface(c, "IDirect3DSurface9::UnlockRect", {src});
+      }
+    }
+  } else {
+    WarnF("D3DXLoadSurfaceFromSurface: bad surfaces or rectangles\n");
+  }
+  HeapFreeProcess(scratch);
+  return result;
+}

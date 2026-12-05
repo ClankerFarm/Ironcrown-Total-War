@@ -1,0 +1,33 @@
+diff --git a/src/runtime/sse.cpp b/src/runtime/sse.cpp
+index ba54b3b..2a3de87 100644
+--- a/src/runtime/sse.cpp
++++ b/src/runtime/sse.cpp
+@@ -122,6 +122,11 @@ typename Fmt<D>::U ArithLane(Scope& sc, Op op, typename Fmt<D>::U a,
+   // Division by zero takes precedence over a denormal dividend (no DE).
+   using U = typename Fmt<D>::U;
+   constexpr U kSign = U(1) << (sizeof(U) * 8 - 1);
++  // DAZ: denormal operands are read as zero of their sign (no DE).
++  if (sc.c.mxcsr & kDAZ) {
++    if (IsDenormal<D>(a)) a &= kSign;
++    if (IsDenormal<D>(b)) b &= kSign;
++  }
+   if (!(op == kDiv && !(b & ~kSign))) sc.Operand<D>(a);
+   sc.Operand<D>(b);
+   sc.Begin();
+@@ -143,7 +148,16 @@ typename Fmt<D>::U ArithLane(Scope& sc, Op op, typename Fmt<D>::U a,
+       default: r = f32_div(x, y).v; break;
+     }
+   }
++  const bool underflow = softfloat_exceptionFlags & softfloat_flag_underflow;
+   sc.End();
++  // FTZ (underflow masked): a tiny result becomes a zero of its sign, with
++  // UE and PE set (Intel SDM 10.2.3.3). Tininess is SoftFloat's x86 rule
++  // (after rounding); an exact denormal result is flushed as well.
++  if ((sc.c.mxcsr & kFTZ) && (sc.c.mxcsr & 0x0800) && (underflow || IsDenormal<D>(r))) {
++    r &= kSign;
++    sc.flags |= kUE | kPE;
++    sc.tiny = false;
++  }
+   return r;
+ }
+ 

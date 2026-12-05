@@ -1,0 +1,739 @@
+# Image name<TAB>function VA or table start VA<TAB>optional table end VA
+# Main EXE: both observed _initterm arrays in its CRT startup path.
+medieval2.exe	015FA000	015FDAD8
+medieval2.exe	015FDADC	015FDAE4
+# Main EXE: constructor callback passed by 00F16660 to the observed strided
+# callback loop in 011D3CD4.
+medieval2.exe	008DCC10
+# Main EXE: both callbacks passed by f_012DAC10 to the verified strided loop
+# at 011D3CD4; the first is the current runtime target.
+medieval2.exe	00F44C60
+medieval2.exe	00F44CB0
+# Main EXE: both callbacks passed by f_012DAC90 to 011D3CD4; the first is the
+# current observed callback and the second follows it in the same loop.
+medieval2.exe	00F46850
+medieval2.exe	00F45B80
+# Main EXE: nested callback passed by f_00F46850 to 011D3CD4.
+medieval2.exe	00F45870
+# Main EXE: three-method vtable groups; each 12-byte code-pointer span is
+# followed by a non-code RTTI pointer. Includes the observed 00418735 target.
+medieval2.exe	012E972C	012E9738
+medieval2.exe	012E973C	012E9748
+medieval2.exe	012E974C	012E9758
+# Main EXE: final interface-method pair dispatched by f_00425890 at 00425A1C;
+# the following DWORD at 012E98D4 is RTTI metadata.
+medieval2.exe	012E98CC	012E98D4
+# Main EXE: callback passed as an immediate to the two-item reset loop in
+# f_007EB540, called during startup from f_012C35D0.
+medieval2.exe	007E9910
+# Main EXE: callback passed as an immediate to the 15-item, 0x28-stride
+# constructor loop in f_0080E180 during startup from f_012C3790.
+medieval2.exe	0080D6C0
+# Main EXE: companion callback passed by f_0080E100 to its 0x30-stride loop.
+medieval2.exe	0080D6F0
+# Main EXE: normal and cleanup callbacks passed by f_008305F0 to
+# f_011D3CD4's two-item, 0x5C-stride constructor loop during startup.
+medieval2.exe	00830250
+medieval2.exe	008302C0
+# Main EXE: nested callback and cleanup callback passed by f_00830250 to its
+# ten-item, eight-byte-stride constructor loop.
+medieval2.exe	0082FA20
+medieval2.exe	00830230
+# Main EXE: normal and cleanup callbacks passed by f_0089EE70 to its
+# 100-item, 0x18-stride constructor loop.
+medieval2.exe	0089E7E0
+medieval2.exe	0089E710
+# Main EXE: normal and cleanup callbacks passed by f_0089FF70 to its
+# 100-item, 0x34-stride constructor loop.
+medieval2.exe	0089F520
+medieval2.exe	0089F430
+# Main EXE: normal and cleanup callbacks passed by f_008A0F20 to its
+# 100-item, 0x44-stride constructor loop.
+medieval2.exe	00808E50
+medieval2.exe	00807B00
+# Main EXE: normal and cleanup callbacks passed by f_008A1680 to its
+# ten-item, 0x2C-stride constructor loop.
+medieval2.exe	008A1650
+medieval2.exe	008A1490
+# Main EXE: normal and cleanup callbacks passed by f_008ABC00 to its
+# eight-item, 0x40-stride constructor loop.
+medieval2.exe	00404880
+medieval2.exe	00D45D40
+# Main EXE: normal and cleanup callbacks passed by f_008B6D60 to its
+# 12-item, 0x784-stride constructor loop.
+medieval2.exe	008B6BD0
+medieval2.exe	008B6CF0
+# Main EXE: nested normal and cleanup callbacks passed by f_008B6BD0 to its
+# 31-item, 0x38-stride constructor loop.
+medieval2.exe	008B6530
+medieval2.exe	008B6580
+# Main EXE: normal and cleanup callbacks passed by sibling constructor
+# f_008B6DA0 to its seven-item, 0x14C-stride loop.
+medieval2.exe	008B6690
+medieval2.exe	008B66F0
+# Main EXE: nested normal and cleanup callbacks passed by f_008B6690 to its
+# nine-item, 0x24-stride constructor loop.
+medieval2.exe	008B4550
+medieval2.exe	008B4570
+# Main EXE: nested normal and cleanup callbacks passed by f_008B4550 to its
+# three-item, 0x0C-stride constructor loop.
+medieval2.exe	008B3860
+medieval2.exe	008B3890
+# Main EXE: normal and cleanup callbacks passed by f_008CEC70 to its
+# 128-item, 0x75C-stride constructor loop.
+medieval2.exe	008CE970
+medieval2.exe	008CE6C0
+# Main EXE: the two normal/cleanup callback pairs passed by f_008CE970 to
+# its first three-item (0x10-stride) and second three-item (0xCC-stride) loops.
+medieval2.exe	006EB390
+medieval2.exe	006EC430
+medieval2.exe	008CA200
+medieval2.exe	008CA280
+# Main EXE: normal and cleanup callbacks passed by f_008CF090 to its
+# four-item, 0xCC-stride constructor loop.
+medieval2.exe	008CEBC0
+medieval2.exe	008CE7A0
+# Main EXE: normal and cleanup callbacks passed by f_008D0B20 to its
+# 223-item, 0x12C-stride constructor loop.
+medieval2.exe	008D00C0
+medieval2.exe	008CF8D0
+# Main EXE: normal and cleanup callbacks passed by f_008D8A00 to its
+# 200-item, 0x54-stride constructor loop.
+medieval2.exe	008D8940
+medieval2.exe	008D8850
+# Main EXE: normal and cleanup callbacks passed by f_008DC050 to its
+# 100-item, 0x138-stride constructor loop.
+medieval2.exe	008DBD20
+medieval2.exe	008DA590
+# Main EXE: normal and cleanup callbacks passed by f_008DD5F0 to its
+# three-item, 0x26C-stride constructor loop.
+medieval2.exe	008DD490
+medieval2.exe	008DD4B0
+# Main EXE: nested normal and cleanup callbacks passed by f_008DD490 to its
+# 31-item, 0x14-stride constructor loop.
+medieval2.exe	008DCC60
+medieval2.exe	008DCCB0
+# Main EXE: normal and cleanup callbacks passed by f_008E3D00 to its
+# 28-item, 0x2C-stride constructor loop.
+medieval2.exe	008E3CD0
+medieval2.exe	008E3C40
+# Main EXE: normal and cleanup callbacks passed by f_008E7C70 to its
+# 100-item, 0x0C-stride constructor loop.
+medieval2.exe	008E6FE0
+medieval2.exe	008E6F60
+# Main EXE: callback passed by f_012CA350 to a four-item, eight-byte-stride
+# loop, repeated seven times during startup.
+medieval2.exe	008E80C0
+# Main EXE: normal and cleanup callbacks passed by f_008E87E0 to its
+# 14-item, 0x24-stride constructor loop.
+medieval2.exe	008E8730
+medieval2.exe	008E86A0
+# Main EXE: normal and cleanup callbacks passed by f_008EFBD0 to its
+# 500-item, 0x3E4-stride constructor loop.
+medieval2.exe	008EF720
+medieval2.exe	008EF480
+# Main EXE: nested normal and cleanup callbacks passed by f_008EF720 to its
+# three-item, 0x14-stride constructor loop.
+medieval2.exe	007382E0
+medieval2.exe	00735590
+# Main EXE: normal and cleanup callbacks passed by f_008FCE30 to its
+# two-item, 0x6C-stride constructor loop.
+medieval2.exe	008FCB90
+medieval2.exe	008FCC90
+# Main EXE: normal and cleanup callbacks passed by f_009FCBB0 to the observed
+# 500-item, 0x24-byte-stride callback loop at 011D3CD4.
+medieval2.exe	009FADA0
+medieval2.exe	009FC680
+# Main EXE: normal and cleanup callbacks passed by f_00A01C70 to the observed
+# 255-item, 0x28-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A01C40
+medieval2.exe	00A00730
+# Main EXE: normal and cleanup callbacks passed by f_00A01C90 to the observed
+# 255-item, 0x234-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A01C00
+medieval2.exe	00A00740
+# Main EXE: normal and cleanup callbacks passed by f_00A06D20 to the observed
+# 256-item, 0x28-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A054C0
+medieval2.exe	00A05400
+# Main EXE: normal and cleanup callbacks passed by f_00A0B4E0 to the observed
+# 80-item, 0x670-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A0AD20
+medieval2.exe	00A0ACB0
+# Main EXE: nested callbacks passed by f_00A0AD20 to the observed 2-item,
+# 0x34-byte-stride loop; it then registers a 16-item, 0x5C-byte-stride loop.
+medieval2.exe	00A076A0
+medieval2.exe	00A07290
+medieval2.exe	00A095D0
+medieval2.exe	00A09630
+# Main EXE: normal and cleanup callbacks passed by f_00A12740 to the observed
+# four-item, 0x10-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A10220
+medieval2.exe	00A11380
+# Main EXE: function pointers in the initialized global table at 01655944.
+medieval2.exe	00F0E2E0
+medieval2.exe	00F0E340
+# Main EXE: alternate timer callbacks written by f_00F0E2E0 after its
+# QueryPerformanceFrequency/Counter checks.
+medieval2.exe	00F0E240
+medieval2.exe	00F0E290
+medieval2.exe	00F0E200
+medieval2.exe	00F0E210
+# Main EXE: callback passed by f_00ADA5C0 to the four-argument strided loop
+# helper at 00401010 (16 items, 0x0C-byte stride; caller repeats 30 times).
+medieval2.exe	00AC95A0
+# Main EXE: normal and cleanup callbacks passed by f_00A5F020 to the observed
+# 313-item, 8-byte-stride callback loop at 011D3CD4.
+medieval2.exe	00A39590
+medieval2.exe	00A3B4A0
+# MSVCR71: all eight reachable destinations of the locale-classification switch
+# table at 7C35018C. Its unsigned guard constrains the index to 0..7.
+msvcr71.dll	7C34FBCE
+msvcr71.dll	7C34FA3E
+msvcr71.dll	7C34FA5B
+msvcr71.dll	7C34FAA7
+msvcr71.dll	7C34FAE8
+msvcr71.dll	7C34FAF1
+msvcr71.dll	7C34FB2F
+msvcr71.dll	7C34FC10
+# Main EXE: resource-class vtable at 013F3FB0, called by 00F18A50 at slots
+# +0x08 (resource initializer) and +0x00 (destructor).
+medieval2.exe	00F18600
+medieval2.exe	00F18630
+# Main EXE: the constructed object's two code entries in vtable 012E98C0.
+medieval2.exe	012E98C0	012E98C8
+# Main EXE: two adjacent executable method pointers used by construction at
+# 01193B31 and child 00C775C0; both entries are validated from exact PE data.
+medieval2.exe	013A6D84	013A6D8C
+# Main EXE: two callback methods dispatched at 01193B31 from the exact
+# two-DWORD table beginning 013F3FF4, before string data at 013F3FFC.
+medieval2.exe	013F3FF4	013F3FFC
+# Main EXE: two adjacent methods dispatched at 01193AF1 from the code table
+# at 012E9840; the following DWORD at 012E9848 is non-code metadata.
+medieval2.exe	012E9840	012E9848
+# Main EXE: the remaining four method pairs consumed by the five-call
+# f_00F19350 -> f_01193AE0 sequence; each following DWORD is metadata.
+medieval2.exe	012E989C	012E98A4
+medieval2.exe	012E98A8	012E98B0
+medieval2.exe	012E98B4	012E98BC
+# MSVCR71: all eight bounded short-copy computed-jump targets in
+# f_7C34298E; the guard limits the index to 0..7 and the table is at 7C342A70.
+msvcr71.dll	7C342A70	7C342A90
+# MSVCR71: all four bounded direction/copy landing targets selected by the
+# short-copy path's table at 7C342ADC (edx is masked to 0..3).
+msvcr71.dll	7C342ADC	7C342AEC
+# MSVCR71: callbacks reached by _DllMainCRTStartup's observed initializer tables.
+msvcr71.dll	7C341FE7
+msvcr71.dll	7C341139
+msvcr71.dll	7C341CDA
+msvcr71.dll	7C34206B
+msvcr71.dll	7C341161
+msvcr71.dll	7C3411A6
+msvcr71.dll	7C3411C2
+# MSVCP71: all 53 non-null function pointers in the observed initializer table
+# [0x7C413004, 0x7C4130D8), called by MSVCR71's _initterm during DLL attach.
+msvcp71.dll	7C3CD949
+msvcp71.dll	7C3A2F22
+msvcp71.dll	7C3A2F31
+msvcp71.dll	7C3A2F4A
+msvcp71.dll	7C3CF94D
+msvcp71.dll	7C3A2F62
+msvcp71.dll	7C3A2F71
+msvcp71.dll	7C3A2F87
+msvcp71.dll	7C3CF957
+msvcp71.dll	7C3A2FAB
+msvcp71.dll	7C3A2FBA
+msvcp71.dll	7C3A2FD3
+msvcp71.dll	7C3CF961
+msvcp71.dll	7C3A2FEB
+msvcp71.dll	7C3A2FFA
+msvcp71.dll	7C3A3013
+msvcp71.dll	7C3CF96B
+msvcp71.dll	7C3A302B
+msvcp71.dll	7C3A303A
+msvcp71.dll	7C3A3049
+msvcp71.dll	7C3A3058
+msvcp71.dll	7C3A3071
+msvcp71.dll	7C3CF975
+msvcp71.dll	7C3A3089
+msvcp71.dll	7C3A3098
+msvcp71.dll	7C3A30B1
+msvcp71.dll	7C3CF97F
+msvcp71.dll	7C3A30C9
+msvcp71.dll	7C3A30D8
+msvcp71.dll	7C3A30EE
+msvcp71.dll	7C3CF989
+msvcp71.dll	7C3A3112
+msvcp71.dll	7C3A3121
+msvcp71.dll	7C3A313A
+msvcp71.dll	7C3CF993
+msvcp71.dll	7C3A3152
+msvcp71.dll	7C3A3161
+msvcp71.dll	7C3A317A
+msvcp71.dll	7C3CF99D
+msvcp71.dll	7C3A3192
+msvcp71.dll	7C3A31A1
+msvcp71.dll	7C3A31B7
+msvcp71.dll	7C3CF9A7
+msvcp71.dll	7C3A31DB
+msvcp71.dll	7C3A31EA
+msvcp71.dll	7C3A3203
+msvcp71.dll	7C3CF9B1
+msvcp71.dll	7C3A321B
+msvcp71.dll	7C3A322A
+msvcp71.dll	7C3A3243
+msvcp71.dll	7C3CF9BB
+msvcp71.dll	7C3A326A
+msvcp71.dll	7C3A325B
+# MSVCR71: optimized memmove/memcpy computed-goto targets reached from the
+# MSVCP71 initializer path. These cover its three bounded tail/alignment tables.
+msvcr71.dll	7C343003
+msvcr71.dll	7C342FF0
+msvcr71.dll	7C342FE8
+msvcr71.dll	7C342FE0
+msvcr71.dll	7C342FD8
+msvcr71.dll	7C342FD0
+msvcr71.dll	7C342FC8
+msvcr71.dll	7C342FC0
+msvcr71.dll	7C342F2C
+msvcr71.dll	7C342F55
+msvcr71.dll	7C342F78
+msvcr71.dll	7C34301C
+msvcr71.dll	7C343023
+msvcr71.dll	7C34302E
+msvcr71.dll	7C34303F
+# MSVCR71: callback stored in its locale-startup table, invoked by the first
+# reachable game EXE global constructor through the CRT's callback runner.
+msvcr71.dll	7C35159B
+# Main EXE: observed virtual call [vtable 012E9944 + 8] at 00D36A4A;
+# target is file-backed executable .text in this exact medieval2.exe.
+medieval2.exe	0041AD40
+# Main EXE: observed deleting-destructor call [vtable 012E9944] at 00D36A75;
+# target is file-backed executable .text in this exact medieval2.exe.
+medieval2.exe	0041ADA0
+# Main EXE: virtual call [vtable 012E9858 + 4] at 01193B31; exact PE data
+# contains 00420070, which is file-backed executable .text.
+medieval2.exe	00420070
+# Main EXE: virtual call from 00420070 through vtable slot 012E9858;
+# PE data contains 00418B80, which is file-backed executable .text.
+medieval2.exe	00418B80
+# Main EXE: f_01193B20 reaches slot +4 of vtable 014188E8 at 01193B31;
+# exact EXE .rdata slot 014188EC contains 00FFC030.
+medieval2.exe	00FFC030
+# Main EXE: virtual call [edx] from 00FFC14A; object vtable is at 014188E8.
+# Exact EXE .rdata slot 014188E8 contains 00FFBA20.
+medieval2.exe	00FFBA20
+# Main EXE: virtual call [eax] at 011C5C8C; exact .rdata slot 01419AFC
+# contains 00FF4EA0, a file-backed executable .text target.
+medieval2.exe	00FF4EA0
+# Main EXE: virtual call [eax+0x10] at 00FF4EA9; exact .rdata slot
+# 01419AF4 contains 010154D0, a file-backed executable .text target.
+medieval2.exe	010154D0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419B0C contains 01015530, a file-backed executable .text target.
+medieval2.exe	01015530
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419B24 contains 01015850, a file-backed executable .text target.
+medieval2.exe	01015850
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419B54 contains 01015A60, a file-backed executable .text target.
+medieval2.exe	01015A60
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419B6C contains 01015AC0, a file-backed executable .text target.
+medieval2.exe	01015AC0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419C44 contains 010164E0, a file-backed executable .text target.
+medieval2.exe	010164E0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419CA0 contains 01017420, a file-backed executable .text target.
+medieval2.exe	01017420
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419D18 contains 01017970, a file-backed executable .text target.
+medieval2.exe	01017970
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419D30 contains 010179D0, a file-backed executable .text target.
+medieval2.exe	010179D0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419D48 contains 01017A30, a file-backed executable .text target.
+medieval2.exe	01017A30
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419D60 contains 01017A90, a file-backed executable .text target.
+medieval2.exe	01017A90
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419DF8 contains 01018630, a file-backed executable .text target.
+medieval2.exe	01018630
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419E10 contains 01018690, a file-backed executable .text target.
+medieval2.exe	01018690
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419E28 contains 010186F0, a file-backed executable .text target.
+medieval2.exe	010186F0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419E40 contains 01018750, a file-backed executable .text target.
+medieval2.exe	01018750
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419EB8 contains 01018EB0, a file-backed executable .text target.
+medieval2.exe	01018EB0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419EE8 contains 01019190, a file-backed executable .text target.
+medieval2.exe	01019190
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419F48 contains 01019760, a file-backed executable .text target.
+medieval2.exe	01019760
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01419F60 contains 01019980, a file-backed executable .text target.
+medieval2.exe	01019980
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141CF40 contains 010CDF90, a file-backed executable .text target.
+medieval2.exe	010CDF90
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141D030 contains 010CEDE0, a file-backed executable .text target.
+medieval2.exe	010CEDE0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141D05C contains 010CF0A0, a file-backed executable .text target.
+medieval2.exe	010CF0A0
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141EAAC contains 01104590, a file-backed executable .text target.
+medieval2.exe	01104590
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141EA4C contains 01104300, a file-backed executable .text target.
+medieval2.exe	01104300
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 0141EA64 contains 01104360, a file-backed executable .text target.
+medieval2.exe	01104360
+# Main EXE: virtual call [edx+0x10] at 00FF4EB1; exact .rdata slot
+# 01420FC4 contains 01149BB0, a file-backed executable .text target.
+medieval2.exe	01149BB0
+
+# Validated .rdata vtable-method run: slots 01420FC4..01421F6C, stride 0x18.
+# 168 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	01149C10
+medieval2.exe	01149C70
+medieval2.exe	01149CD0
+medieval2.exe	01149D30
+medieval2.exe	0114A1B0
+medieval2.exe	0114A210
+medieval2.exe	0114A270
+medieval2.exe	0114A2D0
+medieval2.exe	0114A330
+medieval2.exe	0114A390
+medieval2.exe	0114A3F0
+medieval2.exe	0114A450
+medieval2.exe	0114A4B0
+medieval2.exe	0114A510
+medieval2.exe	0114A570
+medieval2.exe	0114A5D0
+medieval2.exe	0114A630
+medieval2.exe	0114A9B0
+medieval2.exe	0114AA10
+medieval2.exe	0114ADB0
+medieval2.exe	0114B100
+medieval2.exe	0114B160
+medieval2.exe	0114B1C0
+medieval2.exe	0114B400
+medieval2.exe	0114B460
+medieval2.exe	0114B4C0
+medieval2.exe	0114B520
+medieval2.exe	0114B710
+medieval2.exe	0114BAC0
+medieval2.exe	0114BB20
+medieval2.exe	0114BB80
+medieval2.exe	0114BBE0
+medieval2.exe	0114BC40
+medieval2.exe	0114BF00
+medieval2.exe	0114C0C0
+medieval2.exe	0114C120
+medieval2.exe	0114C220
+medieval2.exe	0114C280
+medieval2.exe	0114C400
+medieval2.exe	0114C4C0
+medieval2.exe	0114C520
+medieval2.exe	0114C800
+medieval2.exe	0114C860
+medieval2.exe	0114C9F0
+medieval2.exe	0114CB50
+medieval2.exe	0114CD70
+medieval2.exe	0114EE90
+medieval2.exe	0114F500
+medieval2.exe	01152CC0
+medieval2.exe	0114FCB0
+medieval2.exe	01153580
+medieval2.exe	01150020
+medieval2.exe	01150440
+medieval2.exe	01150460
+medieval2.exe	01150B60
+medieval2.exe	01150BE0
+medieval2.exe	01150CC0
+medieval2.exe	01150CE0
+medieval2.exe	01150D40
+medieval2.exe	01150DC0
+medieval2.exe	01150EA0
+medieval2.exe	0115C700
+medieval2.exe	01150F00
+medieval2.exe	01150F60
+medieval2.exe	01151020
+medieval2.exe	01151040
+medieval2.exe	011510B0
+medieval2.exe	01151110
+medieval2.exe	011511D0
+medieval2.exe	011670C0
+medieval2.exe	01151230
+medieval2.exe	01151290
+medieval2.exe	01151350
+medieval2.exe	01162D60
+medieval2.exe	011513B0
+medieval2.exe	01151410
+medieval2.exe	01151500
+medieval2.exe	0116C350
+medieval2.exe	011515B0
+medieval2.exe	01151630
+medieval2.exe	011517F0
+medieval2.exe	01151860
+medieval2.exe	01151A00
+medieval2.exe	01151A70
+medieval2.exe	01151BC0
+medieval2.exe	01151C30
+medieval2.exe	01151D00
+medieval2.exe	01151D20
+medieval2.exe	01151D70
+medieval2.exe	01151E70
+medieval2.exe	01151F30
+medieval2.exe	0115A3F0
+medieval2.exe	01151F90
+medieval2.exe	01151FF0
+medieval2.exe	011520F0
+medieval2.exe	01152160
+medieval2.exe	011521F0
+medieval2.exe	01152250
+medieval2.exe	01152470
+medieval2.exe	01164DF0
+medieval2.exe	011524D0
+medieval2.exe	01152560
+medieval2.exe	01152620
+medieval2.exe	01172FA0
+medieval2.exe	01152680
+medieval2.exe	01174EB0
+medieval2.exe	01152850
+medieval2.exe	01161DA0
+medieval2.exe	011528B0
+medieval2.exe	01152960
+medieval2.exe	01152A20
+medieval2.exe	0116A5F0
+medieval2.exe	01152A80
+medieval2.exe	01152AE0
+medieval2.exe	01152BA0
+medieval2.exe	01172B50
+medieval2.exe	01152C00
+medieval2.exe	01152CF0
+medieval2.exe	01152DB0
+medieval2.exe	01165170
+medieval2.exe	01152E80
+medieval2.exe	01152EF0
+medieval2.exe	01153020
+medieval2.exe	01153040
+medieval2.exe	01153190
+medieval2.exe	01156520
+medieval2.exe	011531F0
+medieval2.exe	01153250
+medieval2.exe	01153310
+medieval2.exe	0115D570
+medieval2.exe	01153370
+medieval2.exe	011533D0
+medieval2.exe	01153490
+medieval2.exe	011534B0
+medieval2.exe	011535D0
+medieval2.exe	011536B0
+medieval2.exe	01153770
+medieval2.exe	01169500
+medieval2.exe	011537D0
+medieval2.exe	01153830
+medieval2.exe	011538F0
+medieval2.exe	0115C180
+medieval2.exe	01153A90
+medieval2.exe	01153AB0
+medieval2.exe	01153B00
+medieval2.exe	01153B60
+medieval2.exe	01153C20
+medieval2.exe	0115C2F0
+medieval2.exe	01153C80
+medieval2.exe	01153CF0
+medieval2.exe	01153DD0
+medieval2.exe	01172540
+medieval2.exe	01153E30
+medieval2.exe	01153EA0
+medieval2.exe	01153F70
+medieval2.exe	01169870
+medieval2.exe	01153FD0
+medieval2.exe	0116D800
+medieval2.exe	01154510
+medieval2.exe	0116DA50
+medieval2.exe	01154DC0
+medieval2.exe	0116DCE0
+medieval2.exe	011568D0
+medieval2.exe	011D3C6C
+medieval2.exe	01160AD0
+medieval2.exe	0115DE40
+medieval2.exe	01160B80
+
+# Validated .rdata vtable-method run: slots 0141E9D4..0141ECEC, stride 0x18.
+# 34 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	01103AE0
+medieval2.exe	01103C50
+medieval2.exe	01103CB0
+medieval2.exe	01103D10
+medieval2.exe	01103D70
+medieval2.exe	011043C0
+medieval2.exe	01104420
+medieval2.exe	01104650
+medieval2.exe	011046B0
+medieval2.exe	01104710
+medieval2.exe	01104770
+medieval2.exe	011048C0
+medieval2.exe	01104920
+medieval2.exe	01104D80
+medieval2.exe	01104DE0
+medieval2.exe	01104E40
+medieval2.exe	01104EA0
+medieval2.exe	01104FD0
+medieval2.exe	01105220
+medieval2.exe	01105280
+medieval2.exe	011052E0
+medieval2.exe	01105500
+medieval2.exe	01105740
+medieval2.exe	011057A0
+medieval2.exe	01106FB0
+medieval2.exe	01107010
+medieval2.exe	011070D0
+medieval2.exe	0110F8A0
+medieval2.exe	01107130
+medieval2.exe	01107210
+medieval2.exe	01121A90
+
+# Validated .rdata vtable-method run: slots 0141F9BC..0141FB6C, stride 0x18.
+# 19 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	01132990
+medieval2.exe	01132A70
+medieval2.exe	01132AD0
+medieval2.exe	01132B30
+medieval2.exe	01132B90
+medieval2.exe	01132BF0
+medieval2.exe	01132C50
+medieval2.exe	011332C0
+medieval2.exe	01134700
+medieval2.exe	01134760
+medieval2.exe	01134820
+medieval2.exe	01139320
+medieval2.exe	01134880
+medieval2.exe	011348E0
+medieval2.exe	011349A0
+medieval2.exe	01139850
+medieval2.exe	01134BE0
+medieval2.exe	01135000
+medieval2.exe	011350C0
+
+# Validated .rdata vtable-method run: slots 01419A64..01419C74, stride 0x18.
+# 23 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	01014E20
+medieval2.exe	01014F30
+medieval2.exe	01014F90
+medieval2.exe	01014FF0
+medieval2.exe	010152E0
+medieval2.exe	01015350
+medieval2.exe	01015900
+medieval2.exe	01015E90
+medieval2.exe	01015EF0
+medieval2.exe	01015F50
+medieval2.exe	01015FB0
+medieval2.exe	01016010
+medieval2.exe	01016070
+medieval2.exe	010160D0
+medieval2.exe	01016130
+medieval2.exe	01016600
+medieval2.exe	01016940
+
+# Validated .rdata vtable-method run: slots 01423024..0142303C, stride 0x18.
+# 2 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	0118FBA0
+medieval2.exe	01190B90
+
+# Validated .rdata vtable base-method run: slots 01423020..01423038, stride 0x18.
+# 2 slots individually checked with pe-callback-roots.py; roots below omit existing entries.
+medieval2.exe	0118ABF0
+medieval2.exe	0118ACD0
+
+# Validated .rdata vtable pair at slots 0142302C..01423030; slot 01423030
+# was called from 01193B14 and resolves to 01190540.
+medieval2.exe	0118AC60
+medieval2.exe	01190540
+
+# Runtime-verified callback reached by call edi in 0118B8C1 during startup;
+# address 0118C810 lies in the file-backed executable .text section.
+medieval2.exe	0118C810
+
+# Validated .rdata method pair at 012E984C..012E9850. 01193B14 invoked
+# the +0x04 method at 012E9850 during startup.
+medieval2.exe	00418AA0
+medieval2.exe	0041FAA0
+
+# Validated .rdata two-method vtable runs; each pair is followed by a
+# non-code RTTI pointer. The runtime has dispatched methods in this cluster.
+medieval2.exe	013A6D30	013A6D38
+medieval2.exe	013A6D3C	013A6D44
+medieval2.exe	013A6D48	013A6D50
+medieval2.exe	013A6D54	013A6D5C
+medieval2.exe	013A6D60	013A6D68
+medieval2.exe	013A6D6C	013A6D74
+medieval2.exe	013A6D78	013A6D80
+medieval2.exe	013A6D90	013A6D98
+medieval2.exe	013A6D9C	013A6DA4
+medieval2.exe	013A6DA8	013A6DB0
+medieval2.exe	013A6DB4	013A6DBC
+
+# Runtime-verified indirect target of call esi in 00EBB883. 00EBB400 is in
+# the exact EXE's file-backed executable .text section.
+medieval2.exe	00EBB400
+
+# Runtime-verified indirect target of the same call esi at 00EBB883 on a
+# deeper startup path; 00EBA2F0 is in the exact EXE's file-backed .text.
+medieval2.exe	00EBA2F0
+
+# Main-EXE RTTI/interface callback table: 00403F15 dispatched the pointer
+# stored at 012E8C70; exact PE validation resolves it to 00403F50.
+medieval2.exe	012E8C70	012E8C74
+
+# Validated .rdata interface methods at 012E9814..012E9824. Startup calls
+# slots +0x04, +0x0C, and +0x10 from 011B85D6 / 011B85EA / 011B8606.
+medieval2.exe	012E9814	012E9828
+
+# Validated ten-method .rdata vtable at 012E975C..012E9784; startup has
+# dispatched methods at +0x04, +0x0C, and +0x10.
+medieval2.exe	012E975C	012E9784
+
+# Validated ten-method .rdata vtable at 012E97E8..012E9810; startup dispatches
+# its second method from 011B85D6.
+medieval2.exe	012E97E8	012E9810
+
+# Validated ten-method .rdata vtable at 013A6C74..013A6C9C; 011B85D6
+# dispatched its second method during startup.
+medieval2.exe	013A6C74	013A6C9C
+
+# Three validated ten-method .rdata vtables at 013A6CA0..013A6CC8,
+# 013A6CCC..013A6CF4, and 013A6CF8..013A6D20; startup reached the first.
+medieval2.exe	013A6CA0	013A6CC8
+medieval2.exe	013A6CCC	013A6CF4
+medieval2.exe	013A6CF8	013A6D20
+
+# Validated ten-method .rdata vtable at 01422FF4..0142301C; 011B85D6
+# dispatched its second method, 0118A0A0, during startup.
+medieval2.exe	01422FF4	0142301C
+
+# Two validated ten-method .rdata vtables at 012E9790..012E97B8 and
+# 012E97BC..012E97E4; startup dispatched the second method of the first.
+medieval2.exe	012E9790	012E97B8
+medieval2.exe	012E97BC	012E97E4
+
+# MSVCR71 exit-time _initterm tables: doexit (f_7C347632) runs
+# [7C38CC94, 7C38CCA4) (pre-terminators; 7C34F5F8 stopped game exit), and
+# f_7C3423xx runs [7C38CC88, 7C38CC90). Validated by pe-callback-roots.py.
+msvcr71.dll	7C38CC94	7C38CCA4
+msvcr71.dll	7C38CC88	7C38CC90

@@ -1,0 +1,20 @@
+diff --git a/src/runtime/hle/d3dx9.cpp b/src/runtime/hle/d3dx9.cpp
+index fd2e075..fd532b5 100644
+--- a/src/runtime/hle/d3dx9.cpp
++++ b/src/runtime/hle/d3dx9.cpp
+@@ -105,9 +105,13 @@ bool ParseDds(const uint8_t* p, uint32_t size, Image* img, std::string* why) {
+   }
+   DdsHeader h;
+   std::memcpy(&h, p + 4, sizeof h);
++  // D3DX reads the fixed 124-byte header whatever dwSize says; mod tools
++  // write other values (a TESTW texture does) and the game loads them on
++  // Windows. Data starts at byte 128 either way.
+   if (h.size != 124) {
+-    *why = "bad DDS header size";
+-    return false;
++    static bool warned = false;
++    if (!warned) WarnF("d3dx9: DDS header size field %u (expected 124); read as 124\n", h.size);
++    warned = true;
+   }
+   if (h.caps2 & DDSCAPS2_VOLUME) {
+     *why = "volume DDS";

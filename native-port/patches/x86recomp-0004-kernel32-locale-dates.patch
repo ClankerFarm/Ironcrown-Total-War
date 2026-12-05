@@ -1,0 +1,63 @@
+diff --git a/src/runtime/hle/kernel32.cpp b/src/runtime/hle/kernel32.cpp
+index 3b9e447..88bebb8 100644
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -1699,6 +1699,58 @@ std::string LocaleString(uint32_t type) {
+     case 0x001A: return "2";
+     case 0x001B: return "0";
+     case 0x001C: return "0";
++    // Dates and times (en-US): medieval2.exe asks for LOCALE_ILDATE (0x22).
++    case 0x001D: return "/";               // LOCALE_SDATE
++    case 0x001E: return ":";               // LOCALE_STIME
++    case 0x001F: return "M/d/yyyy";        // LOCALE_SSHORTDATE
++    case 0x0020: return "dddd, MMMM d, yyyy";  // LOCALE_SLONGDATE
++    case 0x0021: return "0";               // LOCALE_IDATE (M-D-Y)
++    case 0x0022: return "0";               // LOCALE_ILDATE (M-D-Y)
++    case 0x0023: return "0";               // LOCALE_ITIME (12-hour)
++    case 0x0024: return "1";               // LOCALE_ICENTURY
++    case 0x0025: return "0";               // LOCALE_ITLZERO
++    case 0x0026: return "0";               // LOCALE_IDAYLZERO
++    case 0x0027: return "0";               // LOCALE_IMONLZERO
++    case 0x0028: return "AM";              // LOCALE_S1159
++    case 0x0029: return "PM";              // LOCALE_S2359
++    case 0x002A: return "Monday";  // LOCALE_SDAYNAME1
++    case 0x002B: return "Tuesday";  // LOCALE_SDAYNAME2
++    case 0x002C: return "Wednesday";  // LOCALE_SDAYNAME3
++    case 0x002D: return "Thursday";  // LOCALE_SDAYNAME4
++    case 0x002E: return "Friday";  // LOCALE_SDAYNAME5
++    case 0x002F: return "Saturday";  // LOCALE_SDAYNAME6
++    case 0x0030: return "Sunday";  // LOCALE_SDAYNAME7
++    case 0x0031: return "Mon";  // LOCALE_SABBREVDAYNAME1
++    case 0x0032: return "Tue";  // LOCALE_SABBREVDAYNAME2
++    case 0x0033: return "Wed";  // LOCALE_SABBREVDAYNAME3
++    case 0x0034: return "Thu";  // LOCALE_SABBREVDAYNAME4
++    case 0x0035: return "Fri";  // LOCALE_SABBREVDAYNAME5
++    case 0x0036: return "Sat";  // LOCALE_SABBREVDAYNAME6
++    case 0x0037: return "Sun";  // LOCALE_SABBREVDAYNAME7
++    case 0x0038: return "January";  // LOCALE_SMONTHNAME1
++    case 0x0039: return "February";  // LOCALE_SMONTHNAME2
++    case 0x003A: return "March";  // LOCALE_SMONTHNAME3
++    case 0x003B: return "April";  // LOCALE_SMONTHNAME4
++    case 0x003C: return "May";  // LOCALE_SMONTHNAME5
++    case 0x003D: return "June";  // LOCALE_SMONTHNAME6
++    case 0x003E: return "July";  // LOCALE_SMONTHNAME7
++    case 0x003F: return "August";  // LOCALE_SMONTHNAME8
++    case 0x0040: return "September";  // LOCALE_SMONTHNAME9
++    case 0x0041: return "October";  // LOCALE_SMONTHNAME10
++    case 0x0042: return "November";  // LOCALE_SMONTHNAME11
++    case 0x0043: return "December";  // LOCALE_SMONTHNAME12
++    case 0x0044: return "Jan";  // LOCALE_SABBREVMONTHNAME1
++    case 0x0045: return "Feb";  // LOCALE_SABBREVMONTHNAME2
++    case 0x0046: return "Mar";  // LOCALE_SABBREVMONTHNAME3
++    case 0x0047: return "Apr";  // LOCALE_SABBREVMONTHNAME4
++    case 0x0048: return "May";  // LOCALE_SABBREVMONTHNAME5
++    case 0x0049: return "Jun";  // LOCALE_SABBREVMONTHNAME6
++    case 0x004A: return "Jul";  // LOCALE_SABBREVMONTHNAME7
++    case 0x004B: return "Aug";  // LOCALE_SABBREVMONTHNAME8
++    case 0x004C: return "Sep";  // LOCALE_SABBREVMONTHNAME9
++    case 0x004D: return "Oct";  // LOCALE_SABBREVMONTHNAME10
++    case 0x004E: return "Nov";  // LOCALE_SABBREVMONTHNAME11
++    case 0x004F: return "Dec";  // LOCALE_SABBREVMONTHNAME12
+     case 0x0050: return "";                // LOCALE_SPOSITIVESIGN
+     case 0x0051: return "-";               // LOCALE_SNEGATIVESIGN
+     case 0x0059: return "en";              // LOCALE_SISO639LANGNAME
