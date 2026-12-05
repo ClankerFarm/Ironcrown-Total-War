@@ -1,0 +1,254 @@
+diff --git a/src/runtime/audio/mixer.cpp b/src/runtime/audio/mixer.cpp
+index 8e16f0d..871cac2 100644
+--- a/src/runtime/audio/mixer.cpp
++++ b/src/runtime/audio/mixer.cpp
+@@ -723,6 +723,7 @@ void Mixer::SetListener(const Vec3& pos, const Vec3& face, const Vec3& up) {
+   lface_ = Normalize(face, {0, 0, 1});
+   lup_ = Normalize(up, {0, 1, 0});
+   listener65_ = miles65::MakeListener(pos, face, up);
++  listener65_.rolloff = rolloff_;
+ }
+ 
+ // Miles 6.5 voices: runtime/audio/miles65.h, docs/miles.md.
+diff --git a/src/runtime/audio/mixer.h b/src/runtime/audio/mixer.h
+index 8d680d7..ab61459 100644
+--- a/src/runtime/audio/mixer.h
++++ b/src/runtime/audio/mixer.h
+@@ -172,7 +172,11 @@ class Mixer {
+   void SetListener(const Vec3& pos, const Vec3& face, const Vec3& up);
+   // DirectSound3D's rolloff factor for DS3D voices: distance attenuation
+   // is (min_dist / d)^rolloff (1: 6 dB per doubling; 0: none).
+-  void set_rolloff(float r) { rolloff_ = r; }
++  // Also the Fast 2D (Miles 6.5) listener's rolloff, kept across SetListener.
++  void set_rolloff(float r) {
++    rolloff_ = r;
++    listener65_.rolloff = r;
++  }
+   DigitalReverb& digital_reverb() { return digital_; }
+   // The millisecond clock of the reverb's tail: the time mixed so far.
+   uint32_t now_ms() const { return rate_ ? uint32_t(mixed_ * 1000 / uint64_t(rate_)) : 0; }
+diff --git a/src/runtime/hle/mss32.cpp b/src/runtime/hle/mss32.cpp
+index 1be579b..e0bacdf 100644
+--- a/src/runtime/hle/mss32.cpp
++++ b/src/runtime/hle/mss32.cpp
+@@ -589,6 +589,13 @@ HLE_NAMED("mss32.dll", "_AIL_last_error@0", AIL_last_error, 0) {
+   return st.error_buf;
+ }
+ 
++// AIL_close_digital_driver(dig): its samples and streams go with it.
++HLE_NAMED("mss32.dll", "_AIL_close_digital_driver@4", AIL_close_digital_driver, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  if (Arg(c, 0) && Arg(c, 0) == S().driver) CloseDriver();
++  return 0;
++}
++
+ // AIL_open_digital_driver(frequency, bits, channels, flags) -> HDIGDRIVER.
+ HLE_NAMED("mss32.dll", "_AIL_open_digital_driver@16", AIL_open_digital_driver, 4) {
+   uint32_t rate = Arg(c, 0);
+@@ -1040,11 +1047,54 @@ HLE_NAMED("mss32.dll", "_AIL_close_3D_listener@4", AIL_close_3D_listener, 1) {
+   return 0;
+ }
+ 
++// The room type each provider was last given (AIL_3D_room_type).
++std::map<uint32_t, uint32_t>& RoomTypes() {
++  static std::map<uint32_t, uint32_t> rooms;
++  return rooms;
++}
++
++// AIL_3D_room_type(lib): the room AIL_set_3D_room_type set, else 0
++// (EAX_ENVIRONMENT_GENERIC).
++HLE_NAMED("mss32.dll", "_AIL_3D_room_type@4", AIL_3D_room_type, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  auto it = RoomTypes().find(Arg(c, 0));
++  return it == RoomTypes().end() ? 0 : it->second;
++}
++
++// AIL_set_3D_rolloff_factor(lib, F32 factor): distance attenuation's
++// rolloff (DS3D voices and the Fast 2D listener).
++HLE_NAMED("mss32.dll", "_AIL_set_3D_rolloff_factor@8", AIL_set_3D_rolloff_factor, 2) {
++  std::lock_guard<std::mutex> l(Mu());
++  audio::GetMixer().set_rolloff(std::max(0.0f, F(Arg(c, 1))));
++  return 0;
++}
++
++// Doppler is not modelled: the factor and sample velocities are accepted.
++HLE_NAMED("mss32.dll", "_AIL_set_3D_doppler_factor@8", AIL_set_3D_doppler_factor, 2) { return 0; }
++HLE_NAMED("mss32.dll", "_AIL_set_3D_velocity_vector@16", AIL_set_3D_velocity_vector, 4) {
++  return 0;
++}
++
++// No filter (DSP) providers: enumeration ends at once and none opens.
++HLE_NAMED("mss32.dll", "_AIL_enumerate_filters@12", AIL_enumerate_filters, 3) { return 0; }
++HLE_NAMED("mss32.dll", "_AIL_open_filter@8", AIL_open_filter, 2) {
++  SetError("No filter providers available");
++  return 0;
++}
++HLE_NAMED("mss32.dll", "_AIL_close_filter@4", AIL_close_filter, 1) { return 0; }
++HLE_NAMED("mss32.dll", "_AIL_set_filter_preference@12", AIL_set_filter_preference, 3) { return 0; }
++// AIL_set_digital_driver_processor(dig, stage, provider): no pipeline
++// stages can be replaced; returns the previous provider (none).
++HLE_NAMED("mss32.dll", "_AIL_set_digital_driver_processor@12", AIL_set_digital_driver_processor, 3) {
++  return 0;
++}
++
+ // AIL_set_3D_room_type(lib, room): an EAX provider's environment preset
+ // (EAX environment numbers). Fast 2D has no environment.
+ HLE_NAMED("mss32.dll", "_AIL_set_3D_room_type@8", AIL_set_3D_room_type, 2) {
+   std::lock_guard<std::mutex> l(Mu());
+   const ProviderDef* d = ProviderOf(Arg(c, 0));
++  RoomTypes()[Arg(c, 0)] = Arg(c, 1);
+   if (d && IsEax(d->kind)) {
+     S().eax[int(d->kind)] = audio::eax::Preset(Arg(c, 1));
+     ApplyEaxListener();
+@@ -1070,6 +1120,13 @@ HLE_NAMED("mss32.dll", "_AIL_allocate_3D_sample_handle@4", AIL_allocate_3D_sampl
+   State& st = S();
+   const ProviderDef* d = ProviderOf(Arg(c, 0));
+   if (!d || !st.driver) return 0;
++  // A provider has a fixed number of 3D voices ("Maximum supported
++  // samples", DIG_MIXER_CHANNELS). Games allocate until this returns 0
++  // (Medieval II: Total War's f_00A19370), so it must run out.
++  InitPrefs(st);
++  size_t live3d = 0;
++  for (const auto& entry : st.samples) live3d += entry.second->is3d ? 1 : 0;
++  if (live3d >= st.prefs[1]) return 0;
+   auto s = std::make_unique<Sample>();
+   s->handle = NewBlock(st);
+   s->is3d = true;
+@@ -1172,6 +1229,15 @@ HLE_NAMED("mss32.dll", "_AIL_set_3D_sample_effects_level@8", AIL_set_3D_sample_e
+   return 0;
+ }
+ 
++// AIL_3D_sample_effects_level(S) -> F32 in st(0): what
++// AIL_set_3D_sample_effects_level set (negative: the default).
++HLE_NAMED("mss32.dll", "_AIL_3D_sample_effects_level@4", AIL_3D_sample_effects_level, 1) {
++  std::lock_guard<std::mutex> l(Mu());
++  Sample* s = FindSample(Arg(c, 0), true, "AIL_3D_sample_effects_level");
++  x87::LoadF32(c.fpu, std::bit_cast<uint32_t>(s ? s->eax.reverb_mix : -1.0f));
++  return 0;
++}
++
+ HLE_NAMED("mss32.dll", "_AIL_set_3D_sample_playback_rate@8", AIL_set_3D_sample_playback_rate, 2) {
+   std::lock_guard<std::mutex> l(Mu());
+   if (Sample* s = FindSample(Arg(c, 0), true, "AIL_set_3D_sample_playback_rate"))
+@@ -1464,6 +1530,104 @@ bool ReadThroughCallbacks(Ctx& c, uint32_t name, std::vector<uint8_t>* out) {
+   return true;
+ }
+ 
++// ---- whole files (AIL_file_read) ---------------------------------------------------------
++
++// A whole file: through the game's file callbacks when it set them (its
++// pack files), else from the guest file system.
++bool ReadWholeFile(Ctx& c, uint32_t name, std::vector<uint8_t>* out) {
++  out->clear();
++  if (ReadThroughCallbacks(c, name, out)) return true;
++  out->clear();
++  std::string path = HostPath(GStr(name));
++  FILE* f = std::fopen(path.c_str(), "rb");
++  if (!f) return false;
++  uint8_t buf[65536];
++  size_t got;
++  while ((got = std::fread(buf, 1, sizeof buf, f)) > 0) out->insert(out->end(), buf, buf + got);
++  std::fclose(f);
++  return true;
++}
++
++// AIL_file_read(char const* filename, void* dest): dest null allocates the
++// file's size (free with AIL_mem_free_lock); FILE_READ_WITH_SIZE (-1)
++// allocates 4 more bytes and stores the size in the first DWORD, the data
++// after it; any other dest receives the data. Returns the memory, or 0.
++HLE_NAMED("mss32.dll", "_AIL_file_read@8", AIL_file_read, 2) {
++  const uint32_t dest = Arg(c, 1);
++  std::vector<uint8_t> bytes;
++  if (!ReadWholeFile(c, Arg(c, 0), &bytes)) {
++    SetError("Unable to open file " + GStr(Arg(c, 0)));
++    return 0;
++  }
++  const uint32_t size = uint32_t(bytes.size());
++  if (dest == 0xFFFFFFFFu) {
++    const uint32_t mem = HeapAllocProcess(size + 4, false);
++    Wr32(mem, size);
++    if (size) std::memcpy(GPtr(mem + 4), bytes.data(), size);
++    return mem;
++  }
++  const uint32_t mem = dest ? dest : HeapAllocProcess(std::max(size, 1u), false);
++  if (size) std::memcpy(GPtr(mem), bytes.data(), size);
++  return mem;
++}
++
++// AIL_mem_free_lock(void* ptr): memory AIL_file_read (or AIL_mem_alloc_lock)
++// allocated.
++HLE_NAMED("mss32.dll", "_AIL_mem_free_lock@4", AIL_mem_free_lock, 1) {
++  if (Arg(c, 0)) HeapFreeProcess(Arg(c, 0));
++  return 0;
++}
++
++// AIL_file_type(void const* data, U32 size): mss.h AILFILETYPE_* (MSS 6):
++// UNKNOWN 0, PCM_WAV 1, ADPCM_WAV 2, OTHER_WAV 3, VOC 4, MIDI 5, XMIDI 6,
++// MPEG_L1_AUDIO 11, MPEG_L2_AUDIO 12, MPEG_L3_AUDIO 13, OTHER_ASI_WAV 14.
++HLE_NAMED("mss32.dll", "_AIL_file_type@8", AIL_file_type, 2) {
++  const uint32_t data = Arg(c, 0), size = Arg(c, 1);
++  if (!data || size < 4 || !EnsureReadable(c, data, size)) return 0;
++  const uint8_t* p = static_cast<const uint8_t*>(GPtr(data));
++  if (size >= 22 && !std::memcmp(p, "RIFF", 4) && !std::memcmp(p + 8, "WAVE", 4)) {
++    // The fmt chunk's format tag.
++    for (uint32_t at = 12; at + 10 <= size;) {
++      uint32_t len = p[at + 4] | p[at + 5] << 8 | p[at + 6] << 16 | uint32_t(p[at + 7]) << 24;
++      if (!std::memcmp(p + at, "fmt ", 4)) {
++        const uint32_t tag = p[at + 8] | p[at + 9] << 8;
++        if (tag == 1) return 1;
++        if (tag == 0x11) return 2;           // IMA ADPCM
++        if (tag == 0x55 || tag == 0x50) return 14;  // MPEG in a WAV (ASI codec)
++        return 3;
++      }
++      if (len > size) break;
++      at += 8 + len + (len & 1);
++    }
++    return 3;
++  }
++  if (size >= 19 && !std::memcmp(p, "Creative Voice File", 19)) return 4;
++  if (!std::memcmp(p, "MThd", 4)) return 5;
++  if (size >= 12 && !std::memcmp(p, "FORM", 4) && (!std::memcmp(p + 8, "XDIR", 4) || !std::memcmp(p + 8, "XMID", 4)))
++    return 6;
++  uint32_t at = 0;
++  if (size >= 10 && !std::memcmp(p, "ID3", 3))  // ID3v2 tag: syncsafe size
++    at = 10 + ((p[6] & 127) << 21 | (p[7] & 127) << 14 | (p[8] & 127) << 7 | (p[9] & 127));
++  if (at + 2 <= size && p[at] == 0xFF && (p[at + 1] & 0xE0) == 0xE0) {
++    switch ((p[at + 1] >> 1) & 3) {
++      case 3: return 11;
++      case 2: return 12;
++      case 1: return 13;
++      default: break;
++    }
++  }
++  return 0;
++}
++
++// AIL_get_DirectSound_info(HSAMPLE S, LPDIRECTSOUND* lplpDS,
++// LPDIRECTSOUNDBUFFER* lplpDSB): no DirectSound behind this mixer, so both
++// are null, as MSS reports when it does not use DirectSound.
++HLE_NAMED("mss32.dll", "_AIL_get_DirectSound_info@12", AIL_get_DirectSound_info, 3) {
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0);
++  if (Arg(c, 2)) Wr32(Arg(c, 2), 0);
++  return 0;
++}
++
+ // AIL_open_stream(HDIGDRIVER, char const* filename, S32 stream_mem).
+ HLE_NAMED("mss32.dll", "_AIL_open_stream@12", AIL_open_stream, 3) {
+   std::string name = GStr(Arg(c, 1));
+@@ -1515,6 +1679,16 @@ HLE_NAMED("mss32.dll", "_AIL_open_stream@12", AIL_open_stream, 3) {
+   return h;
+ }
+ 
++// AIL_init_stream(HDIGDRIVER dig, HSAMPLE S, char const* filename,
++// S32 stream_mem): Miles' AIL_open_stream on a sample the caller allocated
++// (mss32.dll's own AIL_open_stream passes a null sample to the same
++// routine). The stream plays on a voice of its own here; S stays the
++// caller's.
++HLE_NAMED("mss32.dll", "_AIL_init_stream@16", AIL_init_stream, 4) {
++  return uint32_t(CallGuest(c, ThunkFor("mss32.dll", "_AIL_open_stream@12"),
++                            {Arg(c, 0), Arg(c, 2), Arg(c, 3)}));
++}
++
+ HLE_NAMED("mss32.dll", "_AIL_close_stream@4", AIL_close_stream, 1) {
+   std::lock_guard<std::mutex> l(Mu());
+   uint32_t h = Arg(c, 0);

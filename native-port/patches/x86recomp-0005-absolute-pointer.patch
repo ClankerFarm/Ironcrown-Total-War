@@ -1,0 +1,43 @@
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+index 5739958..883e487 100644
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -564,7 +564,7 @@ void HandleSdlEvent(const SDL_Event& e) {
+       }
+       AttachClip();
+       bool clipped = g_clip.on && g_clip.hwnd == h;
+-      if (clipped || ExclusiveSize(h, &mw, &mh)) {
++      if (!Game().absolute_pointer && (clipped || ExclusiveSize(h, &mw, &mh))) {
+         // Virtual cursor: the game recentres it with SetCursorPos every
+         // frame and steers its own pointer by the difference, as on a
+         // fullscreen Windows desktop. Real motion moves the virtual
+@@ -1347,6 +1347,10 @@ void RefreshPointerStyle(SDL_Window* w) {
+ #endif
+ 
+ void SetRelativeMouse(SDL_Window* w, bool on) {
++  if (w && Game().absolute_pointer) {  // confine the visible pointer instead
++    SDL_SetWindowMouseGrab(w, on);
++    return;
++  }
+   if (!w || SDL_GetWindowRelativeMouseMode(w) == on) return;
+   SDL_SetWindowRelativeMouseMode(w, on);
+ #if defined(__APPLE__) && TARGET_OS_IOS
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 53f99a0..ddddbae 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -52,6 +52,14 @@ struct GameConfig {
+   };
+   std::vector<RegistryString> registry;
+ 
++  // The game reads absolute pointer positions and relies on the system
++  // cursor (it never re-centres the pointer): its pointer is the visible
++  // host pointer mapped onto the game's screen, also while it clips the
++  // cursor or runs in an exclusive display mode, and "relative mode"
++  // (ClipCursor, exclusive DirectInput mice) only confines the host
++  // pointer to the window (SDL mouse grab) instead of hiding it.
++  bool absolute_pointer = false;
++
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+   // and move their cursor by the delta (user32 GetCursorPos keeps that

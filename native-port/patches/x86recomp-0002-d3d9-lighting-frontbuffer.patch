@@ -1,0 +1,114 @@
+diff --git a/src/runtime/hle/d3d9.cpp b/src/runtime/hle/d3d9.cpp
+index 44ed6ff..5d4758e 100644
+--- a/src/runtime/hle/d3d9.cpp
++++ b/src/runtime/hle/d3d9.cpp
+@@ -881,6 +881,93 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetRasterStatus", D3DDev9_GetRasterStat
+   return D3D_OK;
+ }
+ 
++// ---- IDirect3DDevice9: fixed-function lighting ----------------------------
++// D3DLIGHT9 and D3DMATERIAL9 have gfx::Light's and gfx::Material's layout
++// (D3D7's), so they pass through as they are.
++static_assert(sizeof(gfx::Light) == 104 && sizeof(gfx::Material) == 68);
++
++// (pMaterial)
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetMaterial", D3DDev9_SetMaterial, 2) {
++  if (!Arg(c, 1)) return D3DERR_INVALIDCALL;
++  Device* d = Dev(c);
++  std::memcpy(&d->material, GPtr(Arg(c, 1)), sizeof d->material);
++  d->gfx->SetMaterial(d->material);
++  return D3D_OK;
++}
++
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetMaterial", D3DDev9_GetMaterial, 2) {
++  if (!Arg(c, 1)) return D3DERR_INVALIDCALL;
++  std::memcpy(GPtr(Arg(c, 1)), &Dev(c)->material, sizeof(gfx::Material));
++  return D3D_OK;
++}
++
++// (Index, pLight)
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetLight", D3DDev9_SetLight, 3) {
++  if (!Arg(c, 2)) return D3DERR_INVALIDCALL;
++  Device* d = Dev(c);
++  gfx::Light l;
++  std::memcpy(&l, GPtr(Arg(c, 2)), sizeof l);
++  d->lights[Arg(c, 1)] = l;
++  d->gfx->SetLight(Arg(c, 1), l);
++  return D3D_OK;
++}
++
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetLight", D3DDev9_GetLight, 3) {
++  Device* d = Dev(c);
++  auto it = d->lights.find(Arg(c, 1));
++  if (it == d->lights.end() || !Arg(c, 2)) return D3DERR_INVALIDCALL;
++  std::memcpy(GPtr(Arg(c, 2)), &it->second, sizeof it->second);
++  return D3D_OK;
++}
++
++// (Index, Enable): enabling a light never set gives it D3D9's default (a
++// white directional light pointing down +z).
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::LightEnable", D3DDev9_LightEnable, 3) {
++  Device* d = Dev(c);
++  const uint32_t index = Arg(c, 1);
++  const bool on = Arg(c, 2) != 0;
++  if (on && !d->lights.count(index)) {
++    gfx::Light l{};
++    l.type = 3;  // D3DLIGHT_DIRECTIONAL
++    l.diffuse = {1, 1, 1, 0};
++    l.direction[2] = 1;
++    d->lights[index] = l;
++    d->gfx->SetLight(index, l);
++  }
++  d->light_on[index] = on;
++  d->gfx->LightEnable(index, on);
++  return D3D_OK;
++}
++
++// (Index, pEnable): D3D9 reports an enabled light as 128 (TRUE in
++// D3D9's sense is any non-zero value).
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetLightEnable", D3DDev9_GetLightEnable, 3) {
++  Device* d = Dev(c);
++  if (!d->lights.count(Arg(c, 1)) || !Arg(c, 2)) return D3DERR_INVALIDCALL;
++  Wr32(Arg(c, 2), d->light_on[Arg(c, 1)] ? 128 : 0);
++  return D3D_OK;
++}
++
++// (iSwapChain, pDestSurface): the last presented frame into an offscreen
++// (system memory) A8R8G8B8 or X8R8G8B8 surface, as D3D9 requires. The
++// surface may be larger than the back buffer (the display); the part past
++// the front buffer is cleared. Alpha reads as opaque.
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetFrontBufferData", D3DDev9_GetFrontBufferData, 3) {
++  Device* d = Dev(c);
++  auto* s = com::As<Surface>(Arg(c, 2));
++  if (!s || s->kind != Surface::Kind::Offscreen || !s->mem) return D3DERR_INVALIDCALL;
++  const gfx::Format f = FormatFromD3D(s->desc.Format);
++  if (f != gfx::Format::A8R8G8B8 && f != gfx::Format::X8R8G8B8) return D3DERR_INVALIDCALL;
++  const uint32_t w = std::min<uint32_t>(s->desc.Width, d->pp.BackBufferWidth);
++  const uint32_t h = std::min<uint32_t>(s->desc.Height, d->pp.BackBufferHeight);
++  uint8_t* px = static_cast<uint8_t*>(GPtr(s->mem));
++  std::memset(px, 0, size_t(s->pitch) * s->desc.Height);
++  if (w && h) d->gfx->ReadBackFront({0, 0, int32_t(w), int32_t(h)}, px, s->pitch, gfx::Format::A8R8G8B8);
++  for (uint32_t y = 0; y < h; ++y)
++    for (uint32_t x = 0; x < w; ++x) px[size_t(y) * s->pitch + x * 4 + 3] = 0xFF;
++  return D3D_OK;
++}
++
+ // (index, ppRenderTarget)
+ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetRenderTarget", D3DDev9_GetRenderTarget, 3) {
+   Device* d = Dev(c);
+diff --git a/src/runtime/hle/d3d9_impl.h b/src/runtime/hle/d3d9_impl.h
+index 4b3c6c2..9bc815b 100644
+--- a/src/runtime/hle/d3d9_impl.h
++++ b/src/runtime/hle/d3d9_impl.h
+@@ -249,6 +249,11 @@ struct Device final : com::Tagged<com::TagOf("d3d9.Device")> {
+   bool buffer_versions = false;
+   std::shared_ptr<Surface> backbuffer, auto_depth;
+   uint32_t swapchain = 0;  // IDirect3DSwapChain9 of GetSwapChain(0), made on first use
++  // Fixed-function lighting as the game set it (SetLight, LightEnable,
++  // SetMaterial); gfx::Device gets each change as it is made.
++  std::map<uint32_t, gfx::Light> lights;
++  std::map<uint32_t, bool> light_on;
++  gfx::Material material{};
+   // Bound objects (Bind).
+   Slot<Surface> render_targets[4];
+   Slot<Surface> depth_stencil;
