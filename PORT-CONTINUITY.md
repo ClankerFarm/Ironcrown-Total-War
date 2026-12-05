@@ -3,7 +3,7 @@
 Read this file first. Keep it current after each meaningful change. It is the
 only current handover; do not restore deleted Swift/Feral launcher notes.
 
-Updated: 2026-12-05 14:20 (session 2) — CURRENT STATE, READ FIRST.
+Updated: 2026-12-05 14:16 (session 2) — CURRENT STATE, READ FIRST.
 
 PROJECT RENAMED + ON GITHUB (2026-12-05, at the user's request): the project
 is now "Mod for Mac TW", folder `Mod-for-Mac-TW/` (was `TESTW-Mac/`), repo
@@ -34,6 +34,25 @@ checkout, `./ci.sh`, commit, push (ask the user first; ClankerFarm rules).
 `build-native.sh`, prints the new commits; requested via the user's side chat
 so they can test changes without re-downloading. Later option (not done): a
 prebuilt .app with GitHub Releases delta updates for users without tools.
+
+CURSOR (14:15, user confirmed the pointer works and asked for a fitting
+custom cursor that can also leave the window without quitting):
+- The game's own cursor files are now the macOS cursor: `src/cursor_files.*`
+  decodes .cur/.ani (32/24/8/4/1-bit DIBs, AND masks, .ani rate/seq timing;
+  PNG images unsupported) and `src/hle_compat.cpp` replaces LoadImageA
+  (upstream behavior + decoding for LR_LOADFROMFILE icons/cursors) and
+  SetCursor (SDL color/animated cursor, scaled by window height / the game's
+  SM_CYSCREEN, cached per scale; SetCursor(NULL) hides it as on Windows).
+  TESTW ships its own bronze arrow (arrow.cur/.ani, pressed.cur,
+  enabled.ani, arrow2.ani) and a 12-frame hourglass (sandwatch.ani); all 57
+  cursor files (6 TESTW + 51 vanilla) decode. CMake links SDL3::SDL3.
+  `native-port/tests/cursor_files_test.cpp` in ci.sh (pass a cursor folder
+  as argument to also decode real files locally).
+- Pointer is no longer confined at all with `absolute_pointer` (patch 0005
+  updated): it can leave the game window for other apps at any time.
+- Verified: build, ci.sh, all real files decode, TESTW run with no cursor
+  warnings or fatals. NOT yet seen by eye: the cursor over the game (needs
+  the user's real pointer over the window).
 
 Latest port state: TESTW main menu renders; user reached campaign loading;
 last fix (patch 0006, lenient DDS header) awaits the user's next run.

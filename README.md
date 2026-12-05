@@ -14,6 +14,8 @@ or mod data is in this repository: you need your own copy.
 
 - Vanilla Medieval II and TESTW reach their main menus (intro movies, menu
   music, ~120 fps on an M-series Mac); menus react to the mouse.
+- The game's own (TESTW) cursors are shown as the macOS cursor, animated
+  where the mod animates them; the pointer can leave the window at any time.
 - Campaign/battle loading is being worked through crash by crash.
 - Not a working game yet. Single-player only; multiplayer and Steam
   networking are out of scope.
