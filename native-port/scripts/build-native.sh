@@ -18,16 +18,26 @@ if [[ ! -d "$X86RECOMP_ROOT/.git" ]]; then
   git -C "$X86RECOMP_ROOT" checkout "$X86RECOMP_PIN"
 fi
 
-# Local fixes to the pinned upstream, kept as patches in native-port/patches
-# (applied once; an already-applied patch is skipped).
+# Local fixes to the pinned upstream, kept as patches in native-port/patches.
+# If every patch is already applied, nothing changes. Otherwise (a new patch,
+# or an updated one from `git pull`) the managed checkout is reset to the pin
+# and all patches are applied in order, so an older version of a patch never
+# blocks the newer one.
+patches_current=1
 for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
   [[ -e "$patch" ]] || continue
-  if git -C "$X86RECOMP_ROOT" apply --reverse --check "$patch" 2>/dev/null; then
-    continue
+  if ! git -C "$X86RECOMP_ROOT" apply --reverse --check "$patch" 2>/dev/null; then
+    patches_current=0
   fi
-  git -C "$X86RECOMP_ROOT" apply "$patch"
-  echo "Applied upstream patch: ${patch##*/}"
 done
+if [[ "$patches_current" == "0" ]]; then
+  git -C "$X86RECOMP_ROOT" checkout -q "$X86RECOMP_PIN" -- .
+  for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
+    [[ -e "$patch" ]] || continue
+    git -C "$X86RECOMP_ROOT" apply "$patch"
+    echo "Applied upstream patch: ${patch##*/}"
+  done
+fi
 
 # Root discovery reads the previous lift's C++, so newly lifted code can expose
 # further literal callbacks. Re-lift until the discovered root set is stable
