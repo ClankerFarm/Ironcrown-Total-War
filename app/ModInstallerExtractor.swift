@@ -103,13 +103,7 @@ enum ModInstallerExtractor {
             return isInnoSetupExecutable(url) ? url : nil
         }
 
-        // Normal extracted mod folders already have a data/ folder or .cfg at top level.
-        let topData = url.appendingPathComponent("data", isDirectory: true)
-        var topDataIsDir: ObjCBool = false
-        if fm.fileExists(atPath: topData.path, isDirectory: &topDataIsDir), topDataIsDir.boolValue {
-            return nil
-        }
-        if !ModDiscovery.discoverConfigs(in: url.path).isEmpty {
+        if isExtractedModDirectory(url) {
             return nil
         }
 
@@ -147,6 +141,34 @@ enum ModInstallerExtractor {
         }
     }
 
+    private static func isExtractedModDirectory(_ dir: URL) -> Bool {
+        let nonPrefCfgs = ModDiscovery.discoverConfigs(in: dir.path).filter { name in
+            let lower = name.lowercased()
+            return lower != "medieval2.preference.cfg" && lower != "preferences.cfg" && !lower.contains("preference")
+        }
+        if !nonPrefCfgs.isEmpty {
+            return true
+        }
+
+        let fm = FileManager.default
+        let dataDir = dir.appendingPathComponent("data", isDirectory: true)
+        var dataIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: dataDir.path, isDirectory: &dataIsDir), dataIsDir.boolValue else {
+            return false
+        }
+
+        let markers = [
+            "export_descr_unit.txt",
+            "export_descr_buildings.txt",
+            "descr_sm_factions.txt",
+            "descr_strat.txt",
+            "world",
+            "text",
+            "ui"
+        ]
+        return markers.contains { fm.fileExists(atPath: dataDir.appendingPathComponent($0).path) }
+    }
+
     static func findCachedExtraction(for exeURL: URL) -> URL? {
         let fm = FileManager.default
         let modsRoot = AppConstants.installedModsDir
@@ -172,11 +194,14 @@ enum ModInstallerExtractor {
                   receipt.binCount == targetBins else {
                 continue
             }
-            let modURL = URL(fileURLWithPath: receipt.extractedModDir, isDirectory: true)
-            let dataDir = modURL.appendingPathComponent("data", isDirectory: true)
-            var isDataDir: ObjCBool = false
-            if fm.fileExists(atPath: dataDir.path, isDirectory: &isDataDir), isDataDir.boolValue {
-                return modURL
+            let recordedURL = URL(fileURLWithPath: receipt.extractedModDir, isDirectory: true)
+            let fallbackURL = modsRoot.appendingPathComponent(recordedURL.lastPathComponent, isDirectory: true)
+            for candidate in [recordedURL, fallbackURL] {
+                let dataDir = candidate.appendingPathComponent("data", isDirectory: true)
+                var isDataDir: ObjCBool = false
+                if fm.fileExists(atPath: dataDir.path, isDirectory: &isDataDir), isDataDir.boolValue {
+                    return candidate
+                }
             }
         }
         return nil
