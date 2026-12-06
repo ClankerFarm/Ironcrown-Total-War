@@ -20,6 +20,7 @@ target/
 
 # Lokale data og logger
 data/
+!native-port/data/
 *.log
 logs/
 
