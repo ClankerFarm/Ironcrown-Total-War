@@ -463,9 +463,16 @@ struct IroncrownView: View {
 
                 GroupBox("Diagnostics & Launch Arguments") {
                     VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable Full Diagnostic Logging (for troubleshooting & AI bug reports)", isOn: $vm.settings.diagnosticLogging)
+                        Text("Logs detailed engine startup, mod loading, graphics, input, campaign, garrison, and heartbeat diagnostics (automatically includes FPS timing and input logging). After reproducing an issue, click Export Diagnostic Log to generate a single file ready to share with AI or developers.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Divider()
                         Toggle("Log FPS & Frame Timing every 5s", isOn: $vm.settings.fpsLogReport)
+                            .disabled(vm.settings.diagnosticLogging)
                         Toggle("Enable Runtime Import Trace (MFMTW_TRACE=1)", isOn: $vm.settings.runtimeTrace)
                         Toggle("Log Mouse & Keyboard Input (for bug reports)", isOn: $vm.settings.inputTrace)
+                            .disabled(vm.settings.diagnosticLogging)
                         HStack {
                             Text("Extra Arguments:")
                                 .frame(width: 120, alignment: .leading)
@@ -473,12 +480,39 @@ struct IroncrownView: View {
                                 .textFieldStyle(.roundedBorder)
                         }
                         HStack(spacing: 10) {
+                            Button {
+                                vm.exportDiagnosticLog()
+                            } label: {
+                                Label("Export Diagnostic Log", systemImage: "doc.text.magnifyingglass")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Diagnostics Folder") { vm.openAppSupportSubfolder("diagnostics") }
                             Button("Open Latest Log") { vm.openLatestLog() }
+                        }
+                        .controlSize(.small)
+                        HStack(spacing: 10) {
                             Button("Open Data Folder") { vm.openAppSupportSubfolder(nil) }
                             Button("Crash Reports") { vm.openAppSupportSubfolder("crashes") }
                             Button("Hang Reports") { vm.openAppSupportSubfolder("hangs") }
                         }
                         .controlSize(.small)
+                        if let msg = vm.diagnosticExportMessage {
+                            HStack(spacing: 8) {
+                                Label(msg, systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                    .font(.caption)
+                                Spacer()
+                                Button("Reveal in Finder") { vm.revealExportedDiagnosticLog() }
+                                    .controlSize(.mini)
+                                Button("Copy Path") { vm.copyExportedDiagnosticPath() }
+                                    .controlSize(.mini)
+                            }
+                        }
+                        if let err = vm.diagnosticExportError {
+                            Label(err, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.red)
+                                .font(.caption)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(4)

@@ -43,6 +43,11 @@ final class IroncrownViewModel: ObservableObject {
     @Published var modExtractStatus: String = ""
     @Published var modExtractError: String?
 
+    // Diagnostic export state
+    @Published var lastExportedDiagnosticURL: URL?
+    @Published var diagnosticExportMessage: String?
+    @Published var diagnosticExportError: String?
+
     private var gameProcess: Process?
     private var buildProcess: Process?
     private var buildTask: Task<Void, Never>?
@@ -707,17 +712,25 @@ final class IroncrownViewModel: ObservableObject {
         }
         env.removeValue(forKey: "RECOMP_UPSCALER")
         env.removeValue(forKey: "RECOMP_RENDER_SCALE")
-        if settings.fpsLogReport {
+        if settings.diagnosticLogging {
+            env["MFMTW_DIAGNOSTIC_LOG"] = "1"
             setRuntimeEnv("FPS_REPORT", "5")
-        } else {
-            setRuntimeEnv("FPS_REPORT", nil)
-        }
-        if settings.inputTrace {
             env["MFMTW_INPUT_LOG"] = "1"
             setRuntimeEnv("INPUT_TRACE", "1")
         } else {
-            env.removeValue(forKey: "MFMTW_INPUT_LOG")
-            setRuntimeEnv("INPUT_TRACE", nil)
+            env.removeValue(forKey: "MFMTW_DIAGNOSTIC_LOG")
+            if settings.fpsLogReport {
+                setRuntimeEnv("FPS_REPORT", "5")
+            } else {
+                setRuntimeEnv("FPS_REPORT", nil)
+            }
+            if settings.inputTrace {
+                env["MFMTW_INPUT_LOG"] = "1"
+                setRuntimeEnv("INPUT_TRACE", "1")
+            } else {
+                env.removeValue(forKey: "MFMTW_INPUT_LOG")
+                setRuntimeEnv("INPUT_TRACE", nil)
+            }
         }
         if settings.runtimeTrace {
             env["MFMTW_TRACE"] = "1"
@@ -725,10 +738,49 @@ final class IroncrownViewModel: ObservableObject {
             env.removeValue(forKey: "MFMTW_TRACE")
         }
 
+        let scopedPrefixes = ["MFMTW_", "IRONCROWN-TW_", "MOD-FOR-MAC-TW_", "RECOMP_"]
+        let scopedEnv = env.filter { key, _ in
+            scopedPrefixes.contains { key.hasPrefix($0) }
+        }
+        let isoFmt = ISO8601DateFormatter()
+        isoFmt.formatOptions = [.withInternetDateTime]
+        let launchedAt = isoFmt.string(from: Date())
+        let launchContext = LastLaunchContext(
+            launchedAt: launchedAt,
+            appVersion: bundledVersion,
+            engineVersion: manifest?.version ?? "unknown",
+            engineBinary: engineURL.path,
+            launchMode: settings.launchMode.rawValue,
+            gameDir: gameDir,
+            modDir: modDir,
+            modCfg: modDir.isEmpty ? "" : activeModCfg,
+            arguments: args,
+            diagnosticLogging: settings.diagnosticLogging,
+            graphicsBackend: settings.graphicsBackend.rawValue,
+            displayMode: settings.displayMode.rawValue,
+            frameLimit: settings.frameLimit.rawValue,
+            environment: scopedEnv
+        )
+        launchContext.save()
+
         let logURL = AppConstants.appSupportDir.appendingPathComponent("latest-launch.log")
         try? FileManager.default.createDirectory(at: AppConstants.appSupportDir, withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: logURL.path, contents: nil)
+        let headerLines = [
+            "=== Ironcrown Launch ===",
+            "Timestamp (UTC): \(launchedAt)",
+            "App Version: \(bundledVersion) | Built Engine Version: \(manifest?.version ?? "unknown")",
+            "Mode: \(settings.launchMode.rawValue) | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
+            "Binary: \(engineURL.path)",
+            "Game Dir: \(gameDir)",
+            "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",
+            "Mod Cfg: \((modDir.isEmpty || activeModCfg.isEmpty) ? "(none)" : activeModCfg)",
+            "Args: \(args.joined(separator: " "))",
+            "========================",
+            ""
+        ].joined(separator: "\n")
+        try? headerLines.write(to: logURL, atomically: true, encoding: .utf8)
         let logHandle = try? FileHandle(forWritingTo: logURL)
+        _ = try? logHandle?.seekToEnd()
 
         let proc = Process()
         proc.executableURL = engineURL
@@ -785,5 +837,41 @@ final class IroncrownViewModel: ObservableObject {
         } else {
             openAppSupportSubfolder(nil)
         }
+    }
+
+    func exportDiagnosticLog() {
+        diagnosticExportError = nil
+        do {
+            let url = try DiagnosticReportExporter.exportReport(
+                bundledVersion: bundledVersion,
+                bundledSDKDir: bundledSDKDirURL,
+                settings: settings,
+                manifest: manifest,
+                buildLog: logText,
+                activeGameDir: activeGameDir,
+                activeModDir: activeModDir,
+                activeModCfg: activeModCfg
+            )
+            lastExportedDiagnosticURL = url
+            diagnosticExportMessage = "Exported \(url.lastPathComponent)"
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            diagnosticExportMessage = nil
+            diagnosticExportError = "Failed to export diagnostic log: \(error.localizedDescription)"
+        }
+    }
+
+    func revealExportedDiagnosticLog() {
+        if let url = lastExportedDiagnosticURL, FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            openAppSupportSubfolder("diagnostics")
+        }
+    }
+
+    func copyExportedDiagnosticPath() {
+        guard let url = lastExportedDiagnosticURL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.path, forType: .string)
     }
 }

@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.6"
+    static let defaultVersion = "0.2.7"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -77,6 +77,14 @@ enum AppConstants {
 
     static var launcherSettingsURL: URL {
         appSupportDir.appendingPathComponent("launcher-settings.json")
+    }
+
+    static var lastLaunchContextURL: URL {
+        appSupportDir.appendingPathComponent("last-launch-context.json")
+    }
+
+    static var diagnosticsDir: URL {
+        appSupportDir.appendingPathComponent("diagnostics", isDirectory: true)
     }
 
     static var defaultBuilderCacheDir: URL {
@@ -176,6 +184,40 @@ struct BuildManifest: Codable, Equatable {
             return nil
         }
         return try? JSONDecoder().decode(BuildManifest.self, from: data)
+    }
+}
+
+struct LastLaunchContext: Codable, Equatable {
+    var launchedAt: String
+    var appVersion: String
+    var engineVersion: String
+    var engineBinary: String
+    var launchMode: String
+    var gameDir: String
+    var modDir: String
+    var modCfg: String
+    var arguments: [String]
+    var diagnosticLogging: Bool
+    var graphicsBackend: String
+    var displayMode: String
+    var frameLimit: String
+    var environment: [String: String]
+
+    static func load() -> LastLaunchContext? {
+        guard let data = try? Data(contentsOf: AppConstants.lastLaunchContextURL) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(LastLaunchContext.self, from: data)
+    }
+
+    func save() {
+        let url = AppConstants.lastLaunchContextURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(self) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 }
 
@@ -311,6 +353,7 @@ struct LauncherSettings: Codable, Equatable {
     var anisotropy: Int = 0
     var textureQuality: TextureQualityOption = .original
     var graphicsBackend: GraphicsBackendOption = .sdlGpu
+    var diagnosticLogging: Bool = false
     var fpsLogReport: Bool = false
     var runtimeTrace: Bool = false
     var inputTrace: Bool = false
@@ -360,6 +403,7 @@ struct LauncherSettings: Codable, Equatable {
             textureQuality = .original
         }
         graphicsBackend = try c.decodeIfPresent(GraphicsBackendOption.self, forKey: .graphicsBackend) ?? .sdlGpu
+        diagnosticLogging = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogging) ?? false
         fpsLogReport = try c.decodeIfPresent(Bool.self, forKey: .fpsLogReport) ?? false
         runtimeTrace = try c.decodeIfPresent(Bool.self, forKey: .runtimeTrace) ?? false
         inputTrace = try c.decodeIfPresent(Bool.self, forKey: .inputTrace) ?? false
