@@ -8,7 +8,7 @@ SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GAME_DIR=""
 MOD_DIR=""
 MOD_CFG=""
-ENGINE_DIR="$HOME/Library/Application Support/mod-for-mac-tw/engine"
+ENGINE_DIR="$HOME/Library/Application Support/ironcrown-tw/engine"
 CACHE_DIR=""
 SDK_DIR=""
 NO_SDK=0
@@ -53,7 +53,7 @@ if [[ -z "$CACHE_DIR" ]]; then
   if [[ -d "$SOURCE_ROOT/.git" ]]; then
     CACHE_DIR="$SOURCE_ROOT/native-port/out"
   else
-    CACHE_DIR="$HOME/Library/Application Support/mod-for-mac-tw/builder-cache"
+    CACHE_DIR="$HOME/Library/Application Support/ironcrown-tw/builder-cache"
   fi
 fi
 mkdir -p "$CACHE_DIR"
@@ -64,7 +64,7 @@ VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
 EXE_SHA256="$(shasum -a 256 "$GAME_EXE" | awk '{print $1}')"
 
 if [[ -z "$SDK_DIR" && "$NO_SDK" -eq 0 ]]; then
-  DEFAULT_SDK="$HOME/Library/Application Support/mod-for-mac-tw/sdk/v${VERSION}"
+  DEFAULT_SDK="$HOME/Library/Application Support/ironcrown-tw/sdk/v${VERSION}"
   if [[ -f "$DEFAULT_SDK/sdk-manifest.json" ]]; then
     SDK_DIR="$DEFAULT_SDK"
   fi
@@ -171,7 +171,7 @@ fi
 
 echo "[STAGE 3/4] Compiling native arm64 engine..."
 if [[ -n "$SDK_DIR" ]]; then
-  BUILT_BIN="$CACHE_DIR/build/mod_for_mac_tw"
+  BUILT_BIN="$CACHE_DIR/build/ironcrown_tw"
   CLEAN_ARGS=()
   [[ "$INCREMENTAL" == "0" ]] && CLEAN_ARGS=(--clean)
   python3 "$SOURCE_ROOT/scripts/compile-lifted.py" \
@@ -187,8 +187,8 @@ else
     -DFETCHCONTENT_SOURCE_DIR_X86RECOMP="$X86RECOMP_ROOT" \
     -DMFMTW_LIFTED_DIR="$LIFT_OUT" \
     -DCMAKE_BUILD_TYPE=Release
-  "$CMAKE_BIN" --build "$BUILD_PORT" --target mod_for_mac_tw --parallel
-  BUILT_BIN="$BUILD_PORT/mod_for_mac_tw"
+  "$CMAKE_BIN" --build "$BUILD_PORT" --target ironcrown_tw --parallel
+  BUILT_BIN="$BUILD_PORT/ironcrown_tw"
 fi
 
 echo "[STAGE 4/4] Bundling frameworks and finalizing engine..."
@@ -197,16 +197,16 @@ trap 'rm -rf "$STAGING"' EXIT
 STAGE_ENGINE="$STAGING/engine"
 mkdir -p "$STAGE_ENGINE/bin" "$STAGE_ENGINE/Frameworks"
 
-cp "$BUILT_BIN" "$STAGE_ENGINE/bin/mod_for_mac_tw"
-chmod 755 "$STAGE_ENGINE/bin/mod_for_mac_tw"
+cp "$BUILT_BIN" "$STAGE_ENGINE/bin/ironcrown_tw"
+chmod 755 "$STAGE_ENGINE/bin/ironcrown_tw"
 
 if [[ -n "$SDK_DIR" ]]; then
   cp -a "$SDK_DIR/Frameworks/"*.dylib "$STAGE_ENGINE/Frameworks/"
-  codesign --force --sign - "$STAGE_ENGINE/bin/mod_for_mac_tw"
+  codesign --force --sign - "$STAGE_ENGINE/bin/ironcrown_tw"
 else
   python3 "$SOURCE_ROOT/scripts/bundle-dylibs.py" \
     --engine-dir "$STAGE_ENGINE" \
-    --binary mod_for_mac_tw \
+    --binary ironcrown_tw \
     --search-dir "$BUILD_PORT/_deps/x86recomp-build" \
     --search-dir "/opt/homebrew/lib"
 fi
@@ -223,7 +223,7 @@ import json, sys
 out, ver, gdir, mdir, mname, mcfg, sha, ts = sys.argv[1:]
 data = {
     "version": ver,
-    "repo": "ClankerFarm/Mod-for-Mac-TW",
+    "repo": "ClankerFarm/Ironcrown-Total-War",
     "gameDir": gdir,
     "modDir": mdir,
     "modName": mname,
