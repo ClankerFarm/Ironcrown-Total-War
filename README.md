@@ -1,6 +1,6 @@
 # Ironcrown
 
-**Ironcrown** is a native Apple silicon engine and launcher built to make **Windows total-conversion mods** for **Medieval II: Total War** (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
+**Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
 > **Pre-release (`0.2.3`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
@@ -18,18 +18,18 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 1. Download `Ironcrown-v0.2.3-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
-   - If prompted, click **Install Apple Developer Tools** to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
+   - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
-   - Click **Build Native Engine** — the runtime SDK is bundled inside `Ironcrown.app` and compiles the native engine for your install.
-3. Open the **General** tab, choose **Base Game (Vanilla)** or **Mod** under **Launch Target**, adjust your settings, and click **Play**.
+   - Click *Build Native Engine* — the runtime SDK is bundled inside `Ironcrown.app` and compiles the native engine for your install.
+3. Open the General tab, choose Base Game (Vanilla) or Mod under Launch Target, adjust your settings, and click **Play**.
 
 Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
 
 ## Performance & Graphics
 
-- **Native Metal (experimental):** Talks directly to Apple silicon GPUs and **dramatically improves performance** (higher frame rates and lower CPU/GPU overhead, especially in large battles and on the campaign map). If you encounter any visual glitches, you can switch back to **SDL GPU on Metal (stable)** at any time in the **Advanced** tab.
-- **Uncapped Frame Rate:** Choose 30 / 60 / 120 FPS, or set **Frame Rate Limit** to **Off** (which automatically disables VSync) for uncapped FPS, plus an optional on-screen FPS counter.
-- **Visual Enhancements:** Post-process **SMAA**, **Anisotropic Filtering** (up to 16x), **Sharper Texture LOD Bias**, GPU draw-call batching, and static vertex-buffer caching.
+- **Native Metal (experimental):** Talks directly to Apple silicon GPUs and dramatically improves performance (higher frame rates and lower CPU/GPU overhead, especially in large battles and on the campaign map). If you encounter any visual glitches, you can switch back to SDL GPU on Metal (stable) at any time in the Advanced tab.
+- **Uncapped Frame Rate:** Choose 30 / 60 / 120 FPS, or set Frame Rate Limit to Off (which automatically disables VSync) for uncapped FPS, plus an optional on-screen FPS counter.
+- **Visual Enhancements:** Post-process SMAA, Anisotropic Filtering (up to 16x), Sharper Texture LOD Bias, GPU draw-call batching, and static vertex-buffer caching.
 - **Display Modes:** Windowed, Borderless Fullscreen, and Exclusive Fullscreen.
 
 ## Features
@@ -44,7 +44,7 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-
 ### Extra (Campaign & Battle QoL)
 - **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle, and hold `⌥` mid-drag while moving left/right to rotate the formation live.
 - **360° Campaign Camera:** Freely rotate the campaign map camera.
-- **Additional Campaign & Battle QoL:** Optional toggles for **Universal Armour Upgrades**, **Population on Disband**, **Disable Battle Event Cutscenes**, and **Unlimited Battlefield Reinforcements**.
+- **Additional Campaign & Battle QoL:** Optional toggles for *Universal Armour Upgrades*, *Population on Disband*, *Disable Battle Event Cutscenes*, and *Unlimited Battlefield Reinforcements*.
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
 - **Fast AI Turns:** Skips routine AI camera panning during end-turn processing while keeping hostile actions against you visible.
