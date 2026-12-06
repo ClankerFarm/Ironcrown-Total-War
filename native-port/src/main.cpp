@@ -124,25 +124,46 @@ int main(int argc, char** argv) {
     };
   }
   game.on_frame_presented = [](double fps, double frame_ms) {
-    if (mfmtw::qol::GetConfig().improved_camera) {
+    const auto& cfg = mfmtw::qol::GetConfig();
+    if (cfg.improved_camera) {
       static bool camera_patched = false;
       if (!camera_patched) {
         camera_patched = true;
+        constexpr recomp::gaddr kBattleMinHeightVa = 0x01339E00u;
         constexpr recomp::gaddr kBattleMaxHeightVa = 0x01339E04u;
         constexpr recomp::gaddr kStratMaxZoomVa = 0x0133A024u;
+        constexpr uint32_t kFloat0_5 = 0x3F000000u;
+        constexpr uint32_t kFloat3 = 0x40400000u;
         constexpr uint32_t kFloat40 = 0x42200000u;
         constexpr uint32_t kFloat100 = 0x42C80000u;
-        if (recomp::Rd32(kBattleMaxHeightVa) == kFloat40 &&
-            recomp::Rd32(kStratMaxZoomVa) == kFloat40) {
-          recomp::Wr32(kBattleMaxHeightVa, kFloat100);
-          recomp::Wr32(kStratMaxZoomVa, kFloat100);
-          std::fprintf(stderr,
-                       "qol: improved camera applied (battle & campaign max zoom 40 -> 100)\n");
+        constexpr uint32_t kFloat150 = 0x43160000u;
+        if (recomp::Rd32(kBattleMinHeightVa) == kFloat3) {
+          recomp::Wr32(kBattleMinHeightVa, kFloat0_5);
         }
+        if (recomp::Rd32(kBattleMaxHeightVa) == kFloat40) {
+          recomp::Wr32(kBattleMaxHeightVa, kFloat150);
+        }
+        if (recomp::Rd32(kStratMaxZoomVa) == kFloat40) {
+          recomp::Wr32(kStratMaxZoomVa, kFloat100);
+        }
+        std::fprintf(stderr,
+                     "qol: improved camera applied (battle height 0.5..150, campaign max zoom 100)\n");
+      }
+    }
+    if (recomp::g_proc) {
+      constexpr recomp::gaddr kEventCutscenesVa = 0x01639F0Cu;
+      constexpr recomp::gaddr kUnlimitedMenVa = 0x02C6D85Bu;
+      if (cfg.no_event_cutscenes && recomp::g_proc->mem.IsCommitted(kEventCutscenesVa) &&
+          recomp::Rd8(kEventCutscenesVa) != 0) {
+        recomp::Wr8(kEventCutscenesVa, 0u);
+      }
+      if (cfg.unlimited_men && recomp::g_proc->mem.IsCommitted(kUnlimitedMenVa) &&
+          recomp::Rd8(kUnlimitedMenVa) != 1u) {
+        recomp::Wr8(kUnlimitedMenVa, 1u);
       }
     }
     mfmtw::qol::OnFrame();
-    if (mfmtw::qol::GetConfig().fps_overlay) mfmtw::fps::OnFramePresented(fps, frame_ms);
+    if (cfg.fps_overlay) mfmtw::fps::OnFramePresented(fps, frame_ms);
   };
   game.thread_qos = [](recomp::gaddr entry, uint64_t, recomp::platform::ThreadQos* out) {
     out->cls = (entry == 0) ? recomp::platform::ThreadQos::kUserInteractive

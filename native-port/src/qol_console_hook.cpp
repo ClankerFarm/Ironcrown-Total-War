@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cctype>
 #include <cstdio>
@@ -46,6 +49,14 @@ void f_00718380_lifted(::recomp::Ctx& c);
 void f_00717E00_lifted(::recomp::Ctx& c);
 void f_00717F70_lifted(::recomp::Ctx& c);
 void f_004BFF50_lifted(::recomp::Ctx& c);
+void f_00B6BA50_lifted(::recomp::Ctx& c);
+void f_00B77D70_lifted(::recomp::Ctx& c);
+void f_00B77A40_lifted(::recomp::Ctx& c);
+void f_0097E890_lifted(::recomp::Ctx& c);
+void f_0097FA90_lifted(::recomp::Ctx& c);
+void f_0098E0B0_lifted(::recomp::Ctx& c);
+void f_008EFD50_lifted(::recomp::Ctx& c);
+void f_00ABF760_lifted(::recomp::Ctx& c);
 
 namespace {
 
@@ -477,8 +488,14 @@ bool Mapped(uint32_t va, uint32_t len = 4) {
   return va >= 0x10000u && recomp::g_proc && recomp::g_proc->mem.IsCommitted(va) &&
          recomp::g_proc->mem.IsCommitted(va + len - 1);
 }
+uint8_t SafeRd8(uint32_t va) { return Mapped(va, 1) ? recomp::Rd8(va) : 0; }
+uint16_t SafeRd16(uint32_t va) { return Mapped(va, 2) ? recomp::Rd16(va) : 0; }
 uint32_t SafeRd32(uint32_t va) { return Mapped(va) ? recomp::Rd32(va) : 0; }
 float RdF32(uint32_t va) { return std::bit_cast<float>(SafeRd32(va)); }
+void SafeWr8(uint32_t va, uint8_t v) { if (Mapped(va, 1)) recomp::Wr8(va, v); }
+void SafeWr16(uint32_t va, uint16_t v) { if (Mapped(va, 2)) recomp::Wr16(va, v); }
+void SafeWr32(uint32_t va, uint32_t v) { if (Mapped(va, 4)) recomp::Wr32(va, v); }
+void WrF32(uint32_t va, float v) { SafeWr32(va, std::bit_cast<uint32_t>(v)); }
 
 constexpr uint32_t kBuildingDb = 0x01861438u;         // chains: 008A3C50(i)
 constexpr uint32_t kBuildingDbCount = 0x018616C8u;
@@ -1743,4 +1760,677 @@ void f_00595490(::recomp::Ctx& c) {
   f_00595490_lifted(c);
 }
 
+// ---------------------------------------------------------------------------
+// Battle Formation Drag & Rotate + Responsive Right-Click Drag
+// ---------------------------------------------------------------------------
+namespace {
+
+std::atomic<uint32_t> g_battle_menu_ptr{0};
+
+struct BattleDragSession {
+  struct RotatedUnitTarget {
+    uint32_t card_addr = 0;
+    float x = 0.0f;
+    float z = 0.0f;
+    uint16_t heading = 0;
+    uint32_t width_bits = 0;
+  };
+
+  bool active = false;
+  bool just_finished = false;
+  mfmtw::qol::FormationDragMode mode = mfmtw::qol::FormationDragMode::None;
+  bool ghosts_active = false;
+  bool last_valid = false;
+  uint16_t saved_angle_i16 = 0;
+  uint16_t current_angle_i16 = 0;
+  float rot_angle_accum = 0.0f;
+  float centroid_x = 0.0f;
+  float centroid_z = 0.0f;
+  float last_x = 0.0f;
+  float last_z = 0.0f;
+  int32_t last_area_id = -1;
+  std::vector<uint32_t> card_addrs;
+  std::vector<RotatedUnitTarget> rotated_targets;
+};
+BattleDragSession g_drag_session{};
+
+constexpr uint32_t kBattleSelMgrVa = 0x02C2BFCCu;
+constexpr uint32_t kBattleStateVa = 0x02C2BF30u;
+constexpr uint32_t kGhostRendererVa = 0x01839A98u;
+constexpr uint32_t kTempGroupVtable = 0x01353690u;
+constexpr float kRadToAngleI16 = 10430.3779296875f;
+
+constexpr uint32_t kFnSelMgrGetCount = 0x00B49300u;
+constexpr uint32_t kFnSelMgrNextSelected = 0x00B49420u;
+constexpr uint32_t kFnSelMgrIsRunning = 0x00B4C790u;
+constexpr uint32_t kFnResolveUnitHandle = 0x00ABDC70u;
+constexpr uint32_t kFnTempGroupCtor = 0x0071F9C0u;
+constexpr uint32_t kFnTempGroupAdd = 0x00ABC630u;
+constexpr uint32_t kFnTempGroupFinalize = 0x00ABC660u;
+constexpr uint32_t kFnTempGroupDtor = 0x0064F830u;
+constexpr uint32_t kFnMultiDragInit = 0x0075F2F0u;
+constexpr uint32_t kFnGhostAddMulti = 0x0075D610u;
+constexpr uint32_t kFnGhostRemoveMulti = 0x0075DC00u;
+constexpr uint32_t kFnMultiDragClear = 0x0075DB20u;
+constexpr uint32_t kFnMultiDragUpdate = 0x0075EBF0u;
+constexpr uint32_t kFnDeploymentZoneCheck = 0x00616E30u;
+constexpr uint32_t kFnOrderMoveKeepForm = 0x00ABCA90u;
+constexpr uint32_t kFnSingleOrderMoveKeepFacing = 0x00ABE740u;
+constexpr uint32_t kFnSingleOrderMoveWithAngle = 0x00ABE820u;
+constexpr uint32_t kFnOrderRotateInPlace = 0x00B51530u;
+
+void ClearMultiGhosts(::recomp::Ctx& c, uint32_t menu) {
+  if (!g_drag_session.ghosts_active || !menu) return;
+  const uint32_t multi_drag = menu + 0x4FCu;
+  const auto saved = c;
+  c.ecx = kGhostRendererVa;
+  recomp::CallGuest(c, kFnGhostRemoveMulti, {multi_drag});
+  c.ecx = multi_drag;
+  recomp::CallGuest(c, kFnMultiDragClear, {});
+  c = saved;
+  g_drag_session.ghosts_active = false;
+}
+
+std::vector<uint32_t> CollectSelectedUnitCards(::recomp::Ctx& c) {
+  std::vector<uint32_t> cards;
+  const uint32_t sel_mgr = SafeRd32(kBattleSelMgrVa);
+  if (!sel_mgr) return cards;
+  const auto saved = c;
+  SafeWr32(sel_mgr + 0x178u, 0);
+  while (true) {
+    c.ecx = sel_mgr;
+    const uint32_t card = static_cast<uint32_t>(recomp::CallGuest(c, kFnSelMgrNextSelected, {0}));
+    if (!card) break;
+    c.ecx = card + 0x384u;
+    const uint32_t unit = static_cast<uint32_t>(recomp::CallGuest(c, kFnResolveUnitHandle, {}));
+    if (unit && SafeRd32(unit + 0x2A0u) != 0x0Du) {
+      cards.push_back(card);
+    }
+  }
+  c = saved;
+  return cards;
+}
+
+bool InitMultiDragFromCards(::recomp::Ctx& c, uint32_t menu, const std::vector<uint32_t>& cards) {
+  if (cards.empty()) return false;
+  const auto saved = c;
+  const uint32_t scratch_esp = c.esp - 0xA0u;
+  c.esp = scratch_esp;
+  const uint32_t temp_group = scratch_esp;
+
+  c.ecx = temp_group;
+  recomp::CallGuest(c, kFnTempGroupCtor, {});
+  SafeWr32(temp_group, kTempGroupVtable);
+  for (const uint32_t card : cards) {
+    c.ecx = temp_group;
+    recomp::CallGuest(c, kFnTempGroupAdd, {card + 0x384u});
+  }
+  c.ecx = temp_group;
+  recomp::CallGuest(c, kFnTempGroupFinalize, {});
+
+  const float cx = RdF32(temp_group + 0x70u);
+  const float cz = RdF32(temp_group + 0x74u);
+  const uint16_t heading = SafeRd16(temp_group + 0x78u);
+
+  const uint32_t multi_drag = menu + 0x4FCu;
+  c.ecx = multi_drag;
+  recomp::CallGuest(c, kFnMultiDragInit, {temp_group});
+  c.ecx = kGhostRendererVa;
+  recomp::CallGuest(c, kFnGhostAddMulti, {multi_drag});
+
+  c.ecx = temp_group;
+  recomp::CallGuest(c, kFnTempGroupDtor, {});
+  c = saved;
+
+  WrF32(menu + 0x314u, cx);
+  WrF32(menu + 0x318u, cz);
+  SafeWr16(menu + 0x586u, heading);
+
+  g_drag_session.centroid_x = cx;
+  g_drag_session.centroid_z = cz;
+  g_drag_session.last_x = cx;
+  g_drag_session.last_z = cz;
+  g_drag_session.last_area_id = static_cast<int32_t>(SafeRd32(menu + 0x2CCu));
+  g_drag_session.saved_angle_i16 = heading;
+  g_drag_session.current_angle_i16 = heading;
+  g_drag_session.rot_angle_accum = static_cast<float>(heading);
+  g_drag_session.ghosts_active = true;
+  return true;
+}
+
+void CaptureRotatedUnitTargets(::recomp::Ctx& c, uint32_t menu) {
+  g_drag_session.rotated_targets.clear();
+  if (!menu) return;
+  const uint32_t multi_drag = menu + 0x4FCu;
+
+  struct BlockUnitInfo {
+    uint32_t width_bits = 0;
+    uint16_t heading = 0;
+  };
+  std::map<uint32_t, BlockUnitInfo> block_info;
+  const uint32_t blocks = SafeRd32(multi_drag + 0x1Cu);
+  const uint32_t block_count = std::min<uint32_t>(SafeRd32(multi_drag + 0x24u), 64u);
+  for (uint32_t b = 0; b < block_count && blocks; ++b) {
+    const uint32_t block = blocks + b * 0xD8u;
+    const uint32_t entries = SafeRd32(block + 0x00u);
+    const uint32_t entry_count = std::min<uint32_t>(SafeRd32(block + 0x08u), 128u);
+    const uint16_t rel_heading = SafeRd16(block + 0x20u);
+    const uint16_t heading =
+        static_cast<uint16_t>(g_drag_session.current_angle_i16 + rel_heading);
+    for (uint32_t e = 0; e < entry_count && entries; ++e) {
+      const uint32_t entry = entries + e * 0x20u;
+      const uint32_t unit = SafeRd32(entry + 0x00u);
+      const uint32_t width_bits = SafeRd32(entry + 0x04u);
+      if (unit) {
+        block_info[unit] = {width_bits, heading};
+      }
+    }
+  }
+
+  std::map<uint32_t, std::pair<float, float>> ghost_pos;
+  const uint32_t ghosts = SafeRd32(multi_drag + 0x60u);
+  const uint32_t ghost_count = std::min<uint32_t>(SafeRd32(multi_drag + 0x64u), 128u);
+  for (uint32_t k = 0; k < ghost_count && ghosts; ++k) {
+    const uint32_t elem = ghosts + k * 0x1E0u;
+    const uint32_t unit = SafeRd32(elem + 0x04u);
+    if (unit) {
+      ghost_pos[unit] = {RdF32(elem + 0x19Cu), RdF32(elem + 0x1A0u)};
+    }
+  }
+
+  const auto saved = c;
+  for (const uint32_t card : g_drag_session.card_addrs) {
+    c.ecx = card + 0x384u;
+    const uint32_t unit = static_cast<uint32_t>(recomp::CallGuest(c, kFnResolveUnitHandle, {}));
+    if (!unit) continue;
+    const auto bi = block_info.find(unit);
+    const auto gp = ghost_pos.find(unit);
+    if (bi != block_info.end() && gp != ghost_pos.end()) {
+      g_drag_session.rotated_targets.push_back(
+          {card, gp->second.first, gp->second.second, bi->second.heading, bi->second.width_bits});
+    }
+  }
+  c = saved;
+}
+
+bool UpdateMultiDragGhost(::recomp::Ctx& c, uint32_t menu, float x, float z,
+                          uint16_t angle_i16, int32_t area_id, bool rotate_around_centroid) {
+  const auto saved = c;
+  const uint32_t scratch_esp = c.esp - 0x20u;
+  c.esp = scratch_esp;
+  WrF32(scratch_esp, x);
+  WrF32(scratch_esp + 4u, z);
+
+  c.ecx = menu + 0x4FCu;
+  const uint32_t ok = static_cast<uint32_t>(recomp::CallGuest(
+      c, kFnMultiDragUpdate,
+      {scratch_esp, static_cast<uint32_t>(angle_i16), static_cast<uint32_t>(area_id),
+       rotate_around_centroid ? 1u : 0u}));
+  c = saved;
+  return (ok & 0xFFu) != 0;
+}
+
+bool CheckDeploymentValid(::recomp::Ctx& c, float x, float z) {
+  const uint32_t battle_state = SafeRd32(kBattleStateVa);
+  if (!battle_state) return true;
+  const auto saved = c;
+  const uint32_t scratch_esp = c.esp - 0x20u;
+  c.esp = scratch_esp;
+  WrF32(scratch_esp, x);
+  WrF32(scratch_esp + 4u, 0.0f);
+  WrF32(scratch_esp + 8u, z);
+  c.ecx = battle_state;
+  const uint32_t ok = static_cast<uint32_t>(recomp::CallGuest(c, kFnDeploymentZoneCheck, {scratch_esp}));
+  c = saved;
+  return (ok & 0xFFu) == 0;
+}
+
+void CommitBattleFormationOrder(::recomp::Ctx& c, bool shift_down) {
+  const uint32_t sel_mgr = SafeRd32(kBattleSelMgrVa);
+  if (!sel_mgr || g_drag_session.card_addrs.empty()) return;
+
+  const auto saved = c;
+  if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
+    const bool deploy_valid =
+        CheckDeploymentValid(c, g_drag_session.last_x, g_drag_session.last_z);
+    if (!g_drag_session.last_valid || !deploy_valid) {
+      std::fprintf(stderr,
+                   "qol: formation drag commit skipped (mode=translate valid=%d deploy=%d pos=%.2f,%.2f area=%d)\n",
+                   int(g_drag_session.last_valid), int(deploy_valid),
+                   g_drag_session.last_x, g_drag_session.last_z,
+                   g_drag_session.last_area_id);
+      c = saved;
+      return;
+    }
+    c.ecx = sel_mgr;
+    const uint32_t run = (static_cast<uint32_t>(recomp::CallGuest(c, kFnSelMgrIsRunning, {})) & 0xFFu) != 0 ? 1u : 0u;
+
+    const uint32_t scratch_esp = c.esp - 0xB0u;
+    c.esp = scratch_esp;
+    const uint32_t xz_ptr = scratch_esp;
+
+    if (g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
+        !g_drag_session.rotated_targets.empty()) {
+      for (const auto& t : g_drag_session.rotated_targets) {
+        WrF32(xz_ptr, t.x);
+        WrF32(xz_ptr + 4u, t.z);
+        c.ecx = t.card_addr + 0x384u;
+        recomp::CallGuest(c, kFnSingleOrderMoveWithAngle,
+                          {run, xz_ptr, static_cast<uint32_t>(g_drag_session.last_area_id),
+                           static_cast<uint32_t>(t.heading), t.width_bits,
+                           shift_down ? 1u : 0u});
+      }
+      std::fprintf(stderr,
+                   "qol: formation drag committed (mode=translate+rotate cards=%zu angle=%u pos=%.2f,%.2f area=%d run=%u shift=%d)\n",
+                   g_drag_session.rotated_targets.size(),
+                   static_cast<unsigned>(g_drag_session.current_angle_i16),
+                   g_drag_session.last_x, g_drag_session.last_z,
+                   g_drag_session.last_area_id, run, int(shift_down));
+    } else {
+      WrF32(xz_ptr, g_drag_session.last_x);
+      WrF32(xz_ptr + 4u, g_drag_session.last_z);
+
+      if (g_drag_session.card_addrs.size() == 1) {
+        c.ecx = g_drag_session.card_addrs[0] + 0x384u;
+        recomp::CallGuest(c, kFnSingleOrderMoveKeepFacing,
+                          {run, xz_ptr, static_cast<uint32_t>(g_drag_session.last_area_id),
+                           shift_down ? 1u : 0u});
+      } else {
+        const uint32_t temp_group = scratch_esp + 0x10u;
+        c.ecx = temp_group;
+        recomp::CallGuest(c, kFnTempGroupCtor, {});
+        SafeWr32(temp_group, kTempGroupVtable);
+        for (const uint32_t card : g_drag_session.card_addrs) {
+          c.ecx = temp_group;
+          recomp::CallGuest(c, kFnTempGroupAdd, {card + 0x384u});
+        }
+        c.ecx = temp_group;
+        recomp::CallGuest(c, kFnTempGroupFinalize, {});
+        c.ecx = temp_group;
+        recomp::CallGuest(c, kFnOrderMoveKeepForm,
+                          {run, xz_ptr, static_cast<uint32_t>(g_drag_session.last_area_id),
+                           shift_down ? 1u : 0u});
+        c.ecx = temp_group;
+        recomp::CallGuest(c, kFnTempGroupDtor, {});
+      }
+      std::fprintf(stderr,
+                   "qol: formation drag committed (mode=translate cards=%zu pos=%.2f,%.2f area=%d run=%u shift=%d)\n",
+                   g_drag_session.card_addrs.size(), g_drag_session.last_x,
+                   g_drag_session.last_z, g_drag_session.last_area_id, run,
+                   int(shift_down));
+    }
+  } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate) {
+    const uint32_t scratch_esp = c.esp - 0x10u;
+    c.esp = scratch_esp;
+    SafeWr16(scratch_esp, g_drag_session.current_angle_i16);
+    c.ecx = sel_mgr;
+    recomp::CallGuest(c, kFnOrderRotateInPlace, {scratch_esp});
+    std::fprintf(stderr,
+                 "qol: formation drag committed (mode=rotate cards=%zu angle=%u)\n",
+                 g_drag_session.card_addrs.size(),
+                 static_cast<unsigned>(g_drag_session.current_angle_i16));
+  }
+  c = saved;
+}
+
+void ResetBattleDragSession() {
+  g_drag_session.active = false;
+  g_drag_session.mode = mfmtw::qol::FormationDragMode::None;
+  g_drag_session.ghosts_active = false;
+  g_drag_session.last_valid = false;
+  g_drag_session.rot_angle_accum = 0.0f;
+  g_drag_session.card_addrs.clear();
+  g_drag_session.rotated_targets.clear();
+}
+
+}  // namespace
+
+void f_00B6BA50(::recomp::Ctx& c) {
+  g_battle_menu_ptr.store(0, std::memory_order_relaxed);
+  ResetBattleDragSession();
+  f_00B6BA50_lifted(c);
+}
+
+void f_00B77A40(::recomp::Ctx& c) {
+  if (g_drag_session.active || g_drag_session.just_finished) {
+    g_drag_session.just_finished = false;
+    c.eax = 0;
+    c.esp += 4u;
+    return;
+  }
+  f_00B77A40_lifted(c);
+}
+
+void f_00B77D70(::recomp::Ctx& c) {
+  const uint32_t menu = c.ecx;
+  g_battle_menu_ptr.store(menu, std::memory_order_relaxed);
+  g_drag_session.just_finished = false;
+
+  if (!mfmtw::qol::GetConfig().cmd_drag) {
+    if (g_drag_session.active) {
+      ClearMultiGhosts(c, menu);
+      ResetBattleDragSession();
+    }
+    f_00B77D70_lifted(c);
+    return;
+  }
+
+  const auto snap = mfmtw::qol::ConsumeFormationDragInput();
+  if (snap.cancel_pending) {
+    ClearMultiGhosts(c, menu);
+    ResetBattleDragSession();
+    f_00B77D70_lifted(c);
+    return;
+  }
+
+  if (snap.mode == mfmtw::qol::FormationDragMode::None && !g_drag_session.active) {
+    f_00B77D70_lifted(c);
+    return;
+  }
+
+  // Suppress normal left-click selection box while formation drag is active.
+  SafeWr8(menu + 0x1B0u, 0u);
+  SafeWr8(menu + 0x1B8u, 0u);
+
+  if (!g_drag_session.active) {
+    auto cards = CollectSelectedUnitCards(c);
+    if (cards.empty()) {
+      ResetBattleDragSession();
+      c.esp += 4u;
+      return;
+    }
+    g_drag_session.active = true;
+    g_drag_session.mode = snap.mode;
+    g_drag_session.card_addrs = std::move(cards);
+    g_drag_session.last_valid = false;
+    if (!InitMultiDragFromCards(c, menu, g_drag_session.card_addrs)) {
+      ResetBattleDragSession();
+      c.esp += 4u;
+      return;
+    }
+    std::fprintf(stderr,
+                 "qol: formation drag started (mode=%s cards=%zu centroid=%.2f,%.2f heading=%u)\n",
+                 g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate ? "translate"
+                                                                                  : "rotate",
+                 g_drag_session.card_addrs.size(), g_drag_session.centroid_x,
+                 g_drag_session.centroid_z,
+                 static_cast<unsigned>(g_drag_session.saved_angle_i16));
+  }
+
+  if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
+    if (snap.option_rotate_held) {
+      g_drag_session.rot_angle_accum += snap.rotate_dx * (0.45f * (65536.0f / 360.0f));
+      g_drag_session.current_angle_i16 =
+          static_cast<uint16_t>(static_cast<int32_t>(std::lround(g_drag_session.rot_angle_accum)));
+      g_drag_session.last_valid = UpdateMultiDragGhost(
+          c, menu, g_drag_session.last_x, g_drag_session.last_z,
+          g_drag_session.current_angle_i16, g_drag_session.last_area_id, false);
+    } else if (SafeRd8(menu + 0x26Cu) != 0) {
+      const float cur_x = RdF32(menu + 0x270u);
+      const float cur_z = RdF32(menu + 0x278u);
+      const int32_t area_id = static_cast<int32_t>(SafeRd32(menu + 0x2CCu));
+      g_drag_session.last_x = cur_x;
+      g_drag_session.last_z = cur_z;
+      g_drag_session.last_area_id = area_id;
+      g_drag_session.last_valid = UpdateMultiDragGhost(
+          c, menu, cur_x, cur_z, g_drag_session.current_angle_i16, area_id, false);
+    }
+  } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate &&
+             SafeRd8(menu + 0x26Cu) != 0) {
+    const float cur_x = RdF32(menu + 0x270u);
+    const float cur_z = RdF32(menu + 0x278u);
+    const int32_t area_id = static_cast<int32_t>(SafeRd32(menu + 0x2CCu));
+    const float dx = cur_x - g_drag_session.centroid_x;
+    const float dz = cur_z - g_drag_session.centroid_z;
+    if (dx * dx + dz * dz > 0.25f) {
+      const float ang = std::atan2(dx, dz) * kRadToAngleI16;
+      g_drag_session.current_angle_i16 = static_cast<uint16_t>(static_cast<int32_t>(ang));
+    }
+    g_drag_session.last_valid = UpdateMultiDragGhost(
+        c, menu, g_drag_session.centroid_x, g_drag_session.centroid_z,
+        g_drag_session.current_angle_i16, area_id, true);
+  }
+
+  if (snap.release_pending) {
+    if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate &&
+        g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
+        g_drag_session.last_valid) {
+      CaptureRotatedUnitTargets(c, menu);
+    }
+    ClearMultiGhosts(c, menu);
+    CommitBattleFormationOrder(c, snap.shift_down);
+    ResetBattleDragSession();
+    g_drag_session.just_finished = true;
+  }
+
+  c.esp += 4u;
+}
+
+// ---------------------------------------------------------------------------
+// 360-Degree Rotatable Campaign Map Camera
+// ---------------------------------------------------------------------------
+namespace {
+
+float g_strat_yaw = 0.0f;
+float g_pan_acc_x = 0.0f;
+float g_pan_acc_y = 0.0f;
+std::chrono::steady_clock::time_point g_last_cam_tick{};
+std::chrono::steady_clock::time_point g_last_pan_tick{};
+
+}  // namespace
+
+void f_0097E890(::recomp::Ctx& c) {
+  g_strat_yaw = 0.0f;
+  g_pan_acc_x = 0.0f;
+  g_pan_acc_y = 0.0f;
+  const uint32_t view = c.ecx;
+  f_0097E890_lifted(c);
+  if (mfmtw::qol::GetConfig().campaign_rotate_camera && view) {
+    const int32_t r = std::max({
+        static_cast<int32_t>(SafeRd32(view + 0x10u)),
+        static_cast<int32_t>(SafeRd32(view + 0x18u)),
+        static_cast<int32_t>(SafeRd32(view + 0x1Cu)),
+    });
+    if (r > 0 && r < 256) {
+      SafeWr32(view + 0x10u, static_cast<uint32_t>(r));
+      SafeWr32(view + 0x18u, static_cast<uint32_t>(r));
+      SafeWr32(view + 0x1Cu, static_cast<uint32_t>(r));
+      SafeWr32(view + 0x20u, static_cast<uint32_t>(2 * r + 2));
+      SafeWr32(view + 0x24u, static_cast<uint32_t>(2 * r + 2));
+    }
+  }
+}
+
+void f_0097FA90(::recomp::Ctx& c) {
+  const uint32_t view = c.ecx;
+  const uint32_t out_eye = SafeRd32(c.esp + 4u);
+  const uint32_t out_look = SafeRd32(c.esp + 8u);
+  const uint8_t use_zoom_curve = SafeRd8(c.esp + 20u);
+
+  const auto now = std::chrono::steady_clock::now();
+  float dt = 0.016f;
+  if (g_last_cam_tick.time_since_epoch().count() != 0) {
+    dt = std::chrono::duration<float>(now - g_last_cam_tick).count();
+    dt = std::clamp(dt, 0.0f, 0.1f);
+  }
+  g_last_cam_tick = now;
+
+  bool q_down = false, e_down = false, reset_yaw = false;
+  float mmb_dx = 0.0f;
+  mfmtw::qol::ConsumeStratCameraInput(&q_down, &e_down, &mmb_dx, &reset_yaw);
+
+  const bool enabled = mfmtw::qol::GetConfig().campaign_rotate_camera;
+  if (!enabled || reset_yaw) {
+    g_strat_yaw = 0.0f;
+  } else {
+    constexpr float kKeyRotSpeed = 1.8f;
+    constexpr float kMouseRotSpeed = 0.005f;
+    constexpr float kPi = 3.14159265358979323846f;
+    const float key_dir = (e_down ? 1.0f : 0.0f) - (q_down ? 1.0f : 0.0f);
+    g_strat_yaw += key_dir * kKeyRotSpeed * dt + mmb_dx * kMouseRotSpeed;
+    while (g_strat_yaw > kPi) g_strat_yaw -= 2.0f * kPi;
+    while (g_strat_yaw < -kPi) g_strat_yaw += 2.0f * kPi;
+  }
+
+  f_0097FA90_lifted(c);
+
+  if (!enabled || !use_zoom_curve || !view || !out_eye || !out_look) return;
+  if (SafeRd8(view + 0x7659u) != 0) return;
+  if (std::fabs(g_strat_yaw) <= 1e-6f) return;
+
+  const float t = RdF32(view + 0x7688u);
+  const float tx = RdF32(view + 0x7148u) * t + RdF32(view + 0x7154u) * (1.0f - t);
+  const float tz = RdF32(view + 0x7150u) * t + RdF32(view + 0x715Cu) * (1.0f - t);
+  const float s = std::sin(g_strat_yaw);
+  const float co = std::cos(g_strat_yaw);
+
+  const float d_eye = RdF32(out_eye + 8u) - tz;
+  const float d_look = RdF32(out_look + 8u) - tz;
+  const float ex = tx + s * d_eye;
+  const float ez = tz + co * d_eye;
+  const float lx = tx + s * d_look;
+  const float lz = tz + co * d_look;
+
+  WrF32(out_eye + 0u, ex);
+  WrF32(out_eye + 8u, ez);
+  WrF32(out_look + 0u, lx);
+  WrF32(out_look + 8u, lz);
+  WrF32(view + 0x71ACu, ex);
+  WrF32(view + 0x71B4u, ez);
+  WrF32(view + 0x71B8u, lx);
+  WrF32(view + 0x71C0u, lz);
+}
+
+void f_0098E0B0(::recomp::Ctx& c) {
+  if (mfmtw::qol::GetConfig().campaign_rotate_camera && std::fabs(g_strat_yaw) > 1e-6f) {
+    const auto now = std::chrono::steady_clock::now();
+    if (g_last_pan_tick.time_since_epoch().count() != 0 &&
+        std::chrono::duration<float>(now - g_last_pan_tick).count() > 0.15f) {
+      g_pan_acc_x = 0.0f;
+      g_pan_acc_y = 0.0f;
+    }
+    g_last_pan_tick = now;
+
+    const float dx = static_cast<float>(static_cast<int32_t>(SafeRd32(c.esp + 4u)));
+    const float dy = static_cast<float>(static_cast<int32_t>(SafeRd32(c.esp + 8u)));
+    const float s = std::sin(g_strat_yaw);
+    const float co = std::cos(g_strat_yaw);
+    g_pan_acc_x += dx * co + dy * s;
+    g_pan_acc_y += -dx * s + dy * co;
+    const int32_t wdx = static_cast<int32_t>(std::trunc(g_pan_acc_x));
+    const int32_t wdy = static_cast<int32_t>(std::trunc(g_pan_acc_y));
+    g_pan_acc_x -= static_cast<float>(wdx);
+    g_pan_acc_y -= static_cast<float>(wdy);
+    if (wdx == 0 && wdy == 0) {
+      c.esp += 4u;
+      return;
+    }
+    SafeWr32(c.esp + 4u, static_cast<uint32_t>(wdx));
+    SafeWr32(c.esp + 8u, static_cast<uint32_t>(wdy));
+  }
+  f_0098E0B0_lifted(c);
+}
+
+// ---------------------------------------------------------------------------
+// Extra QoL Hooks: Universal Armour, Population on Disband
+// ---------------------------------------------------------------------------
+void f_008EFD50(::recomp::Ctx& c) {
+  const uint32_t edu = c.ecx;
+  f_008EFD50_lifted(c);
+  if (!mfmtw::qol::GetConfig().universal_armour || (c.eax & 0xFFu) == 0 || !edu) return;
+
+  constexpr uint32_t kFnVecPushU8 = 0x008EF3D0u;
+  constexpr uint32_t kFnVecPushHashedStr = 0x0060C850u;
+  const auto saved = c;
+  const uint32_t scratch_esp = c.esp - 0x10u;
+  c.esp = scratch_esp;
+
+  // Pad armour_ug_levels (edu + 0x200) up to 4 tiers (base + 3 upgrades).
+  while (true) {
+    const uint32_t first = SafeRd32(edu + 0x204u);
+    const uint32_t last = SafeRd32(edu + 0x208u);
+    if (!first || last <= first || (last - first) >= 4u) break;
+    const uint8_t next_lvl = static_cast<uint8_t>(SafeRd8(last - 1u) + 1u);
+    SafeWr8(scratch_esp, next_lvl);
+    c.ecx = edu + 0x200u;
+    recomp::CallGuest(c, kFnVecPushU8, {scratch_esp});
+  }
+
+  // Pad armour_ug_models (edu + 0x210, 8-byte HashedString elements) up to 4 entries.
+  while (true) {
+    const uint32_t first = SafeRd32(edu + 0x214u);
+    const uint32_t last = SafeRd32(edu + 0x218u);
+    if (!first || last <= first || (last - first) / 8u >= 4u) break;
+    const uint32_t w0 = SafeRd32(last - 8u);
+    const uint32_t w1 = SafeRd32(last - 4u);
+    SafeWr32(scratch_esp, w0);
+    SafeWr32(scratch_esp + 4u, w1);
+    c.ecx = edu + 0x210u;
+    recomp::CallGuest(c, kFnVecPushHashedStr, {scratch_esp});
+  }
+
+  c = saved;
+}
+
+void f_00ABF760(::recomp::Ctx& c) {
+  uint32_t refund_sett = 0;
+  int32_t refund_men = 0;
+
+  if (mfmtw::qol::GetConfig().pop_on_disband && c.ecx) {
+    const uint32_t unit = SafeRd32(c.ecx);
+    const uint32_t army = unit ? SafeRd32(unit + 0x284u) : 0;
+    const uint32_t residence = army ? SafeRd32(army + kArmyResidence) : 0;
+    const uint32_t army_fac = army ? SafeRd32(army + kArmyFaction) : 0;
+    const int32_t soldiers = unit ? static_cast<int32_t>(SafeRd32(unit + kUnitSoldiers)) : 0;
+    if (residence && army_fac && soldiers > 0) {
+      const auto saved = c;
+      const uint32_t get_sett = SafeRd32(SafeRd32(residence) + 0x20u);
+      const uint32_t sett = get_sett
+          ? static_cast<uint32_t>(recomp::CallGuest(c, get_sett, {}))
+          : 0;
+      c = saved;
+      if (sett && SafeRd32(sett + kSettlementOwner) == army_fac) {
+        refund_sett = sett;
+        refund_men = soldiers;
+      }
+    }
+  }
+
+  f_00ABF760_lifted(c);
+
+  if (refund_sett && refund_men > 0) {
+    const auto saved = c;
+    c.ecx = refund_sett;
+    const uint32_t get_pop = SafeRd32(SafeRd32(refund_sett) + 0x88u);
+    const int32_t cur_pop = get_pop
+        ? static_cast<int32_t>(recomp::CallGuest(c, get_pop, {}))
+        : 0;
+    const int32_t new_pop = cur_pop + refund_men;
+    c.ecx = refund_sett + 0x16F0u;
+    recomp::CallGuest(c, kFnSetPopulation, {static_cast<uint32_t>(new_pop)});
+    RefreshSettlementUi(c, refund_sett);
+    c = saved;
+  }
+}
+
 }  // namespace recomp::gen
+
+namespace mfmtw::qol {
+
+bool CanStartBattleFormationDrag() {
+  const uint32_t menu = recomp::gen::g_battle_menu_ptr.load(std::memory_order_relaxed);
+  if (!menu || !recomp::gen::Mapped(menu + 0x26Cu, 1)) return false;
+  if (recomp::Rd8(menu + 0x26Cu) == 0) return false;
+  const uint32_t sel_mgr = recomp::gen::SafeRd32(recomp::gen::kBattleSelMgrVa);
+  if (!sel_mgr) return false;
+  const uint32_t cards = recomp::gen::SafeRd32(sel_mgr + 0x10u);
+  const uint32_t count = recomp::gen::SafeRd32(sel_mgr + 0x18u);
+  if (!cards || count == 0 || count > 128u) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t card = recomp::gen::SafeRd32(cards + i * 4u);
+    if (card && recomp::gen::SafeRd32(card + 0xC4u) == 0) return true;
+  }
+  return false;
+}
+
+}  // namespace mfmtw::qol

@@ -70,7 +70,7 @@ struct IroncrownView: View {
                         .background(Color.orange.opacity(0.18), in: Capsule())
                         .foregroundStyle(.orange)
                 }
-                Text("\(vm.activeModDisplayName) • Native Apple Silicon")
+                Text("Native Apple Silicon")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -115,10 +115,6 @@ struct IroncrownView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("WASD Camera Movement", isOn: $vm.settings.wasdCamera)
                         Text("Maps W/A/S/D to camera pan (Up/Left/Down/Right) and blocks conflicting letter shortcuts (like D for Diplomacy) while active. Automatically paused in the console or when holding Ctrl/Cmd.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Toggle("Improved Camera Control (Uncapped Zoom)", isOn: $vm.settings.improvedCamera)
-                        Text("Raises battle and campaign map zoom-out limits from 40 to 100.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -266,8 +262,31 @@ struct IroncrownView: View {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox("Battle Controls") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Command + Drag Formation Controls (⌘ + Drag)", isOn: $vm.settings.cmdDragFormation)
-                        Text("Hold ⌘ (or ⌥) and drag with the trackpad or left mouse button: it acts as a right-button drag, which places and turns the selected units' formation in battle.")
+                        Toggle("Formation Drag & Rotate (⌘ / ⌥ + Drag)", isOn: $vm.settings.cmdDragFormation)
+                        Text("Hold ⌘ + Left-Drag to move selected units while keeping their exact formation and facing. Hold ⌥ + Left-Drag to rotate the formation in place. Also makes standard right-click dragging more responsive.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Disable Battle Event Cutscenes", isOn: $vm.settings.disableBattleCutscenes)
+                        Text("Prevents the camera from hijacking control for gate breaches, siege towers, and general deaths.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Unlimited Battlefield Reinforcements", isOn: $vm.settings.unlimitedReinforcements)
+                        Text("Removes the engine cap that holds back reinforcement armies in large battles.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Camera") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Improved Camera Control (Uncapped Zoom)", isOn: $vm.settings.improvedCamera)
+                        Text("Allows closer battle zoom-in down to soldier level and raises zoom-out limits (battle 150, campaign 100).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("360° Rotatable Campaign Camera", isOn: $vm.settings.campaignRotateCamera)
+                        Text("Rotate the campaign map freely 360° with Q/E or Middle-Mouse drag (Home resets to North). WASD and arrow keys pan relative to the camera.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -284,6 +303,14 @@ struct IroncrownView: View {
                             .foregroundStyle(.secondary)
                         Toggle("No Fog in Owned Territory", isOn: $vm.settings.ownedTerritoryVision)
                         Text("Keeps every region whose settlement you control fully visible. Capturing a settlement lifts fog across its region; losing it restores fog.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Universal Armour Upgrades", isOn: $vm.settings.universalArmourUpgrades)
+                        Text("Allows every unit to upgrade armour up to the maximum tier even if its unit entry omits higher upgrade levels.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Population on Disband", isOn: $vm.settings.populationOnDisband)
+                        Text("Disbanding a unit inside an owned settlement returns its soldiers to that settlement's population.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -534,9 +561,11 @@ struct IroncrownView: View {
                         }
 
                         Label(
-                            vm.isSDKReady
-                                ? "Runtime SDK cached (v\(vm.bundledVersion))"
-                                : "Runtime SDK will download automatically from GitHub",
+                            vm.hasBundledSDK
+                                ? "Runtime SDK bundled (v\(vm.bundledVersion))"
+                                : (vm.isSDKReady
+                                    ? "Runtime SDK cached (v\(vm.bundledVersion))"
+                                    : "Runtime SDK will download automatically from GitHub"),
                             systemImage: vm.isSDKReady ? "checkmark.seal.fill" : "arrow.down.circle"
                         )
                         .font(.caption)

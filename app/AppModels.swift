@@ -3,9 +3,9 @@ import Foundation
 enum AppConstants {
     static let appName = "Ironcrown"
     static let repoOwner = "ClankerFarm"
-    static let repoName = "Mod-for-Mac-TW"
+    static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.2"
+    static let defaultVersion = "0.2.3"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -239,6 +239,11 @@ struct LauncherSettings: Codable, Equatable {
 
     // Extra
     var cmdDragFormation: Bool = false
+    var campaignRotateCamera: Bool = false
+    var universalArmourUpgrades: Bool = false
+    var populationOnDisband: Bool = false
+    var disableBattleCutscenes: Bool = false
+    var unlimitedReinforcements: Bool = false
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = true
     var fastCampaignTurns: Bool = false
@@ -277,6 +282,11 @@ struct LauncherSettings: Codable, Equatable {
         displayMode = try c.decodeIfPresent(DisplayModeOption.self, forKey: .displayMode) ?? .window
         showFpsOverlay = try c.decodeIfPresent(Bool.self, forKey: .showFpsOverlay) ?? false
         cmdDragFormation = try c.decodeIfPresent(Bool.self, forKey: .cmdDragFormation) ?? false
+        campaignRotateCamera = try c.decodeIfPresent(Bool.self, forKey: .campaignRotateCamera) ?? false
+        universalArmourUpgrades = try c.decodeIfPresent(Bool.self, forKey: .universalArmourUpgrades) ?? false
+        populationOnDisband = try c.decodeIfPresent(Bool.self, forKey: .populationOnDisband) ?? false
+        disableBattleCutscenes = try c.decodeIfPresent(Bool.self, forKey: .disableBattleCutscenes) ?? false
+        unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? true
         fastCampaignTurns = try c.decodeIfPresent(Bool.self, forKey: .fastCampaignTurns) ?? false

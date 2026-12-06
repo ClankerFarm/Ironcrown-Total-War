@@ -1,0 +1,58 @@
+diff --git a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+index f49f450..7412eb2 100644
+--- a/src/runtime/gfx/metal_device.mm
++++ b/src/runtime/gfx/metal_device.mm
+@@ -1135,6 +1136,13 @@ void ResetSwapChain(int w, int h, bool vsync) override {
+       Rec([this, vsync] { layer_.displaySyncEnabled = vsync; });
+ #endif
+       vsync_ = vsync;
++      if (!vsync && !link_on_) {
++        refresh_ns_ = uint64_t(1e9 * MinFrameDuration() + 0.5);
++        next_show_ns_ = 0;
++      } else {
++        refresh_ns_ = 0;
++        next_show_ns_ = 0;
++      }
+       // Both start black, as a fresh D3D swap chain does.
+       for (id<MTLTexture> t : {backbuffer_, front_}) {
+         Pass p{};
+@@ -1149,7 +1157,8 @@ void ResetSwapChain(int w, int h, bool vsync) override {
+         Settle();
+       }
+       BindTarget();
+-      std::fprintf(stderr, "gfx: back buffer %dx%d%s\n", w, h, vsync ? " (vsync)" : "");
++      std::fprintf(stderr, "gfx: back buffer %dx%d%s\n", w, h,
++                   vsync ? " (vsync)" : refresh_ns_ ? " (mailbox on vsync)" : "");
+     }
+   }
+ 
+@@ -8888,6 +8925,20 @@ void Show(__unsafe_unretained id<MTLTexture> front, int bw, int bh, double t_pre
+       link_slot_.cv.wait_for(l, std::chrono::milliseconds(50), [&] { return link_slot_.drawable != nil; });
+       drawable = link_slot_.drawable;
+       link_slot_.drawable = nil;
++    } else if (!vsync_ && refresh_ns_ > 0) {
++      // Emulated mailbox: present at most one frame per refresh so the
++      // drawable pool never fills and nextDrawable never blocks Present.
++      const uint64_t now = NowNs();
++      if (next_show_ns_ && now < next_show_ns_) {
++        FrameLogLine("s 0");
++        return;
++      }
++      next_show_ns_ = next_show_ns_ && now < next_show_ns_ + refresh_ns_
++                          ? next_show_ns_ + refresh_ns_
++                          : now + refresh_ns_;
++      drawable = [layer_ nextDrawable];
++      const uint64_t after = NowNs();
++      if (after - now > refresh_ns_ / 4) next_show_ns_ = after + refresh_ns_;
+     } else {
+       drawable = [layer_ nextDrawable];
+     }
+@@ -9868,6 +9919,8 @@ static uint64_t NowNs() {
+   uint64_t frame_log_rt_builds_ = 0;
+   bool presented_ = false;
+   bool vsync_ = false;  // ResetSwapChain's: frames paced by the display
++  uint64_t refresh_ns_ = 0;
++  uint64_t next_show_ns_ = 0;
+   // RECOMP_DISPLAY_LINK: the link runs on a thread of its own with its own
+   // run loop (the game's main thread pumps events only between frames).
+   bool link_on_ = false;
