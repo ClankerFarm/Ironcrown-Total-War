@@ -1,0 +1,776 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index 2cbf141..a413f13 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -39,6 +39,7 @@
+ 
+ #include "runtime/gfx/device.h"
+ #include "runtime/gfx/shader_compile.h"
++#include "runtime/gfx/tex_upscale.h"
+ #include "runtime/log.h"
+ 
+ // kFfVert and kFfFrag, built from shaders/ff.*: MSL source on macOS,
+@@ -525,14 +526,19 @@ class GpuDevice final : public Device {
+     t.levels = levels;
+     t.fmt = fmt;
+     t.rt = rt;
++    t.up = TexUpscaleEligible(w, h, levels, fmt, rt, false);
++    if (t.up) {
++      t.src_fmt = fmt;
++      t.fmt = Format::A8R8G8B8;
++    }
+     SDL_GPUTextureCreateInfo ti{};
+     ti.type = SDL_GPU_TEXTURETYPE_2D;
+-    ti.format = GpuFormat(fmt);
++    ti.format = GpuFormat(t.fmt);
+     ti.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (rt ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
+-    ti.width = Uint32(w);
+-    ti.height = Uint32(h);
++    ti.width = Uint32(t.up ? w * 2 : w);
++    ti.height = Uint32(t.up ? h * 2 : h);
+     ti.layer_count_or_depth = 1;
+-    ti.num_levels = Uint32(levels);
++    ti.num_levels = Uint32(t.up ? levels + 1 : levels);
+     t.tex = SDL_CreateGPUTexture(dev_, &ti);
+     if (!t.tex) {
+       WarnF("gfx: CreateTexture %dx%d x%d fmt %u failed: %s\n", w, h, levels,
+@@ -560,6 +566,7 @@ class GpuDevice final : public Device {
+     }
+     if (bound) BindTarget();
+     SDL_ReleaseGPUTexture(dev_, it->second.tex);
++    if (it->second.up) TexUpscaleRelease(it->second.w, it->second.h);
+     textures_.erase(it);
+     for (TextureId& s : stage_tex_)
+       if (s == id) s = 0;
+@@ -574,6 +581,17 @@ class GpuDevice final : public Device {
+     int w = c.right - c.left, h = c.bottom - c.top;
+     if (w <= 0 || h <= 0) return;
+     if (Pending(it->second.tex)) Flush();
++    if (it->second.up) {
++      // Upscaled (tex_upscale.h): the game's level 0 is host level 1, and host
++      // level 0 its 2x copy.
++      MakeRoomForUpload(size_t(w) * h * 4 * 5);
++      std::vector<uint32_t> px(size_t(w) * h * 4, argb);
++      QueueUpload(it->second.tex, 1, c.left, c.top, w, h, px.data(), uint32_t(w) * 4,
++                  uint32_t(h), uint32_t(w) * 4);
++      QueueUpload(it->second.tex, 0, c.left * 2, c.top * 2, w * 2, h * 2, px.data(),
++                  uint32_t(w) * 8, uint32_t(h) * 2, uint32_t(w) * 8);
++      return;
++    }
+     MakeRoomForUpload(size_t(w) * h * 4);
+     std::vector<uint32_t> px(size_t(w) * h, argb);
+     QueueUpload(it->second.tex, 0, c.left, c.top, w, h, px.data(), uint32_t(w) * 4,
+@@ -593,6 +611,22 @@ class GpuDevice final : public Device {
+     if (w <= 0 || h <= 0) return;
+     // Draws recorded before the update must see the old contents.
+     if (Pending(t.tex)) Flush();
++    if (t.up) {
++      // Host level k + 1 is the game's level k; host level 0 its upscale.
++      const uint8_t* s = static_cast<const uint8_t*>(src);
++      std::vector<uint32_t> px(size_t(w) * h);
++      DecodeToBgra(s, pitch, t.src_fmt, w, h, px.data());
++      MakeRoomForUpload(size_t(w) * h * 4 * (level == 0 ? 5 : 1));
++      QueueUpload(t.tex, level + 1, c.left, c.top, w, h, px.data(), uint32_t(w) * 4, uint32_t(h),
++                  uint32_t(w) * 4, false, false, layer);
++      if (level == 0) {
++        std::vector<uint32_t> big(size_t(w) * h * 4);
++        UpscaleBgra2x(px.data(), w, h, big.data());
++        QueueUpload(t.tex, 0, c.left * 2, c.top * 2, w * 2, h * 2, big.data(), uint32_t(w) * 8,
++                    uint32_t(h) * 2, uint32_t(w) * 8, false, false, layer);
++      }
++      return;
++    }
+     MakeRoomForUpload(IsCompressed(t.fmt) && bc_
+                           ? size_t(RowPitch(t.fmt, uint32_t(w))) * RowCount(t.fmt, uint32_t(h))
+                           : size_t(w) * h * (IsFloat(t.fmt) ? BitsPerPixel(t.fmt) / 8 : 4));
+@@ -1511,7 +1545,8 @@ void r_color0(inout vec4 c) {
+     PsState pst{};
+     pst.alpha[0] = rs_[15] ? int32_t(rs_[25]) : 8;
+     pst.alpha[1] = int32_t(rs_[24] & 0xFF);
+-    for (uint32_t r = 0; r < 16 && d.sampler_states; r++) pst.bias[r] = AsFloat(d.sampler_states[r][8]);
++    for (uint32_t r = 0; r < 16 && d.sampler_states; r++)
++      pst.bias[r] = AsFloat(d.sampler_states[r][8]) + TexLodBias();
+     PushUniform(sc, 5, &pst, sizeof pst);
+ 
+     // Samplers: pixel 0-15 at 0-15, vertex 0-3 at 16-19.
+@@ -1593,6 +1628,10 @@ void r_color0(inout vec4 c) {
+     bool rt = false;
+     bool cube = false;
+     DepthId depth = 0;  // CreateDepthTexture: the depth buffer sharing `tex`
++    // RECOMP_TEX_UPSCALE (tex_upscale.h): made 2w x 2h with levels + 1 levels, all
++    // B8G8R8A8; src_fmt is the format the game uploads in; up_bytes was reserved.
++    bool up = false;
++    Format src_fmt = Format::Unknown;
+   };
+   struct Depth {
+     SDL_GPUTexture* tex = nullptr;
+@@ -2718,7 +2757,7 @@ void main() {
+     k.v = uint8_t(AddressMode(t[14]));
+     bool aniso = t[16] == 5 || t[17] == 3;
+     k.aniso = uint8_t(aniso ? std::clamp<uint32_t>(t[21], 1, 16) : 1);
+-    k.lod_bias = AsFloat(t[19]);
++    k.lod_bias = AsFloat(t[19]) + TexLodBias();
+     k.min_lod = float(t[20]);
+     return k;
+   }
+@@ -2986,7 +3025,7 @@ void main() {
+     k.w = uint8_t(AddressMode(ss[3]));
+     bool aniso = ss[5] == 3 || ss[6] == 3;
+     k.aniso = uint8_t(aniso ? std::clamp<uint32_t>(ss[10], 1, 16) : 1);
+-    k.lod_bias = AsFloat(ss[8]);
++    k.lod_bias = AsFloat(ss[8]) + TexLodBias();
+     k.min_lod = float(ss[9]);  // MAXMIPLEVEL: the most detailed level used
+     return k;
+   }
+diff --git a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+index f49f450..417d734 100644
+--- a/src/runtime/gfx/metal_device.mm
++++ b/src/runtime/gfx/metal_device.mm
+@@ -102,6 +102,7 @@
+ #include "runtime/hlsl/capture_position.h"
+ #include "runtime/gfx/shader_jobs.h"
+ #include "runtime/gfx/target_size.h"
++#include "runtime/gfx/tex_upscale.h"
+ #include "runtime/achievements.h"
+ #include "runtime/log.h"
+ 
+@@ -1172,7 +1173,16 @@ TextureId CreateTexture(int w, int h, int levels, Format fmt, bool rt) override
+     t.opaque = !rt && fmt == Format::X8R8G8B8;
+     int rw = w, rh = h;
+     t.scaled = rt && ScaledSize(w, h, &rw, &rh, &t.scene);
+-    t.tex = NewTexture(MTLTextureType2D, TexFormat(fmt), rw, rh, levels, rt, t.opaque);
++    t.up = TexUpscaleEligible(w, h, levels, fmt, rt, false);
++    if (t.up) {
++      t.src_fmt = fmt;
++      t.fmt = Format::A8R8G8B8;
++      t.opaque = false;
++      rw = w * 2;
++      rh = h * 2;
++    }
++    t.tex = NewTexture(MTLTextureType2D, TexFormat(t.fmt), rw, rh, t.up ? levels + 1 : levels, rt,
++                       t.opaque);
+     if (perf_) pc_.textures++;
+     if (!t.tex) {
+       WarnF("gfx: CreateTexture %dx%d x%d fmt %u failed\n", w, h, levels, unsigned(fmt));
+@@ -1216,6 +1226,7 @@ void DestroyTexture(TextureId tid) override {
+     // Command buffers keep what they use alive; until recorded work has
+     // been encoded, Keep does.
+     Keep(it->second.tex);
++    if (it->second.up) TexUpscaleRelease(it->second.w, it->second.h);
+     tex_at_[tid] = nullptr;
+     textures_.erase(it);
+     free_tex_ids_.push_back(tid);
+@@ -6340,6 +6351,10 @@ void DenoiseEndFrame() {
+     bool alpha_whole = false;
+     bool scaled = false;  // made at another size than w x h (ScaledSize)
+     bool scene = false;   // one of the scene's buffers (the back buffer's size or a fraction)
++    // RECOMP_TEX_UPSCALE (tex_upscale.h): made 2w x 2h with levels + 1 levels, all
++    // BGRA8; src_fmt is the format the game uploads in.
++    bool up = false;
++    Format src_fmt = Format::Unknown;
+     // Ray-traced shadows (RtNoteWrites): its contents' number, the camera
+     // of the last main-view draw over its whole viewport into it.
+     uint64_t rt_epoch = 0, rt_camera = 0;
+@@ -6749,7 +6764,7 @@ void ShaderResources(const ShaderDraw& d, const Shader& vs, const Shader& ps, co
+                                                  t->depth && ReversedDepth(t->tex.pixelFormat))
+         pst.alpha[2] |= int32_t(1u << r);
+     const float lod_bias = jitter_draw_ && upscaler_ == Upscaler::Taa ? kTaaLodBias : 0.0f;
+-    for (uint32_t r = 0; r < 16 && d.sampler_states; r++) pst.bias[r] = AsFloat(d.sampler_states[r][8]) + lod_bias;
++    for (uint32_t r = 0; r < 16 && d.sampler_states; r++) pst.bias[r] = AsFloat(d.sampler_states[r][8]) + lod_bias + TexLodBias();
+     pst.vscale[0] = 1.0f / pass_.sx;
+     pst.vscale[1] = 1.0f / pass_.sy;
+     Uniform(5, &pst, sizeof pst);
+@@ -8655,6 +8670,20 @@ void Update(TextureId tid, int slice, int level, const Rect& r, const void* src,
+     Tex& t = it->second;
+     Rect c = Clip(r, std::max(1, t.w >> level), std::max(1, t.h >> level));
+     if (Empty(c)) return;
++    if (t.up) {
++      // Host level k + 1 is the game's level k; host level 0 its upscale.
++      const int w = c.right - c.left, h = c.bottom - c.top;
++      std::vector<uint32_t> px(size_t(w) * h);
++      DecodeToBgra(static_cast<const uint8_t*>(src), pitch, t.src_fmt, w, h, px.data());
++      Upload(t, slice, level + 1, c, px.data(), uint32_t(w) * 4, Format::A8R8G8B8);
++      if (level == 0) {
++        std::vector<uint32_t> big(size_t(w) * h * 4);
++        UpscaleBgra2x(px.data(), w, h, big.data());
++        Upload(t, slice, 0, {c.left * 2, c.top * 2, c.right * 2, c.bottom * 2}, big.data(),
++               uint32_t(w) * 8, Format::A8R8G8B8);
++      }
++      return;
++    }
+     Upload(t, slice, level, c, src, pitch, t.fmt);
+   }
+ 
+diff --git a/src/runtime/gfx/tex_upscale.h b/src/runtime/gfx/tex_upscale.h
+new file mode 100644
+index 0000000..ce77a5a
+--- /dev/null
++++ b/src/runtime/gfx/tex_upscale.h
+@@ -0,0 +1,162 @@
++#pragma once
++// Optional 2x upscaling of world textures (RECOMP_TEX_UPSCALE=2).
++//
++// A mipmapped colour texture of w x h with `levels` levels is made on the host as
++// 2w x 2h with levels + 1 levels, all B8G8R8A8: host level 0 is a Catmull-Rom
++// upscale of the game's level 0 (alpha bilinear, so cut-outs get no halos), and
++// host level k + 1 is the game's level k, untouched. The mip chain stays
++// consistent, the guest keeps its own sizes and lock shadows, and a texture seen
++// at its usual scale samples the same data as before; closer up (or with a
++// negative LOD bias) it samples the upscaled level instead of a blurred one.
++//
++// Unified memory is not unlimited: upscaled textures stop being made once
++// RECOMP_TEX_UPSCALE_MB (default 3072) of host texture memory is in use.
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdlib>
++#include <vector>
++
++#if defined(__APPLE__)
++#include <dispatch/dispatch.h>
++#endif
++
++#include "runtime/gfx/device.h"
++
++namespace recomp::gfx {
++
++inline int TexUpscaleFactor() {
++  static const int k = [] {
++    const char* e = std::getenv("RECOMP_TEX_UPSCALE");
++    return e && std::atoi(e) >= 2 ? 2 : 1;
++  }();
++  return k;
++}
++
++inline bool TexUpscaleFormat(Format f) {
++  return f == Format::DXT1 || f == Format::DXT2 || f == Format::DXT3 || f == Format::DXT4 ||
++         f == Format::DXT5 || f == Format::A8R8G8B8 || f == Format::X8R8G8B8;
++}
++
++inline std::atomic<int64_t> g_tex_up_used{0};
++
++inline int64_t TexUpscaleBytes(int w, int h) {
++  return int64_t(w) * h * 4 * 4 * 4 / 3;  // 2w x 2h x 4 bytes, plus mips
++}
++
++// Gives back what TexUpscaleEligible reserved for a destroyed texture.
++inline void TexUpscaleRelease(int w, int h) { g_tex_up_used -= TexUpscaleBytes(w, h); }
++
++// The extra mipmap LOD bias (RECOMP_LOD_BIAS, e.g. -0.35: sharper, a little shimmer).
++inline float TexLodBias() {
++  static const float b = [] {
++    const char* e = std::getenv("RECOMP_LOD_BIAS");
++    return e ? std::clamp(float(std::atof(e)), -2.0f, 1.0f) : 0.0f;
++  }();
++  return b;
++}
++
++// Whether a texture of this kind is made upscaled (world textures: mipmapped, not
++// tiny, not huge; user interface and font textures have one level), and if so
++// reserves its memory.
++inline bool TexUpscaleEligible(int w, int h, int levels, Format f, bool rt, bool cube) {
++  if (TexUpscaleFactor() < 2 || rt || cube || levels < 2 || !TexUpscaleFormat(f)) return false;
++  if (w < 64 || h < 64 || w > 1024 || h > 1024) return false;
++  static const int64_t cap = [] {
++    const char* e = std::getenv("RECOMP_TEX_UPSCALE_MB");
++    const long long mb = e && std::atoll(e) > 0 ? std::atoll(e) : 3072;
++    return int64_t(mb) << 20;
++  }();
++  const int64_t bytes = TexUpscaleBytes(w, h);
++  if (g_tex_up_used.load() + bytes > cap) return false;
++  g_tex_up_used += bytes;
++  return true;
++}
++
++// Rows [0, n) split over the cores (GCD on macOS).
++template <typename F>
++inline void ParallelRows(int n, F&& fn) {
++#if defined(__APPLE__)
++  struct Ctx {
++    F* fn;
++    int n, chunk;
++  } ctx{&fn, n, std::max(8, n / 16)};
++  const size_t chunks = size_t((n + ctx.chunk - 1) / ctx.chunk);
++  dispatch_apply_f(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
++                   [](void* p, size_t i) {
++                     auto* c = static_cast<Ctx*>(p);
++                     const int lo = int(i) * c->chunk, hi = std::min(c->n, lo + c->chunk);
++                     for (int y = lo; y < hi; y++) (*c->fn)(y);
++                   });
++#else
++  for (int y = 0; y < n; y++) fn(y);
++#endif
++}
++
++// `src`: w x h B8G8R8A8 (tight rows). `dst`: 2w x 2h. Catmull-Rom at the fixed 2x
++// phases (taps -0.0234375, 0.2265625, 0.8671875, -0.0703125 and the mirror);
++// colour is clamped, alpha uses bilinear weights (0.25 / 0.75).
++inline void UpscaleBgra2x(const uint32_t* src, int w, int h, uint32_t* dst) {
++  static const float kC[2][4] = {{-0.0234375f, 0.2265625f, 0.8671875f, -0.0703125f},
++                                 {-0.0703125f, 0.8671875f, 0.2265625f, -0.0234375f}};
++  static const float kA[2][4] = {{0.0f, 0.25f, 0.75f, 0.0f}, {0.0f, 0.75f, 0.25f, 0.0f}};
++  const int dw = w * 2;
++  // Horizontal pass into floats (4 channels), then vertical.
++  std::vector<float> tmp(size_t(dw) * h * 4);
++  ParallelRows(h, [&](int y) {
++    const uint32_t* row = src + size_t(y) * w;
++    float* out = tmp.data() + size_t(y) * dw * 4;
++    for (int x = 0; x < w; x++) {
++      for (int p = 0; p < 2; p++) {
++        float acc[4] = {0, 0, 0, 0};
++        for (int t = 0; t < 4; t++) {
++          const int sx = std::clamp(x - 2 + t + p, 0, w - 1);
++          const uint32_t px = row[sx];
++          const float wc = kC[p][t], wa = kA[p][t];
++          acc[0] += wc * float(px & 0xFF);
++          acc[1] += wc * float((px >> 8) & 0xFF);
++          acc[2] += wc * float((px >> 16) & 0xFF);
++          acc[3] += wa * float(px >> 24);
++        }
++        std::copy(acc, acc + 4, out + size_t(2 * x + p) * 4);
++      }
++    }
++  });
++  ParallelRows(h, [&](int y) {
++    for (int p = 0; p < 2; p++) {
++      uint32_t* out = dst + size_t(2 * y + p) * dw;
++      const float* rows[4];
++      for (int t = 0; t < 4; t++)
++        rows[t] = tmp.data() + size_t(std::clamp(y - 2 + t + p, 0, h - 1)) * dw * 4;
++      for (int x = 0; x < dw; x++) {
++        float c[3] = {0, 0, 0}, a = 0;
++        for (int t = 0; t < 4; t++) {
++          const float* s = rows[t] + size_t(x) * 4;
++          c[0] += kC[p][t] * s[0];
++          c[1] += kC[p][t] * s[1];
++          c[2] += kC[p][t] * s[2];
++          a += kA[p][t] * s[3];
++        }
++        auto q = [](float v) { return uint32_t(std::clamp(int(v + 0.5f), 0, 255)); };
++        out[x] = q(c[0]) | q(c[1]) << 8 | q(c[2]) << 16 | q(a) << 24;
++      }
++    }
++  });
++}
++
++// Decodes an uncompressed-or-DXT rect to tight B8G8R8A8 (X8R8G8B8 alpha becomes 255).
++inline void DecodeToBgra(const uint8_t* src, uint32_t pitch, Format f, int w, int h,
++                         uint32_t* out) {
++  if (IsCompressed(f)) {
++    DecodeDxt(src, pitch, f, w, h, out);
++    return;
++  }
++  for (int y = 0; y < h; y++) {
++    const uint32_t* row = reinterpret_cast<const uint32_t*>(src + size_t(y) * pitch);
++    for (int x = 0; x < w; x++)
++      out[size_t(y) * w + x] = f == Format::X8R8G8B8 ? row[x] | 0xFF000000u : row[x];
++  }
++}
++
++}  // namespace recomp::gfx
+diff --git a/src/runtime/hle/d3d9_resource.cpp b/src/runtime/hle/d3d9_resource.cpp
+index bed777b..50aa4e5 100644
+--- a/src/runtime/hle/d3d9_resource.cpp
++++ b/src/runtime/hle/d3d9_resource.cpp
+@@ -24,6 +24,7 @@
+ #include "runtime/hle/hle.h"
+ #include "runtime/hle/kernel32_state.h"
+ #include "runtime/hle/shared_heap.h"
++#include "runtime/hle/user32_window.h"
+ #include "runtime/log.h"
+ #include "runtime/platform.h"
+ 
+@@ -291,6 +292,7 @@ void RenameLevelIfInUse(Texture& t, Texture::Level& l) {
+ 
+ // Uploads `r` of a level from its lock shadow.
+ void UploadLevel(Texture& t, uint32_t face, uint32_t level, gfx::Rect r) {
++  KeepHostResponsive();
+   Texture::Level& l = t.At(face, level);
+   uint32_t off;
+   if (gfx::IsCompressed(t.fmt)) {
+diff --git a/src/runtime/hle/dinput8.cpp b/src/runtime/hle/dinput8.cpp
+index 5bc59b9..122867d 100644
+--- a/src/runtime/hle/dinput8.cpp
++++ b/src/runtime/hle/dinput8.cpp
+@@ -803,6 +803,22 @@ HLE_NAMED("dinput8.dll", "IDirectInputDevice8A::GetDeviceState", DID8_GetDeviceS
+     if (Game().filter_dinput_keyboard) Game().filter_dinput_keyboard(dst);
+     return DI_OK;
+   }
++  // <ID>_INPUT_TRACE=1: the mouse state as the game reads it (button changes,
++  // and motion while a button is held), for input bug reports.
++  static const bool trace = [] {
++    const char* e = Env("INPUT_TRACE");
++    return e && *e == '1';
++  }();
++  if (trace) {
++    static uint8_t last[4] = {};
++    const bool held = d->buttons[0] || d->buttons[1] || d->buttons[2];
++    if (std::memcmp(last, d->buttons, 4) != 0 || (held && (d->axis[0] || d->axis[1]))) {
++      std::fprintf(stderr, "dinput: mouse state L=%02X R=%02X M=%02X dx=%d dy=%d%s\n",
++                   d->buttons[0], d->buttons[1], d->buttons[2], d->axis[0], d->axis[1],
++                   d->absolute ? " (absolute)" : "");
++      std::memcpy(last, d->buttons, 4);
++    }
++  }
+   for (int a = 0; a < 3; a++) Wr32(out + 4 * uint32_t(a), uint32_t(d->axis[a]));
+   if (!d->absolute) std::memset(d->axis, 0, sizeof d->axis);
+   std::memcpy(GPtr(out + 12), d->buttons, size - 12);
+@@ -821,6 +837,16 @@ HLE_NAMED("dinput8.dll", "IDirectInputDevice8A::GetDeviceData", DID8_GetDeviceDa
+   uint32_t n = std::min<uint32_t>(Rd32(inout), uint32_t(d->buffer.size()));
+   for (uint32_t i = 0; out && i < n; i++)
+     std::memcpy(GPtr(out + i * obj_size), &d->buffer[i], obj_size);
++  static const bool trace = [] {
++    const char* e = Env("INPUT_TRACE");
++    return e && *e == '1';
++  }();
++  if (trace && !d->keyboard)
++    for (uint32_t i = 0; i < n; i++)
++      if (d->buffer[i].dwOfs >= DIMOFS_BUTTON0 && d->buffer[i].dwOfs < DIMOFS_BUTTON0 + 8)
++        std::fprintf(stderr, "dinput: mouse event button%u=%02X%s\n",
++                     d->buffer[i].dwOfs - DIMOFS_BUTTON0, d->buffer[i].dwData,
++                     flags & DIGDD_PEEK ? " (peek)" : "");
+   if (!(flags & DIGDD_PEEK)) d->buffer.erase(d->buffer.begin(), d->buffer.begin() + n);
+   Wr32(inout, n);
+   bool overflow = d->overflow;
+diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
+index c83df20..43dfa79 100644
+--- a/src/runtime/hle/kernel32_file.cpp
++++ b/src/runtime/hle/kernel32_file.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "runtime/hle/hle.h"
+ #include "runtime/hle/kernel32_state.h"
++#include "runtime/hle/user32_window.h"
+ #include "runtime/hle/win32.h"
+ #include "runtime/lazy_mem.h"
+ #include "runtime/platform.h"
+@@ -390,6 +391,7 @@ bool FileLog() {
+ }
+ 
+ uint32_t CreateFile(Ctx& c, const std::string& gpath) {
++  KeepHostResponsive();
+   uint32_t access = uint32_t(Arg(c, 1)), disp = uint32_t(Arg(c, 4));
+   if (FileLog())
+     std::fprintf(stderr, "file: %8.2f %s%s\n", TickCount() / 1000.0, gpath.c_str(),
+@@ -405,6 +407,10 @@ uint32_t CreateFile(Ctx& c, const std::string& gpath) {
+   if (write && !(exists && S_ISDIR(st.st_mode)))
+     path = HostPath(gpath, disp == 2 || disp == 5 || !exists ? PathAccess::kWrite
+                                                              : PathAccess::kUpdate);
++  if (!write && exists && Game().redirect_read) {
++    std::string alt = Game().redirect_read(path);
++    if (!alt.empty() && stat(alt.c_str(), &st) == 0) path = std::move(alt);
++  }
+   switch (disp) {
+     case 1: if (exists) { SetLastError(kErrorFileExists); return kInvalidHandle; }
+             flags |= O_CREAT; break;                  // CREATE_NEW
+@@ -433,6 +439,11 @@ uint32_t CreateFile(Ctx& c, const std::string& gpath) {
+     return kInvalidHandle;
+   }
+   RECOMP_TRACE("  CreateFile(%s) -> %s\n", gpath.c_str(), path.c_str());
++#if defined(__APPLE__)
++  // The game's .pack archives are streamed in order: ask the kernel to read ahead.
++  if (!write && path.size() > 5 && path.compare(path.size() - 5, 5, ".pack") == 0)
++    fcntl(fd, F_RDAHEAD, 1);
++#endif
+   auto f = std::make_shared<FileObject>();
+   f->fd = fd;
+   SetLastError(exists && (disp == 2 || disp == 4) ? kErrorAlreadyExists : 0);
+@@ -475,6 +486,7 @@ uint64_t OverlappedTransfer(int fd, gaddr buf, uint32_t n, gaddr out, gaddr ovl,
+ }
+ 
+ HLE64("kernel32.dll", ReadFile, 5) {
++  KeepHostResponsive();
+   int fd = FdOf(Arg(c, 0));
+   gaddr buf = Arg(c, 1), out = Arg(c, 3);
+   uint32_t n = uint32_t(Arg(c, 2));
+diff --git a/src/runtime/hle/user32_input.cpp b/src/runtime/hle/user32_input.cpp
+index e1d991c..f67b991 100644
+--- a/src/runtime/hle/user32_input.cpp
++++ b/src/runtime/hle/user32_input.cpp
+@@ -84,6 +84,7 @@ const KeyDef kKeys[] = {
+     {0x22, 0x51, false, 0, 0, "Num 3"}, {0x2D, 0x52, false, 0, 0, "Num 0"},
+     {0x2E, 0x53, false, 0, 0, "Num Del"},
+     {0x7A, 0x57, false, 0, 0, "F11"}, {0x7B, 0x58, false, 0, 0, "F12"},
++    {0xE2, 0x56, false, '<', '>', "<"},  // ISO key beside left Shift (VK_OEM_102)
+     // Extended keys.
+     {0x0D, 0x1C, true, 13, 13, "Num Enter"},
+     {0x11, 0x1D, true, 0, 0, "Right Ctrl"},
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+index c4c0e3d..1260e66 100644
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -248,6 +248,20 @@ uint32_t HwndForSdl(SDL_WindowID id) {
+   return 0;
+ }
+ 
++// The last key pressed (SDL scancode): the console key's text is not typed.
++std::atomic<int> g_last_key_sc{0};
++
++// The next code point of a UTF-8 string (0 at the end or on bad input).
++uint32_t NextUtf8(const unsigned char*& p) {
++  uint32_t c = *p;
++  if (!c) return 0;
++  int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
++  c = n == 3 ? c & 7 : n == 2 ? c & 15 : n == 1 ? c & 31 : c;
++  p++;
++  while (n-- > 0 && (*p & 0xC0) == 0x80) c = (c << 6) | (*p++ & 0x3F);
++  return c;
++}
++
+ // ---- SDL key -> Windows VK ----------------------------------------------------
+ 
+ uint8_t VkFromScancode(SDL_Scancode sc) {
+@@ -269,6 +283,8 @@ uint8_t VkFromScancode(SDL_Scancode sc) {
+     case SDL_SCANCODE_SEMICOLON: return 0xBA;
+     case SDL_SCANCODE_APOSTROPHE: return 0xDE;
+     case SDL_SCANCODE_GRAVE: return 0xC0;
++    case SDL_SCANCODE_NONUSBACKSLASH: return 0xE2;  // VK_OEM_102: ISO key beside left Shift
++    case SDL_SCANCODE_NONUSHASH: return 0xDC;
+     case SDL_SCANCODE_COMMA: return 0xBC;
+     case SDL_SCANCODE_PERIOD: return 0xBE;
+     case SDL_SCANCODE_SLASH: return 0xBF;
+@@ -483,8 +499,32 @@ void HandleSdlEvent(const SDL_Event& raw_e) {
+         ActivateApp(h, false);
+       }
+       break;
++    case SDL_EVENT_TEXT_INPUT: {
++      // The characters the host keyboard layout makes (shift, option, dead keys):
++      // WM_CHAR in Windows' ANSI code page, instead of TranslateMessage's US table.
++      uint32_t h = HwndForSdl(e.text.windowID);
++      if (!h) {
++        std::lock_guard<std::recursive_mutex> l(g_mu);
++        h = g_focus;
++      }
++      if (!h || !e.text.text) break;
++      if (g_last_key_sc.exchange(0) == int(SDL_SCANCODE_GRAVE)) {
++        // The console key, as on a US keyboard.
++        Post(h, WM_CHAR, g_key_down[0x10] ? '~' : '`', 1);
++        break;
++      }
++      const unsigned char* p = reinterpret_cast<const unsigned char*>(e.text.text);
++      while (uint32_t cp = NextUtf8(p)) {
++        if (cp < 0x20 || cp == 0x7F || cp > 0xFFFF) continue;
++        bool ok = false;
++        const uint8_t ch = win32::UnicodeToCp1252(uint16_t(cp), &ok);
++        if (ok) Post(h, WM_CHAR, ch, 1);
++      }
++      break;
++    }
+     case SDL_EVENT_KEY_DOWN:
+     case SDL_EVENT_KEY_UP: {
++      if (e.type == SDL_EVENT_KEY_DOWN) g_last_key_sc = int(e.key.scancode);
+       // The flight recorder's mark key (gfx/flight_recorder.h:
+       // RECOMP_RECORD_KEY, default F12): kept from the game.
+       static const SDL_Scancode mark_key = [] {
+@@ -503,6 +543,12 @@ void HandleSdlEvent(const SDL_Event& raw_e) {
+       }
+       uint32_t h = HwndForSdl(e.key.windowID);
+       uint8_t vk = VkFromScancode(e.key.scancode);
++      static const bool key_log = Env("KEY_LOG") != nullptr;
++      if (key_log)
++        std::fprintf(stderr, "key: %s %s sc=%d vk=%02X mod=%04X repeat=%d\n",
++                     e.type == SDL_EVENT_KEY_DOWN ? "down" : "up  ",
++                     SDL_GetScancodeName(e.key.scancode), int(e.key.scancode), vk, unsigned(e.key.mod),
++                     int(e.key.repeat));
+       if (!h || !vk) break;
+       bool down = e.type == SDL_EVENT_KEY_DOWN;
+       bool was_down = g_key_down[GenericVk(vk)];
+@@ -633,6 +679,12 @@ void HandleSdlEvent(const SDL_Event& raw_e) {
+         dbl = down && w && (w->class_style & CS_DBLCLKS) && e.button.clicks == 2;
+       }
+       uint32_t msg = !down ? base + 1 : dbl ? base + 2 : base;
++      static const bool trace = [] {
++        const char* t = Env("INPUT_TRACE");
++        return t && *t == '1';
++      }();
++      if (trace)
++        std::fprintf(stderr, "user32: post %04X keys=%04X at %d,%d\n", msg, MouseKeys(), x, y);
+       Post(h, msg, MouseKeys(), MkLparam(x, y));
+       break;
+     }
+@@ -1068,6 +1120,10 @@ namespace {
+ //   pad <SDL gamepad button> [seconds]  the test pad (<ID>_TEST_PAD)
+ //   stick <SDL gamepad axis> <-1..1> [seconds]  (default 0.5, y down)
+ //   shot <path>                         save the next presented frame (BMP)
++//   click <x> <y> [left|right]          click at the game's client (x, y)
++//   text <characters...>                type the rest of the line (host text input)
++//   mdown <x> <y> [left|right] / moveto <x> <y> / mup [left|right]
++//                                       press, move and release separately (drags)
+ void InjectLiveInput() {
+   static const char* path = Env("INPUT_LIVE");
+   if (!path) return;
+@@ -1097,7 +1153,8 @@ void InjectLiveInput() {
+       ++it;
+       continue;
+     }
+-    it->e.key.windowID = id;
++    if (it->e.type == SDL_EVENT_KEY_UP) it->e.key.windowID = id;
++    else it->e.button.windowID = id;
+     HandleSdlEvent(it->e);
+     it = releases.erase(it);
+   }
+@@ -1152,6 +1209,80 @@ void InjectLiveInput() {
+       pad_releases.push_back({now + (*hold ? std::atof(hold) : 0.5), -1 - int(ax)});
+     } else if (c == "shot" && k >= 2) {
+       hle::RequestShot(a);
++    } else if (c == "click" && k >= 3) {
++      // Client pixels to window points, the inverse of MapToClient.
++      const ClientMap cm = MapToClient(HwndForSdl(id));
++      SDL_Event e{};
++      e.type = SDL_EVENT_MOUSE_MOTION;
++      e.motion.windowID = id;
++      e.motion.x = float(std::atof(a)) / cm.kx + cm.x0;
++      e.motion.y = float(std::atof(b)) / cm.ky + cm.y0;
++      HandleSdlEvent(e);
++      char btn[16] = {};
++      std::sscanf(line, "%*s %*s %*s %15s", btn);
++      SDL_Event d{};
++      d.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
++      d.button.windowID = id;
++      d.button.button = std::strcmp(btn, "right") == 0 ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
++      d.button.down = true;
++      d.button.clicks = 1;
++      d.button.x = e.motion.x;
++      d.button.y = e.motion.y;
++      HandleSdlEvent(d);
++      d.type = SDL_EVENT_MOUSE_BUTTON_UP;
++      d.button.down = false;
++      releases.push_back({now + 0.08, d});
++    } else if ((c == "mdown" && k >= 3) || (c == "moveto" && k >= 3) || (c == "mup" && k >= 1)) {
++      const ClientMap cm = MapToClient(HwndForSdl(id));
++      static float last_x = 0, last_y = 0;
++      char btn[16] = {};
++      if (c != "mup") {
++        SDL_Event e{};
++        e.type = SDL_EVENT_MOUSE_MOTION;
++        e.motion.windowID = id;
++        e.motion.x = float(std::atof(a)) / cm.kx + cm.x0;
++        e.motion.y = float(std::atof(b)) / cm.ky + cm.y0;
++        e.motion.xrel = e.motion.x - last_x;
++        e.motion.yrel = e.motion.y - last_y;
++        e.motion.state = SDL_GetMouseState(nullptr, nullptr);
++        last_x = e.motion.x;
++        last_y = e.motion.y;
++        static SDL_MouseButtonFlags held = 0;
++        if (c == "moveto") e.motion.state = held;
++        HandleSdlEvent(e);
++        if (c == "mdown") {
++          std::sscanf(line, "%*s %*s %*s %15s", btn);
++          SDL_Event d{};
++          d.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
++          d.button.windowID = id;
++          d.button.button = std::strcmp(btn, "right") == 0 ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
++          d.button.down = true;
++          d.button.clicks = 1;
++          d.button.x = last_x;
++          d.button.y = last_y;
++          held |= SDL_BUTTON_MASK(d.button.button);
++          HandleSdlEvent(d);
++        }
++      } else {
++        SDL_Event d{};
++        d.type = SDL_EVENT_MOUSE_BUTTON_UP;
++        d.button.windowID = id;
++        d.button.button = std::strcmp(a, "right") == 0 ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
++        d.button.down = false;
++        d.button.x = last_x;
++        d.button.y = last_y;
++        HandleSdlEvent(d);
++      }
++    } else if (c == "text" && k >= 2) {
++      static std::string typed;  // the event points at it while it is handled
++      typed = line + std::strspn(line, " \t") + 4;
++      typed.erase(0, typed.find_first_not_of(" \t"));
++      while (!typed.empty() && (typed.back() == '\n' || typed.back() == '\r')) typed.pop_back();
++      SDL_Event e{};
++      e.type = SDL_EVENT_TEXT_INPUT;
++      e.text.windowID = id;
++      e.text.text = typed.c_str();
++      HandleSdlEvent(e);
+     } else if (k >= 1) {
+       WarnF("INPUT_LIVE: bad line: %s", line);
+     }
+@@ -1260,6 +1391,19 @@ void PumpHostEvents() {
+   WatchdogHeartbeat();
+ }
+ 
++void KeepHostResponsive() {
++  if (!g_sdl_up || !OnMainThread()) return;
++  static Uint64 last_ns = 0;
++  const Uint64 now = SDL_GetTicksNS();
++  if (now - last_ns < 50000000ULL) return;  // at most 20 times a second
++  last_ns = now;
++  // Long synchronous loads never reach the game's message loop: without this,
++  // macOS shows the spinning beach ball. Events stay queued in SDL for the game's
++  // next PumpHostEvents.
++  SDL_PumpEvents();
++  WatchdogHeartbeat();
++}
++
+ uint32_t DcForWindow(uint32_t hwnd) { return hwnd ? 0x40000000u | hwnd : 0x00D00001u; }
+ 
+ uint32_t WindowForDc(uint32_t hdc) { return hdc & 0x40000000u ? hdc & ~0x40000000u : 0; }
+@@ -1496,6 +1640,8 @@ uint32_t CreateWindowEx(Ctx& c, bool wide) {
+                                SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                    GfxWindowFlags());
+     if (!win.sdl) FatalF("SDL_CreateWindow: %s", SDL_GetError());
++    // Characters in the host keyboard layout (SDL_EVENT_TEXT_INPUT).
++    SDL_StartTextInput(win.sdl);
+   }
+   uint32_t hwnd = win.hwnd;
+   const std::string title = win.title;
+@@ -2164,6 +2310,21 @@ HLE("user32.dll", TranslateMessage, 1) {
+   bool shift = g_key_down[0x10], caps = g_key_toggled[0x14];
+   bool ctrl = g_key_down[0x11];
+   uint32_t ch = 0;
++  bool text_input = false;
++  {
++    std::lock_guard<std::recursive_mutex> l(g_mu);
++    Window* w = Win(Rd32(m));
++    text_input = w && w->sdl && SDL_TextInputActive(w->sdl);
++  }
++  if (text_input) {
++    // Printable characters arrive as SDL_EVENT_TEXT_INPUT in the host layout; only
++    // control characters are made here.
++    if (vk == 0x08 || vk == 0x09 || vk == 0x0D || vk == 0x1B) ch = vk;
++    else if (ctrl && vk >= 'A' && vk <= 'Z') ch = vk - 'A' + 1;
++    if (!ch) return 0;
++    Post(Rd32(m), msg == WM_SYSKEYDOWN ? WM_SYSCHAR : WM_CHAR, ch, Rd32(m + 12));
++    return 1;
++  }
+   if (vk >= 'A' && vk <= 'Z') {
+     ch = (shift != caps) ? vk : vk + 32;
+     if (ctrl) ch = vk - 'A' + 1;
+diff --git a/src/runtime/hle/user32_window.h b/src/runtime/hle/user32_window.h
+index dd8c2e2..44d89e7 100644
+--- a/src/runtime/hle/user32_window.h
++++ b/src/runtime/hle/user32_window.h
+@@ -42,6 +42,12 @@ void EnsureSdlVideo();
+ // called from PeekMessage/GetMessage and long waits.
+ void PumpHostEvents();
+ 
++// Called from long synchronous work on the main thread (file reads, texture
++// uploads): lets the host's event loop run (at most 20 times a second, cheap
++// otherwise) so a long load does not show as "not responding" (macOS beach
++// ball). Events are left queued for PumpHostEvents.
++void KeepHostResponsive();
++
+ // Games that link SDL2 themselves (recomp_sdl2): an SDL2 window is an
+ // HWND too, so Win32 and DXGI calls on the HWND the game gets from
+ // SDL_GetWindowWMInfo reach its SDL window. size is the client area in
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 26a6ab5..83ccc42 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -67,6 +67,10 @@ struct GameConfig {
+   // Optional: inspect/rewrite host SDL_Event (passed as void*) before
+   // Win32/DirectInput translation. Return true to consume the event.
+   bool (*filter_sdl_event)(void* sdl_event) = nullptr;
++  // Optional: a host file to read instead of `host_path` when the guest opens
++  // it read-only (games that generate a variant of one of their data files).
++  // Return an empty string to keep the original.
++  std::string (*redirect_read)(const std::string& host_path) = nullptr;
+   // Optional: called periodically from PresentFrame with rolling FPS and
+   // frame time (ms) for an on-screen HUD overlay.
+   void (*on_frame_presented)(double fps, double frame_ms) = nullptr;

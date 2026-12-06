@@ -691,6 +691,15 @@ HLE("d3dx9_30.dll", D3DXCreateCubeTextureFromFileInMemory, 4) {
                     {Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3)});
 }
 
+// (pDevice, pSrcData, SrcDataSize, Size, MipLevels, Usage, Format, Pool,
+//  Filter, MipFilter, ColorKey, pSrcInfo, pPalette, ppCubeTexture)
+HLE("d3dx9_30.dll", D3DXCreateCubeTextureFromFileInMemoryEx, 14) {
+  using recomp::hle::Arg;
+  if (Arg(c, 11)) recomp::WarnF("D3DXCreateCubeTextureFromFileInMemoryEx: pSrcInfo ignored\n");
+  return CallD3dx35(c, "D3DXCreateCubeTextureFromFileInMemory",
+                    {Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 13)});
+}
+
 // ---- GetIconInfo / GetObjectA for cursor and icon handles ------------------
 // Upstream's LoadCursorA/LoadIconA/LoadImageA return opaque handles
 // (0x0001xxxx cursor, 0x0002xxxx icon, the resource id in the low word) and
@@ -1113,11 +1122,11 @@ uint32_t CallSurface(recomp::Ctx& c, const char* method, std::initializer_list<u
 
 uint32_t BytesPerPixel(uint32_t format) {
   switch (format) {
-    case 21: case 22: return 4;                      // A8R8G8B8, X8R8G8B8
-    case 20: return 3;                               // R8G8B8
-    case 23: case 24: case 25: case 26: return 2;    // R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4
-    case 51: return 2;                               // A8L8
-    case 28: case 50: return 1;                      // A8, L8
+    case 21: case 22: case 32: case 33: return 4;             // A8R8G8B8, X8R8G8B8, A8B8G8R8, X8B8G8R8
+    case 20: return 3;                                      // R8G8B8
+    case 23: case 24: case 25: case 26: case 30: return 2;  // R5G6B5, X1R5G5B5, A1R5G5B5, A4R4G4B4, X4R4G4B4
+    case 51: return 2;                                      // A8L8
+    case 28: case 50: return 1;                             // A8, L8
     default: return 0;
   }
 }
@@ -1151,6 +1160,11 @@ uint32_t ToArgb(const uint8_t* p, uint32_t format) {
       v = p[0] | p[1] << 8;
       return (((v >> 12) & 15) * 17) << 24 | (((v >> 8) & 15) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 |
              (v & 15) * 17;
+    case 30:
+      v = p[0] | p[1] << 8;
+      return 0xFF000000u | (((v >> 8) & 15) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 | (v & 15) * 17;
+    case 32: return p[2] | p[1] << 8 | p[0] << 16 | uint32_t(p[3]) << 24;
+    case 33: return p[2] | p[1] << 8 | p[0] << 16 | 0xFF000000u;
     case 28: return uint32_t(p[0]) << 24;
     case 50: return 0xFF000000u | p[0] << 16 | p[0] << 8 | p[0];
     case 51: return uint32_t(p[1]) << 24 | p[0] << 16 | p[0] << 8 | p[0];
@@ -1168,6 +1182,8 @@ void FromArgb(uint32_t argb, uint8_t* p, uint32_t format) {
     case 24: v = 0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3); break;
     case 25: v = (a >= 128 ? 0x8000 : 0) | (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3); break;
     case 26: v = (a >> 4) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4); break;
+    case 30: v = 0xF000 | (r >> 4) << 8 | (g >> 4) << 4 | (b >> 4); break;
+    case 32: case 33: p[0] = uint8_t(r); p[1] = uint8_t(g); p[2] = uint8_t(b); p[3] = uint8_t(format == 32 ? a : 255); return;
     case 28: p[0] = uint8_t(a); return;
     case 50: p[0] = uint8_t((r * 77 + g * 150 + b * 29) >> 8); return;
     case 51: p[0] = uint8_t((r * 77 + g * 150 + b * 29) >> 8); p[1] = uint8_t(a); return;
@@ -1175,6 +1191,207 @@ void FromArgb(uint32_t argb, uint8_t* p, uint32_t format) {
   }
   p[0] = uint8_t(v);
   p[1] = uint8_t(v >> 8);
+}
+
+void DecodeDxtColorBlock(const uint8_t* b, uint32_t out[16], bool dxt1) {
+  const uint32_t c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8;
+  uint32_t pal[4][4];  // r, g, b, a
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t c = i ? c1 : c0;
+    pal[i][0] = ((c >> 11) & 31) * 255 / 31;
+    pal[i][1] = ((c >> 5) & 63) * 255 / 63;
+    pal[i][2] = (c & 31) * 255 / 31;
+    pal[i][3] = 255;
+  }
+  if (!dxt1 || c0 > c1) {
+    for (int k = 0; k < 3; ++k) {
+      pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3;
+      pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3;
+    }
+    pal[2][3] = pal[3][3] = 255;
+  } else {
+    for (int k = 0; k < 3; ++k) {
+      pal[2][k] = (pal[0][k] + pal[1][k]) / 2;
+      pal[3][k] = 0;
+    }
+    pal[2][3] = 255;
+    pal[3][3] = 0;
+  }
+  const uint32_t idx = b[4] | b[5] << 8 | b[6] << 16 | uint32_t(b[7]) << 24;
+  for (int i = 0; i < 16; ++i) {
+    const uint32_t* p = pal[(idx >> (2 * i)) & 3];
+    out[i] = p[3] << 24 | p[0] << 16 | p[1] << 8 | p[2];
+  }
+}
+
+void DecodeDxtSurface(const uint8_t* src, uint32_t pitch, uint32_t format, uint32_t w, uint32_t h, uint32_t* out) {
+  const bool dxt1 = format == 0x31545844u;
+  const bool explicit_alpha = format == 0x32545844u || format == 0x33545844u;
+  const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, bsize = dxt1 ? 8 : 16;
+  for (uint32_t by = 0; by < bh; ++by) {
+    for (uint32_t bx = 0; bx < bw; ++bx) {
+      const uint8_t* b = src + size_t(by) * pitch + size_t(bx) * bsize;
+      uint32_t px[16];
+      if (dxt1) {
+        DecodeDxtColorBlock(b, px, true);
+      } else {
+        DecodeDxtColorBlock(b + 8, px, false);
+        uint32_t a[16];
+        if (explicit_alpha) {
+          for (int i = 0; i < 16; ++i) a[i] = ((b[i / 2] >> (4 * (i & 1))) & 15) * 17;
+        } else {
+          uint32_t pal[8] = {b[0], b[1]};
+          if (pal[0] > pal[1]) {
+            for (int k = 1; k < 7; ++k) pal[k + 1] = ((7 - k) * pal[0] + k * pal[1]) / 7;
+          } else {
+            for (int k = 1; k < 5; ++k) pal[k + 1] = ((5 - k) * pal[0] + k * pal[1]) / 5;
+            pal[6] = 0;
+            pal[7] = 255;
+          }
+          uint64_t bits = 0;
+          for (int k = 0; k < 6; ++k) bits |= uint64_t(b[2 + k]) << (8 * k);
+          for (int i = 0; i < 16; ++i) a[i] = pal[(bits >> (3 * i)) & 7];
+        }
+        for (int i = 0; i < 16; ++i) px[i] = (px[i] & 0x00FFFFFFu) | a[i] << 24;
+      }
+      for (uint32_t y = 0; y < 4 && by * 4 + y < h; ++y)
+        for (uint32_t x = 0; x < 4 && bx * 4 + x < w; ++x)
+          out[size_t(by * 4 + y) * w + bx * 4 + x] = px[y * 4 + x];
+    }
+  }
+}
+
+void EncodeDxtColorBlock(const uint32_t px[16], uint8_t* b, bool dxt1) {
+  bool has_trans = false, has_opaque = false;
+  uint32_t r_min = 255, g_min = 255, b_min = 255;
+  uint32_t r_max = 0, g_max = 0, b_max = 0;
+  for (int i = 0; i < 16; ++i) {
+    const uint32_t a = px[i] >> 24;
+    if (dxt1 && a < 128) {
+      has_trans = true;
+      continue;
+    }
+    has_opaque = true;
+    const uint32_t r = (px[i] >> 16) & 255, g = (px[i] >> 8) & 255, bl = px[i] & 255;
+    r_min = std::min(r_min, r); g_min = std::min(g_min, g); b_min = std::min(b_min, bl);
+    r_max = std::max(r_max, r); g_max = std::max(g_max, g); b_max = std::max(b_max, bl);
+  }
+  if (!has_opaque) {
+    std::memset(b, 0, 4);
+    b[4] = b[5] = b[6] = b[7] = 0xFF;
+    return;
+  }
+  const uint16_t c_min = uint16_t(((r_min >> 3) << 11) | ((g_min >> 2) << 5) | (b_min >> 3));
+  const uint16_t c_max = uint16_t(((r_max >> 3) << 11) | ((g_max >> 2) << 5) | (b_max >> 3));
+  const uint16_t c0 = has_trans ? c_min : c_max;
+  const uint16_t c1 = has_trans ? c_max : c_min;
+  b[0] = uint8_t(c0);
+  b[1] = uint8_t(c0 >> 8);
+  b[2] = uint8_t(c1);
+  b[3] = uint8_t(c1 >> 8);
+
+  int pal[4][3];
+  for (int i = 0; i < 2; ++i) {
+    const uint32_t c = i ? c1 : c0;
+    pal[i][0] = int(((c >> 11) & 31) * 255 / 31);
+    pal[i][1] = int(((c >> 5) & 63) * 255 / 63);
+    pal[i][2] = int((c & 31) * 255 / 31);
+  }
+  const int n_opaque = (dxt1 && c0 <= c1) ? 3 : 4;
+  if (!dxt1 || c0 > c1) {
+    for (int k = 0; k < 3; ++k) {
+      pal[2][k] = (2 * pal[0][k] + pal[1][k]) / 3;
+      pal[3][k] = (pal[0][k] + 2 * pal[1][k]) / 3;
+    }
+  } else {
+    for (int k = 0; k < 3; ++k) pal[2][k] = (pal[0][k] + pal[1][k]) / 2;
+  }
+  uint32_t idx = 0;
+  for (int i = 0; i < 16; ++i) {
+    if (dxt1 && (px[i] >> 24) < 128) {
+      idx |= 3u << (2 * i);
+      continue;
+    }
+    const int r = int((px[i] >> 16) & 255), g = int((px[i] >> 8) & 255), bl = int(px[i] & 255);
+    int best = 0;
+    uint32_t best_err = ~0u;
+    for (int k = 0; k < n_opaque; ++k) {
+      const int dr = r - pal[k][0], dg = g - pal[k][1], db = bl - pal[k][2];
+      const uint32_t err = uint32_t(dr * dr + dg * dg + db * db);
+      if (err < best_err) {
+        best_err = err;
+        best = k;
+      }
+    }
+    idx |= uint32_t(best) << (2 * i);
+  }
+  b[4] = uint8_t(idx);
+  b[5] = uint8_t(idx >> 8);
+  b[6] = uint8_t(idx >> 16);
+  b[7] = uint8_t(idx >> 24);
+}
+
+void EncodeDxtAlphaBlock3(const uint32_t px[16], uint8_t* b) {
+  std::memset(b, 0, 8);
+  for (int i = 0; i < 16; ++i) {
+    const uint32_t q = (((px[i] >> 24) & 255) * 15 + 127) / 255;
+    b[i / 2] |= uint8_t(q << (4 * (i & 1)));
+  }
+}
+
+void EncodeDxtAlphaBlock5(const uint32_t px[16], uint8_t* b) {
+  uint32_t a_min = 255, a_max = 0;
+  for (int i = 0; i < 16; ++i) {
+    const uint32_t a = px[i] >> 24;
+    a_min = std::min(a_min, a);
+    a_max = std::max(a_max, a);
+  }
+  b[0] = uint8_t(a_max);
+  b[1] = uint8_t(a_min);
+  uint64_t bits = 0;
+  if (a_max > a_min) {
+    int pal[8] = {int(a_max), int(a_min)};
+    for (int k = 1; k < 7; ++k) pal[k + 1] = ((7 - k) * int(a_max) + k * int(a_min)) / 7;
+    for (int i = 0; i < 16; ++i) {
+      const int a = int(px[i] >> 24);
+      int best = 0, best_err = 256;
+      for (int k = 0; k < 8; ++k) {
+        const int err = std::abs(a - pal[k]);
+        if (err < best_err) {
+          best_err = err;
+          best = k;
+        }
+      }
+      bits |= uint64_t(best) << (3 * i);
+    }
+  }
+  for (int k = 0; k < 6; ++k) b[2 + k] = uint8_t(bits >> (8 * k));
+}
+
+void EncodeDxtSurface(const uint32_t* argb, uint32_t w, uint32_t h, uint8_t* dst, uint32_t pitch, uint32_t format) {
+  const bool dxt1 = format == 0x31545844u;
+  const bool explicit_alpha = format == 0x32545844u || format == 0x33545844u;
+  const uint32_t bw = (w + 3) / 4, bh = (h + 3) / 4, bsize = dxt1 ? 8 : 16;
+  for (uint32_t by = 0; by < bh; ++by) {
+    for (uint32_t bx = 0; bx < bw; ++bx) {
+      uint32_t px[16];
+      for (uint32_t y = 0; y < 4; ++y) {
+        const uint32_t sy = std::min(by * 4 + y, h - 1);
+        for (uint32_t x = 0; x < 4; ++x) {
+          const uint32_t sx = std::min(bx * 4 + x, w - 1);
+          px[y * 4 + x] = argb[size_t(sy) * w + sx];
+        }
+      }
+      uint8_t* b = dst + size_t(by) * pitch + size_t(bx) * bsize;
+      if (dxt1) {
+        EncodeDxtColorBlock(px, b, true);
+      } else {
+        if (explicit_alpha) EncodeDxtAlphaBlock3(px, b);
+        else EncodeDxtAlphaBlock5(px, b);
+        EncodeDxtColorBlock(px, b + 8, false);
+      }
+    }
+  }
 }
 
 struct SurfaceInfo {
@@ -1200,6 +1417,68 @@ bool ReadSurfaceInfo(recomp::Ctx& c, uint32_t surface, uint32_t rect, uint32_t s
   return out->left >= 0 && out->top >= 0 && out->left < out->right && out->top < out->bottom &&
          uint32_t(out->right) <= out->width && uint32_t(out->bottom) <= out->height;
 }
+
+bool CopySurfaceBits(uint8_t* dbits, uint32_t dpitch, uint32_t dformat, uint32_t dw, uint32_t dh,
+                     const uint8_t* sbits, uint32_t spitch, uint32_t sformat, uint32_t sw, uint32_t sh,
+                     uint32_t filter, uint32_t color_key) {
+  const uint32_t sblock = BlockBytes(sformat), dblock = BlockBytes(dformat);
+  const uint32_t sbpp = BytesPerPixel(sformat), dbpp = BytesPerPixel(dformat);
+  const bool same = dformat == sformat && dw == sw && dh == sh;
+  const bool convertible = (dbpp || dblock) && (sbpp || sblock);
+  if (!(same && (sblock || sbpp)) && !convertible) {
+    recomp::WarnF("D3DXLoadSurface: format %08X -> %08X (%ux%u -> %ux%u) not supported\n", sformat, dformat, sw,
+                  sh, dw, dh);
+    return false;
+  }
+  if (same && sblock && !color_key) {
+    const uint32_t rows = (sh + 3) / 4, row_bytes = (sw + 3) / 4 * sblock;
+    for (uint32_t y = 0; y < rows; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
+    return true;
+  }
+  if (same && !color_key) {
+    const uint32_t row_bytes = sw * sbpp;
+    for (uint32_t y = 0; y < sh; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
+    return true;
+  }
+  const bool halve = dw * 2 == sw && dh * 2 == sh && filter >= 3;  // BOX 5, LINEAR 3, TRIANGLE 4
+  if (!(dw == sw && dh == sh) && !halve) {
+    static bool warned = false;
+    if (!warned) recomp::WarnF("D3DXLoadSurface: %ux%u -> %ux%u resampled with nearest pixels\n", sw, sh, dw, dh);
+    warned = true;
+  }
+  std::vector<uint32_t> src_argb;
+  if (sblock) {
+    src_argb.resize(size_t(sw) * sh);
+    DecodeDxtSurface(sbits, spitch, sformat, sw, sh, src_argb.data());
+  }
+  std::vector<uint32_t> dst_argb;
+  if (dblock) dst_argb.resize(size_t(dw) * dh);
+  auto read = [&](uint32_t x, uint32_t y) {
+    uint32_t v = sblock ? src_argb[size_t(y) * sw + x] : ToArgb(sbits + y * spitch + x * sbpp, sformat);
+    if (color_key && v == color_key) v = 0;
+    return v;
+  };
+  for (uint32_t y = 0; y < dh; ++y)
+    for (uint32_t x = 0; x < dw; ++x) {
+      uint32_t v;
+      if (halve) {
+        uint32_t px[4] = {read(2 * x, 2 * y), read(2 * x + 1, 2 * y), read(2 * x, 2 * y + 1),
+                          read(2 * x + 1, 2 * y + 1)};
+        v = 0;
+        for (int ch = 0; ch < 32; ch += 8) {
+          uint32_t sum = 0;
+          for (uint32_t p : px) sum += (p >> ch) & 255;
+          v |= ((sum + 2) / 4) << ch;
+        }
+      } else {
+        v = read(x * sw / dw, y * sh / dh);
+      }
+      if (dblock) dst_argb[size_t(y) * dw + x] = v;
+      else FromArgb(v, dbits + y * dpitch + x * dbpp, dformat);
+    }
+  if (dblock) EncodeDxtSurface(dst_argb.data(), dw, dh, dbits, dpitch, dformat);
+  return true;
+}
 }  // namespace
 
 // (pDestSurface, pDestPalette, pDestRect, pSrcSurface, pSrcPalette,
@@ -1218,67 +1497,58 @@ HLE("d3dx9_30.dll", D3DXLoadSurfaceFromSurface, 8) {
   if (ReadSurfaceInfo(c, dst, dst_rect, scratch, &d) && ReadSurfaceInfo(c, src, src_rect, scratch + 32, &s)) {
     const uint32_t dw = uint32_t(d.right - d.left), dh = uint32_t(d.bottom - d.top);
     const uint32_t sw = uint32_t(s.right - s.left), sh = uint32_t(s.bottom - s.top);
-    const uint32_t block = BlockBytes(s.format);
-    const bool same = d.format == s.format && dw == sw && dh == sh;
-    const bool convertible = BytesPerPixel(d.format) && BytesPerPixel(s.format);
-    if (!(same && (block || BytesPerPixel(s.format))) && !convertible) {
-      WarnF("D3DXLoadSurfaceFromSurface: format %08X -> %08X (%ux%u -> %ux%u) not supported\n", s.format,
-            d.format, sw, sh, dw, dh);
-    } else {
-      // Lock both: D3DLOCKED_RECT {Pitch, pBits} at scratch+48 / scratch+56,
-      // the source read-only (D3DLOCK_READONLY 0x10).
-      const uint32_t dl = scratch + 48, sl = scratch + 56;
-      const uint32_t dr = dst_rect, sr = src_rect;
-      if (CallSurface(c, "IDirect3DSurface9::LockRect", {src, sl, sr, 0x10}) == kD3dOk) {
-        if (CallSurface(c, "IDirect3DSurface9::LockRect", {dst, dl, dr, 0}) == kD3dOk) {
-          const uint32_t dpitch = Rd32(dl), spitch = Rd32(sl);
-          uint8_t* dbits = static_cast<uint8_t*>(GPtr(Rd32(dl + 4)));  // D3DLOCKED_RECT.pBits
-          const uint8_t* sbits = static_cast<const uint8_t*>(GPtr(Rd32(sl + 4)));
-          if (same && block) {
-            const uint32_t rows = (sh + 3) / 4, row_bytes = (sw + 3) / 4 * block;
-            for (uint32_t y = 0; y < rows; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
-          } else if (same && !color_key) {
-            const uint32_t row_bytes = sw * BytesPerPixel(s.format);
-            for (uint32_t y = 0; y < sh; ++y) std::memcpy(dbits + y * dpitch, sbits + y * spitch, row_bytes);
-          } else {
-            const uint32_t dbpp = BytesPerPixel(d.format), sbpp = BytesPerPixel(s.format);
-            const bool halve = dw * 2 == sw && dh * 2 == sh && filter >= 3;  // BOX 5, LINEAR 3, TRIANGLE 4
-            if (!(dw == sw && dh == sh) && !halve) {
-              static bool warned = false;
-              if (!warned) WarnF("D3DXLoadSurfaceFromSurface: %ux%u -> %ux%u resampled with nearest pixels\n", sw, sh, dw, dh);
-              warned = true;
-            }
-            auto read = [&](uint32_t x, uint32_t y) {
-              uint32_t v = ToArgb(sbits + y * spitch + x * sbpp, s.format);
-              if (color_key && v == color_key) v = 0;
-              return v;
-            };
-            for (uint32_t y = 0; y < dh; ++y)
-              for (uint32_t x = 0; x < dw; ++x) {
-                uint32_t v;
-                if (halve) {
-                  uint32_t px[4] = {read(2 * x, 2 * y), read(2 * x + 1, 2 * y), read(2 * x, 2 * y + 1),
-                                    read(2 * x + 1, 2 * y + 1)};
-                  v = 0;
-                  for (int ch = 0; ch < 32; ch += 8) {
-                    uint32_t sum = 0;
-                    for (uint32_t p : px) sum += (p >> ch) & 255;
-                    v |= ((sum + 2) / 4) << ch;
-                  }
-                } else {
-                  v = read(x * sw / dw, y * sh / dh);
-                }
-                FromArgb(v, dbits + y * dpitch + x * dbpp, d.format);
-              }
-          }
-          CallSurface(c, "IDirect3DSurface9::UnlockRect", {dst});
+    // Lock both: D3DLOCKED_RECT {Pitch, pBits} at scratch+48 / scratch+56,
+    // the source read-only (D3DLOCK_READONLY 0x10).
+    const uint32_t dl = scratch + 48, sl = scratch + 56;
+    if (CallSurface(c, "IDirect3DSurface9::LockRect", {src, sl, src_rect, 0x10}) == kD3dOk) {
+      if (CallSurface(c, "IDirect3DSurface9::LockRect", {dst, dl, dst_rect, 0}) == kD3dOk) {
+        const uint32_t dpitch = Rd32(dl), spitch = Rd32(sl);
+        uint8_t* dbits = static_cast<uint8_t*>(GPtr(Rd32(dl + 4)));
+        const uint8_t* sbits = static_cast<const uint8_t*>(GPtr(Rd32(sl + 4)));
+        if (CopySurfaceBits(dbits, dpitch, d.format, dw, dh, sbits, spitch, s.format, sw, sh, filter, color_key))
           result = kD3dOk;
-        }
-        CallSurface(c, "IDirect3DSurface9::UnlockRect", {src});
+        CallSurface(c, "IDirect3DSurface9::UnlockRect", {dst});
       }
+      CallSurface(c, "IDirect3DSurface9::UnlockRect", {src});
     }
   } else {
     WarnF("D3DXLoadSurfaceFromSurface: bad surfaces or rectangles\n");
+  }
+  HeapFreeProcess(scratch);
+  return result;
+}
+
+// (pDestSurface, pDestPalette, pDestRect, pSrcMemory, SrcFormat, SrcPitch,
+//  pSrcPalette, pSrcRect, Filter, ColorKey)
+HLE("d3dx9_30.dll", D3DXLoadSurfaceFromMemory, 10) {
+  using namespace recomp;
+  using namespace recomp::hle;
+  const uint32_t dst = uint32_t(Arg(c, 0)), dst_rect = uint32_t(Arg(c, 2));
+  const uint32_t src_mem = uint32_t(Arg(c, 3)), src_format = uint32_t(Arg(c, 4)), src_pitch = uint32_t(Arg(c, 5));
+  const uint32_t src_rect = uint32_t(Arg(c, 7));
+  const uint32_t filter = uint32_t(Arg(c, 8)) & 0xFF, color_key = uint32_t(Arg(c, 9));
+  if (!dst || !src_mem || !src_rect) return kD3dErrInvalidCall;
+  if (Arg(c, 1) || Arg(c, 6)) WarnF("D3DXLoadSurfaceFromMemory: palettes are ignored\n");
+  const int32_t sleft = int32_t(Rd32(src_rect)), stop = int32_t(Rd32(src_rect + 4));
+  const int32_t sright = int32_t(Rd32(src_rect + 8)), sbottom = int32_t(Rd32(src_rect + 12));
+  if (sleft >= sright || stop >= sbottom) return kD3dErrInvalidCall;
+  const uint32_t sw = uint32_t(sright - sleft), sh = uint32_t(sbottom - stop);
+  const uint32_t scratch = HeapAllocProcess(64, true);
+  SurfaceInfo d;
+  uint32_t result = kD3dErrInvalidCall;
+  if (ReadSurfaceInfo(c, dst, dst_rect, scratch, &d)) {
+    const uint32_t dw = uint32_t(d.right - d.left), dh = uint32_t(d.bottom - d.top);
+    const uint32_t dl = scratch + 48;
+    if (CallSurface(c, "IDirect3DSurface9::LockRect", {dst, dl, dst_rect, 0}) == kD3dOk) {
+      const uint32_t dpitch = Rd32(dl);
+      uint8_t* dbits = static_cast<uint8_t*>(GPtr(Rd32(dl + 4)));
+      const uint8_t* sbits = static_cast<const uint8_t*>(GPtr(src_mem));
+      if (CopySurfaceBits(dbits, dpitch, d.format, dw, dh, sbits, src_pitch, src_format, sw, sh, filter, color_key))
+        result = kD3dOk;
+      CallSurface(c, "IDirect3DSurface9::UnlockRect", {dst});
+    }
+  } else {
+    WarnF("D3DXLoadSurfaceFromMemory: bad destination surface or rectangle\n");
   }
   HeapFreeProcess(scratch);
   return result;

@@ -1,0 +1,696 @@
+import AppKit
+import SwiftUI
+
+struct IroncrownView: View {
+    @ObservedObject var vm: IroncrownViewModel
+    @ObservedObject var updater: GitHubUpdater
+    @State private var selectedTab: Int = 0
+    @State private var showBuildLog: Bool = true
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+            Divider()
+            TabView(selection: $selectedTab) {
+                generalTab
+                    .tabItem { Label("General", systemImage: "slider.horizontal.3") }
+                    .tag(0)
+                extraTab
+                    .tabItem { Label("Extra", systemImage: "wand.and.stars") }
+                    .tag(1)
+                advancedTab
+                    .tabItem { Label("Advanced", systemImage: "gearshape.2") }
+                    .tag(2)
+                setupTab
+                    .tabItem { Label("Setup", systemImage: "hammer.fill") }
+                    .tag(3)
+                updatesTab
+                    .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
+                    .tag(4)
+            }
+            .padding(18)
+
+            if let err = vm.launchError {
+                Divider()
+                HStack(spacing: 10) {
+                    Label(err, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.callout)
+                    Spacer()
+                    Button("Open Log") { vm.openLatestLog() }
+                        .controlSize(.small)
+                    Button("Crashes") { vm.openAppSupportSubfolder("crashes") }
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .background(Color.red.opacity(0.08))
+            }
+        }
+        .onAppear {
+            if !vm.isEngineReady {
+                selectedTab = 3
+            }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "crown.fill")
+                .font(.system(size: 26))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(AppConstants.appName)
+                        .font(.title2.bold())
+                    Text("v\(updater.currentVersion)")
+                        .font(.caption.monospaced().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.18), in: Capsule())
+                        .foregroundStyle(.orange)
+                }
+                Text("\(vm.activeModDisplayName) • Native Apple Silicon")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if case .updateAvailable(let rel) = updater.status {
+                Button {
+                    selectedTab = 4
+                } label: {
+                    Label("Update \(rel.tagName)", systemImage: "arrow.down.circle.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.green)
+            }
+            if vm.isEngineOutdated && !vm.isBuilding {
+                Button {
+                    selectedTab = 3
+                } label: {
+                    Label("Rebuild Engine", systemImage: "hammer.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.orange)
+            }
+            Button {
+                vm.launchGame()
+            } label: {
+                Label(vm.isRunning ? "Running…" : "Play", systemImage: "play.fill")
+                    .frame(minWidth: 90)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(!vm.isEngineReady || vm.isRunning || vm.isBuilding)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .background(.bar)
+    }
+
+    private var generalTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("Controls") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("WASD Camera Movement", isOn: $vm.settings.wasdCamera)
+                        Text("Maps W/A/S/D to camera pan (Up/Left/Down/Right) and blocks conflicting letter shortcuts (like D for Diplomacy) while active. Automatically paused in the console or when holding Ctrl/Cmd.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Improved Camera Control (Uncapped Zoom)", isOn: $vm.settings.improvedCamera)
+                        Text("Raises battle and campaign map zoom-out limits from 40 to 100.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Gameplay") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Improved Campaign AI", isOn: $vm.settings.improvedCampaignAI)
+                        Text("Uses an improved campaign AI database for smarter diplomacy and invasion planning without modifying mod files.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Improved Battle Formations & Pathfinding", isOn: $vm.settings.improvedBattleAI)
+                        Text("Uses improved battle formation AI and relaxed slope pathfinding without modifying mod files.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Night Attacks for Any General", isOn: $vm.settings.easyNightFight)
+                        Text("Allows any general to attempt night battles regardless of traits.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Display & Frame Rate") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Frame Rate Limit:")
+                                .frame(width: 130, alignment: .leading)
+                            Picker("", selection: $vm.settings.frameLimit) {
+                                ForEach(FrameLimitOption.allCases) { opt in
+                                    Text(opt.label).tag(opt)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
+
+                        HStack {
+                            Text("Display Mode:")
+                                .frame(width: 130, alignment: .leading)
+                            Picker("", selection: $vm.settings.displayMode) {
+                                ForEach(DisplayModeOption.allCases) { opt in
+                                    Text(opt.label).tag(opt)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 260)
+                        }
+
+                        Toggle(
+                            "Enable VSync",
+                            isOn: Binding(
+                                get: { vm.settings.frameLimit == .off ? false : vm.settings.vsync },
+                                set: { vm.settings.vsync = $0 }
+                            )
+                        )
+                        .disabled(vm.settings.frameLimit == .off)
+                        if vm.settings.frameLimit == .off {
+                            Text("VSync is disabled when Frame Rate Limit is Off so FPS can run uncapped.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Toggle("Show Live FPS Counter (On-Screen)", isOn: $vm.settings.showFpsOverlay)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Active Installation") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Game Install:")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 96, alignment: .leading)
+                            Text(vm.activeGameDir.isEmpty ? "Not configured (see Setup tab)" : vm.activeGameDir)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        HStack {
+                            Text("Active Mod:")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 96, alignment: .leading)
+                            Text(vm.activeModDir.isEmpty ? "Vanilla" : vm.activeModDir)
+                                .font(.caption.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("Switch Mod…") { vm.switchModFolder() }
+                                .controlSize(.small)
+                            if vm.settings.customModDir != nil {
+                                Button("Reset") { vm.resetModToBuiltDefault() }
+                                    .controlSize(.small)
+                            }
+                        }
+                        if !vm.availableConfigsForActiveMod.isEmpty {
+                            HStack {
+                                Text("Mod Config:")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 96, alignment: .leading)
+                                Picker("", selection: Binding(
+                                    get: { vm.activeModCfg },
+                                    set: { vm.settings.customModCfg = $0 }
+                                )) {
+                                    ForEach(vm.availableConfigsForActiveMod, id: \.self) { cfg in
+                                        Text(cfg).tag(cfg)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(maxWidth: 280)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+            }
+        }
+    }
+
+    private var extraTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("Battle Controls") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Command + Drag Formation Controls (⌘ + Drag)", isOn: $vm.settings.cmdDragFormation)
+                        Text("Hold ⌘ (or ⌥) and drag with the trackpad or left mouse button: it acts as a right-button drag, which places and turns the selected units' formation in battle.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Campaign") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Unit Health Bars", isOn: $vm.settings.unitHealthBars)
+                        Toggle("Fast AI Turns", isOn: $vm.settings.fastCampaignTurns)
+                        Text("Skips the camera follow for routine AI movement during the end turn and keeps actions against you visible.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("No Fog in Owned Territory", isOn: $vm.settings.ownedTerritoryVision)
+                        Text("Keeps every region whose settlement you control fully visible. Capturing a settlement lifts fog across its region; losing it restores fog.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Automatic Garrisons") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable Automatic Garrisons", isOn: $vm.settings.autoGarrisons)
+                        HStack {
+                            Text("Applies to:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.garrisonScope) {
+                                ForEach(GarrisonScopeOption.allCases) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        .disabled(!vm.settings.autoGarrisons)
+                        Text("Settlements raise a local defense force and replace one lost unit per turn. Defenders appear under Garrison and have their own slots when a regular army is stationed there.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Replenishment") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable Replenishment", isOn: $vm.settings.replenishEnabled)
+                        HStack {
+                            Text("Speed:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.replenish) {
+                                ForEach(ReplenishOption.allCases) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        .disabled(!vm.settings.replenishEnabled)
+                        HStack {
+                            Text("Applies to:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.replenishScope) {
+                                ForEach(GarrisonScopeOption.allCases) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        .disabled(!vm.settings.replenishEnabled)
+                        Text("Gradual, as in modern Total War: depleted units refill every turn on friendly ground (Normal: 8% on the march, 15% camped, 20% in a settlement or fort and for garrisons). Nothing in enemy lands. Works in existing saves.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Expanded Console Commands") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Enable Expanded Console Commands", isOn: $vm.settings.expandedConsole)
+                        Text("Adds campaign commands for settlements, movement, diplomacy, and treasury management. Enter extra_help in the game console to see the available commands.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+            }
+        }
+    }
+
+    private var advancedTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                GroupBox("Graphics") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Post-Process Anti-Aliasing (SMAA)", isOn: $vm.settings.postAA)
+                        HStack {
+                            Text("Anisotropic Filtering:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.anisotropy) {
+                                Text("Game Default").tag(0)
+                                Text("2x").tag(2)
+                                Text("4x").tag(4)
+                                Text("8x").tag(8)
+                                Text("16x").tag(16)
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 180)
+                        }
+                        HStack {
+                            Text("Texture Quality:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.textureQuality) {
+                                ForEach(TextureQualityOption.allCases) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        Text("Original keeps vanilla mipmap LOD selection. Sharper (LOD bias) uses a negative mipmap bias (-0.5) so distant textures stay crisper.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack {
+                            Text("Graphics Backend:")
+                                .frame(width: 150, alignment: .leading)
+                            Picker("", selection: $vm.settings.graphicsBackend) {
+                                ForEach(GraphicsBackendOption.allCases) { Text($0.label).tag($0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 260)
+                        }
+                        if vm.settings.graphicsBackend == .metal {
+                            Text("Native Metal talks to the GPU directly. If you see glitches, switch back to SDL GPU.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+
+                GroupBox("Diagnostics & Launch Arguments") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Toggle("Log FPS & Frame Timing every 5s", isOn: $vm.settings.fpsLogReport)
+                        Toggle("Enable Runtime Import Trace (MFMTW_TRACE=1)", isOn: $vm.settings.runtimeTrace)
+                        Toggle("Log Mouse & Keyboard Input (for bug reports)", isOn: $vm.settings.inputTrace)
+                        HStack {
+                            Text("Extra Arguments:")
+                                .frame(width: 120, alignment: .leading)
+                            TextField("e.g. -show_err -nm", text: $vm.settings.extraArgs)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 10) {
+                            Button("Open Latest Log") { vm.openLatestLog() }
+                            Button("Open Data Folder") { vm.openAppSupportSubfolder(nil) }
+                            Button("Crash Reports") { vm.openAppSupportSubfolder("crashes") }
+                            Button("Hang Reports") { vm.openAppSupportSubfolder("hangs") }
+                        }
+                        .controlSize(.small)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(4)
+                }
+            }
+        }
+    }
+
+    private var setupTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !vm.missingTools.isEmpty {
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Missing build tools: \(vm.missingTools.joined(separator: ", "))",
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange)
+                                .font(.headline)
+                            Text("Install prerequisites via Homebrew in Terminal:")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack {
+                                Text("brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf")
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(
+                                        "brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf",
+                                        forType: .string
+                                    )
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                GroupBox("1. Windows Game Source (Medieval II: Total War)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            TextField("Select Medieval II Total War folder or medieval2.exe…", text: $vm.gameInputPath)
+                                .textFieldStyle(.roundedBorder)
+                            Button("Choose…") { vm.pickGameSource() }
+                        }
+                        HStack(spacing: 12) {
+                            statusBadge("medieval2.exe", ok: vm.validation.hasExe)
+                            statusBadge("msvcp71.dll", ok: vm.validation.hasMsvcp71)
+                            statusBadge("msvcr71.dll", ok: vm.validation.hasMsvcr71)
+                            statusBadge("granny2.dll", ok: vm.validation.hasGranny2)
+                            Spacer()
+                        }
+                        Text("Your original Windows game files are read-only inputs and are never modified.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(4)
+                }
+
+                GroupBox("2. Default Mod") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("Include mod (uncheck for Vanilla Medieval II)", isOn: $vm.useMod)
+                        if vm.useMod {
+                            HStack {
+                                TextField("Select mod folder (e.g. The_Elder_Scrolls)…", text: $vm.modDirPath)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Choose…") { vm.pickModFolder() }
+                            }
+                            if !vm.availableConfigs.isEmpty {
+                                HStack {
+                                    Text("Mod Config (.cfg):")
+                                        .font(.subheadline)
+                                    Picker("", selection: $vm.selectedCfg) {
+                                        ForEach(vm.availableConfigs, id: \.self) { cfg in
+                                            Text(cfg).tag(cfg)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(maxWidth: 320)
+                                    Spacer()
+                                }
+                            } else if !vm.modDirPath.isEmpty {
+                                Text("No .cfg file found in mod folder (the game will launch without @mod.cfg).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+
+                GroupBox("3. Native Engine") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            if let m = vm.manifest, vm.isEngineReady {
+                                Label("Built engine v\(m.version) ready", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(vm.isEngineOutdated ? .orange : .green)
+                            } else {
+                                Label("Native engine not built yet", systemImage: "hammer")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Toggle("Clean rebuild (re-lift from scratch)", isOn: $vm.cleanRebuild)
+                                .controlSize(.small)
+                        }
+
+                        HStack(spacing: 12) {
+                            if vm.isBuilding {
+                                Button("Cancel Build", role: .destructive) { vm.cancelBuild() }
+                            } else {
+                                Button {
+                                    vm.startEngineBuild()
+                                } label: {
+                                    Label(vm.isEngineReady ? "Rebuild Native Engine" : "Build Native Engine", systemImage: "hammer.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(!vm.validation.isValid)
+                            }
+                            Spacer()
+                        }
+
+                        if vm.isBuilding || vm.progress > 0 {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ProgressView(value: vm.progress)
+                                Text(vm.stageText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if let err = vm.buildError {
+                            Label(err, systemImage: "xmark.octagon.fill")
+                                .foregroundStyle(.red)
+                                .font(.callout)
+                        }
+                    }
+                    .padding(4)
+                }
+
+                DisclosureGroup("Build Log", isExpanded: $showBuildLog) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        ScrollView {
+                            Text(vm.logText.isEmpty ? "Build output will appear here…" : vm.logText)
+                                .font(.system(.caption, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                                .padding(8)
+                        }
+                        .frame(height: 150)
+                        .background(Color.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 6))
+
+                        if !vm.logText.isEmpty {
+                            Button("Copy Log") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(vm.logText, forType: .string)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var updatesTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            GroupBox("GitHub Releases") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Installed Version: v\(updater.currentVersion)")
+                                .font(.headline)
+                            Text("Updates are downloaded from https://github.com/\(AppConstants.repoSlug)/releases")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Check for Updates") {
+                            Task { await updater.checkForUpdates() }
+                        }
+                        .disabled(isUpdating)
+                    }
+
+                    Divider()
+                    updateStatusView
+
+                    if vm.isEngineOutdated {
+                        Divider()
+                        HStack {
+                            Label("Your built engine (v\(vm.manifest?.version ?? "?")) is older than Ironcrown v\(vm.bundledVersion). Rebuild in Setup to apply engine updates.",
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer()
+                            Button("Go to Setup") { selectedTab = 3 }
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            Spacer()
+        }
+    }
+
+    @ViewBuilder
+    private var updateStatusView: some View {
+        switch updater.status {
+        case .idle:
+            Text("Click \"Check for Updates\" to check GitHub Releases for new versions.")
+                .foregroundStyle(.secondary)
+        case .checking:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking GitHub Releases…")
+            }
+        case .upToDate:
+            Label("\(AppConstants.appName) is up to date (v\(updater.currentVersion)).",
+                  systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .noReleasesYet:
+            Label("No releases have been published to GitHub yet.",
+                  systemImage: "info.circle")
+                .foregroundStyle(.secondary)
+        case .updateAvailable(let rel):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("New release available: \(rel.tagName)", systemImage: "sparkles")
+                        .font(.headline)
+                        .foregroundStyle(.green)
+                    if rel.prerelease {
+                        Text("PRE-RELEASE")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.2), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
+                    Spacer()
+                    Button("Download & Install Update") {
+                        Task { await updater.installAppUpdate(release: rel) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                if !rel.body.isEmpty {
+                    ScrollView {
+                        Text(rel.body)
+                            .font(.callout)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 160)
+                    .padding(8)
+                    .background(Color.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        case .downloading(let msg), .installing(let msg):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(msg)
+                }
+                if !updater.logLines.isEmpty {
+                    Text(updater.logLines.suffix(4).joined(separator: "\n"))
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .error(let err):
+            Label(err, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+        }
+    }
+
+    private var isUpdating: Bool {
+        switch updater.status {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
+
+    private func statusBadge(_ label: String, ok: Bool) -> some View {
+        Label(label, systemImage: ok ? "checkmark.circle.fill" : "xmark.circle")
+            .font(.caption)
+            .foregroundStyle(ok ? .green : .secondary)
+    }
+}

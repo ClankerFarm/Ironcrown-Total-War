@@ -26,7 +26,7 @@ logs/
 # Claude Code, lokale innstillinger
 .claude/settings.local.json
 
-# Mod for Mac TW: generated lifts, upstream checkout, build output, logs
+# Ironcrown: generated lifts, upstream checkout, build output, logs
 native-port/out/
 native-port/generated/
 .claude/

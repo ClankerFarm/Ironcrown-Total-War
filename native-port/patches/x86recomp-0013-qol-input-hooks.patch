@@ -1,0 +1,48 @@
+diff --git a/src/runtime/hle/dinput8.cpp b/src/runtime/hle/dinput8.cpp
+index ce99e0f..5bc59b9 100644
+--- a/src/runtime/hle/dinput8.cpp
++++ b/src/runtime/hle/dinput8.cpp
+@@ -798,7 +798,9 @@ HLE_NAMED("dinput8.dll", "IDirectInputDevice8A::GetDeviceState", DID8_GetDeviceS
+ #endif
+   std::lock_guard<std::mutex> l(g_mu);
+   if (d->keyboard) {
+-    std::memcpy(GPtr(out), d->keys, 256);
++    uint8_t* dst = GPtr(out);
++    std::memcpy(dst, d->keys, 256);
++    if (Game().filter_dinput_keyboard) Game().filter_dinput_keyboard(dst);
+     return DI_OK;
+   }
+   for (int a = 0; a < 3; a++) Wr32(out + 4 * uint32_t(a), uint32_t(d->axis[a]));
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+index 679b713..1f3f8b0 100644
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -456,7 +456,9 @@ void ActivateApp(uint32_t hwnd, bool active) {
+   Post(hwnd, active ? WM_SETFOCUS : WM_KILLFOCUS, 0, 0);
+ }
+ 
+-void HandleSdlEvent(const SDL_Event& e) {
++void HandleSdlEvent(const SDL_Event& raw_e) {
++  SDL_Event e = raw_e;
++  if (Game().filter_sdl_event && Game().filter_sdl_event(&e)) return;
+   switch (e.type) {
+     case SDL_EVENT_QUIT: {
+       std::lock_guard<std::recursive_mutex> l(g_mu);
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 29b02af..06ab265 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -61,6 +61,13 @@ struct GameConfig {
+   // display's edge still stops it in fullscreen, so edge scrolling works).
+   bool absolute_pointer = false;
+ 
++  // Optional: filter DirectInput8 keyboard state (256 DIK_* bytes) before
++  // GetDeviceState returns it to the guest.
++  void (*filter_dinput_keyboard)(uint8_t keys[256]) = nullptr;
++  // Optional: inspect/rewrite host SDL_Event (passed as void*) before
++  // Win32/DirectInput translation. Return true to consume the event.
++  bool (*filter_sdl_event)(void* sdl_event) = nullptr;
++
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+   // and move their cursor by the delta (user32 GetCursorPos keeps that

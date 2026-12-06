@@ -1,0 +1,116 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index 66056b0..36e5b91 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -427,7 +427,7 @@ class GpuDevice final : public Device {
+     for (auto& [t, rd] : reads_) FinishRead(rd, nullptr, 0, Format::Unknown);
+     for (auto& [k, p] : pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+     for (auto& [k, p] : shader_pipelines_) SDL_ReleaseGPUGraphicsPipeline(dev_, p);
+-    for (auto& [id, sh] : shaders_) SDL_ReleaseGPUShader(dev_, sh.sh);
++    for (auto& [id, sh] : shaders_) ReleaseShader(sh);
+     for (auto& [k, s] : samplers_) SDL_ReleaseGPUSampler(dev_, s);
+     for (auto& [id, t] : textures_) SDL_ReleaseGPUTexture(dev_, t.tex);
+     // A depth texture's depth entry shares the texture's GPU texture, released above
+@@ -1206,8 +1206,19 @@ void r_color0(inout vec4 c) {
+       sh.sampler_type[smp.reg] = smp.type;
+       sh.samplers = std::max(sh.samplers, smp.reg + 1);
+     }
+-    bool vertex = prog.stage == hlsl::Stage::Vertex;
+-    std::string glsl = "#version 450\n" + Prelude(prog.stage, sh.samplers) + prog.glsl;
++    sh.varyings = hlsl::VaryingMask(prog);
++    sh.sh = CompileShader(prog.glsl, prog.stage, sh.samplers);
++    // Retain pixel translations for missing-input and no-depth variants.
++    if (prog.stage == hlsl::Stage::Pixel && (sh.varyings || prog.writes_depth))
++      sh.source = std::make_shared<hlsl::Program>(prog);
++    ShaderId id = next_id_++;
++    shaders_[id] = std::move(sh);
++    return id;
++  }
++
++  SDL_GPUShader* CompileShader(const std::string& body, hlsl::Stage stage, uint32_t samplers) {
++    const bool vertex = stage == hlsl::Stage::Vertex;
++    std::string glsl = "#version 450\n" + Prelude(stage, samplers) + body;
+     std::vector<uint32_t> spirv;
+     std::string log;
+     if (!GlslToSpirv(glsl, vertex ? ShaderStage::Vertex : ShaderStage::Fragment, &spirv, &log)) {
+@@ -1229,19 +1240,12 @@ void r_color0(inout vec4 c) {
+     si.format = SDL_GPU_SHADERFORMAT_SPIRV;
+ #endif
+     si.stage = vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT;
+-    si.num_samplers = sh.samplers;
++    si.num_samplers = samplers;
+     si.num_storage_buffers = vertex ? 1 : 0;
+     si.num_uniform_buffers = 3;
+-    sh.sh = SDL_CreateGPUShader(dev_, &si);
+-    if (!sh.sh) FatalF("gfx: SDL_CreateGPUShader (translated): %s", SDL_GetError());
+-    // Kept so a pass with no depth buffer can be given a copy that does not
+-    // write gl_FragDepth (PixelShaderWithoutDepth). Apple's Metal, which
+-    // SDL_GPU uses here, refuses a pipeline whose shader writes depth when
+-    // the depth format is invalid. D3D9 ignores that write.
+-    if (!vertex && prog.writes_depth) sh.source = std::make_shared<hlsl::Program>(prog);
+-    ShaderId id = next_id_++;
+-    shaders_[id] = std::move(sh);
+-    return id;
++    SDL_GPUShader* shader = SDL_CreateGPUShader(dev_, &si);
++    if (!shader) FatalF("gfx: SDL_CreateGPUShader (translated): %s", SDL_GetError());
++    return shader;
+   }
+ 
+   // The pixel shader `sid` for a pass without a depth buffer. Same rule as
+@@ -1281,7 +1285,7 @@ void r_color0(inout vec4 c) {
+         ++p;
+       }
+     }
+-    SDL_ReleaseGPUShader(dev_, it->second.sh);
++    ReleaseShader(it->second);
+     shaders_.erase(it);
+     if (bare) DestroyShader(bare);
+   }
+@@ -1548,8 +1552,10 @@ void r_color0(inout vec4 c) {
+     std::array<hlsl::ParamType, 16> sampler_type{};  // per register; Void if unused
+     uint32_t samplers = 0;  // highest register used + 1
+     uint32_t float_regs = 0;
+-    std::shared_ptr<hlsl::Program> source;  // pixel shaders that write depth
+-    ShaderId without_depth = 0;             // that shader with the write removed
++    uint32_t varyings = 0;  // locations written (vertex) or read (pixel)
++    std::shared_ptr<const hlsl::Program> source;
++    ShaderId without_depth = 0;
++    std::unordered_map<uint32_t, SDL_GPUShader*> input_variants;
+   };
+   struct BlitTex {
+     SDL_GPUTexture* tex;
+@@ -2827,12 +2833,32 @@ void main() {
+     sc.ulen[slot] = len;
+   }
+ 
++  void ReleaseShader(const Shader& shader) {
++    for (const auto& [written, variant] : shader.input_variants)
++      SDL_ReleaseGPUShader(dev_, variant);
++    SDL_ReleaseGPUShader(dev_, shader.sh);
++  }
++
++  // D3D9 allows a pixel shader to read varyings that the vertex shader
++  // does not write. Metal needs those inputs replaced with constants.
++  SDL_GPUShader* PixelShaderFor(Shader& ps, uint32_t written) {
++    written &= ps.varyings;
++    if (written == ps.varyings) return ps.sh;
++    auto it = ps.input_variants.find(written);
++    if (it != ps.input_variants.end()) return it->second;
++    std::string glsl = hlsl::GlslWithDefaultInputs(*ps.source, written);
++    auto* variant = CompileShader(glsl, ps.stage, ps.samplers);
++    ps.input_variants.emplace(written, variant);
++    return variant;
++  }
++
+   SDL_GPUGraphicsPipeline* ShaderPipeline(const ShaderKey& k) {
+     auto it = shader_pipelines_.find(k);
+     if (it != shader_pipelines_.end()) return it->second;
+     const uint8_t alpha[3] = {k.src_a, k.dst_a, k.op_a};
+-    SDL_GPUGraphicsPipeline* p =
+-        CreatePipeline(k.k, shaders_.at(k.vs).sh, shaders_.at(k.ps).sh, alpha);
++    const Shader& vs = shaders_.at(k.vs);
++    SDL_GPUShader* ps = PixelShaderFor(shaders_.at(k.ps), vs.varyings);
++    SDL_GPUGraphicsPipeline* p = CreatePipeline(k.k, vs.sh, ps, alpha);
+     shader_pipelines_[k] = p;
+     return p;
+   }

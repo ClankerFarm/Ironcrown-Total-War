@@ -74,7 +74,12 @@ append_rtti_vtable_roots() {
 python3 -I "$X86RECOMP_ROOT/tools/pe_symbols.py" "$GAME_EXE" --out "$SYMBOLS"
 [[ -f "$SYMBOLS/functions.tsv" ]] || printf 'entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n' > "$SYMBOLS/functions.tsv"
 [[ -f "$SYMBOLS/jumptables.tsv" ]] || printf 'va\ttargets\n' > "$SYMBOLS/jumptables.tsv"
-: > "$OUT/lifter.manifest"
+printf '%s\n' 'replace 00D279B0' 'replace 008969B0' 'replace 00B56E70' 'replace 00C3CE50' 'replace 00C35210' 'replace 005E46C0' > "$OUT/lifter.manifest"
+printf '%s\n' 'replace 00599530' 'replace 00467C10' 'replace 00C357C0' \
+  'replace 004679C0' 'replace 004CB6F0' 'replace 004CB730' 'replace 0098DBA0' 'replace 0098C800' >> "$OUT/lifter.manifest"
+printf '%s\n' 'replace 00614840' 'replace 00718380' 'replace 00717E00' \
+  'replace 00717F70' 'replace 004BFF50' 'replace 004CCA50' 'replace 00595490' \
+  'replace 00C3AC70' 'replace 00C3D290' 'replace 00C1DD20' 'replace 00C3A850' >> "$OUT/lifter.manifest"
 if [[ -n "$ONLY_ROOTS" ]]; then
   append_configured_roots "$GAME_EXE"
   append_rtti_vtable_roots "$GAME_EXE"
@@ -98,15 +103,26 @@ for module in ${LIFT_MODULES:-}; do
   [[ -f "$module_symbols/jumptables.tsv" ]] || printf 'va\ttargets\n' > "$module_symbols/jumptables.tsv"
   MODULE_ARGS+=(--module "$module_path" --symbols "$module_symbols" --manifest "$OUT/$module.manifest")
   : > "$OUT/$module.manifest"
+  if [[ "$module" == "msvcr71.dll" ]]; then
+    # These branches transfer control to an owning guest frame. Unwind
+    # the corresponding host frames before running the continuation.
+    # _except_handler3 enters an __except block at 7C3424B4; the C++ CRT
+    # restores the catcher's ESP and EBP before jumping at 7C359B1C.
+    printf '%s\n' 'resume 7C3424B4' 'resume 7C359B1C' > "$OUT/$module.manifest"
+  fi
   if [[ -n "$ONLY_ROOTS" ]]; then
     module_entry="$(awk '$1 == "image_base" { for (i = 1; i <= NF; i++) if ($i == "entry") { print $(i + 1); exit } }' "$module_symbols/pe_info.txt")"
     [[ -n "$module_entry" ]] || { echo "Missing DLL entry point in $module_symbols/pe_info.txt" >&2; exit 2; }
     ONLY_ROOTS+=",${module_entry#0x}"
     append_configured_roots "$module_path"
     append_rtti_vtable_roots "$module_path"
-    # MSVCR71's hand-written copy routines index jump tables the lifter
-    # cannot bound; root every `jmp [reg*4+table]` table in that DLL.
-    if [[ "$module" == "msvcr71.dll" ]]; then
+    # Relocated function-start pointers in DLL .data/.rdata tables.
+    while IFS= read -r reloc_va; do
+      [[ -n "$reloc_va" ]] && ONLY_ROOTS+=",$reloc_va"
+    done < <(python3 -I "$REPO_ROOT/native-port/scripts/dll-reloc-code-roots.py" "$module_path" --stats)
+    # MSVCR71 and Granny2 index `jmp [reg*4+table]` jump tables the lifter
+    # cannot bound; root those targets as well.
+    if [[ "$module" == "msvcr71.dll" || "$module" == "granny2.dll" ]]; then
       while IFS= read -r table_va; do
         [[ -n "$table_va" ]] && ONLY_ROOTS+=",$table_va"
       done < <(python3 -I "$REPO_ROOT/native-port/scripts/dll-jumptable-roots.py" "$module_path" --stats)

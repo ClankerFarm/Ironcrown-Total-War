@@ -1,0 +1,378 @@
+#include "garrison.h"
+#include "qol_features.h"
+
+#include <cassert>
+#include <cstring>
+#include <iostream>
+
+using namespace mfmtw::qol;
+
+namespace {
+
+void TestWasdSdlIsolation() {
+  InputFilterState st;
+  InputEvent ev{};
+
+  // D down with WASD enabled -> Right down (blocks Win32 'D' Diplomacy hotkey too)
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeD;
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/false);
+  assert(ev.scancode == kScancodeRight);
+  assert((st.wasd_remapped_mask & (1u << 3)) != 0);
+
+  // Even if text_input flips true before key-up, D up still emits Right up (no stuck key)
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeD;
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/true);
+  assert(ev.scancode == kScancodeRight);
+  assert((st.wasd_remapped_mask & (1u << 3)) == 0);
+
+  // D down while text_input is active -> stays D for typing
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeD;
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/true);
+  assert(ev.scancode == kScancodeD);
+
+  // Ctrl + S -> stays S (save shortcut)
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeLCtrl;
+  TransformInputEvent(ev, st, true, false, false);
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeS;
+  TransformInputEvent(ev, st, true, false, false);
+  assert(ev.scancode == kScancodeS);
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLCtrl;
+  TransformInputEvent(ev, st, true, false, false);
+
+  // W/A/S all map to Up/Left/Down when enabled
+  for (auto [src, dst] : {std::pair{kScancodeW, kScancodeUp},
+                          std::pair{kScancodeA, kScancodeLeft},
+                          std::pair{kScancodeS, kScancodeDown}}) {
+    ev = {};
+    ev.kind = EventKind::KeyDown;
+    ev.scancode = src;
+    TransformInputEvent(ev, st, true, false, false);
+    assert(ev.scancode == dst);
+    ev = {};
+    ev.kind = EventKind::KeyUp;
+    ev.scancode = src;
+    TransformInputEvent(ev, st, true, false, false);
+    assert(ev.scancode == dst);
+  }
+}
+
+void TestWasdDInputSafetyNet() {
+  uint8_t keys[256] = {};
+  Config cfg;
+  cfg.wasd = true;
+  SetConfigForTest(cfg);
+  keys[0x11] = 0x80;
+  keys[0x20] = 0x80;
+  FilterDInputKeyboardState(keys, /*text_input_active=*/false);
+  assert(keys[0xC8] == 0x80);
+  assert(keys[0xCD] == 0x80);
+  assert(keys[0x11] == 0);
+  assert(keys[0x20] == 0);
+}
+
+void TestCmdDrag() {
+  InputFilterState st;
+
+  // Command reaches the game as Alt.
+  InputEvent ev{};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeLGui;
+  assert(!TransformInputEvent(ev, st, false, true, false));
+  assert(ev.scancode == kScancodeLAlt);
+  assert(st.cmd_down());
+
+  // Command + left press is held back.
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  assert(TransformInputEvent(ev, st, false, true, false));
+  assert(st.cmd_move_active && !st.left_as_right_active);
+
+  // The drag reaches the game as movement without buttons.
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.state = kMouseMaskLeft;
+  TransformInputEvent(ev, st, false, true, false);
+  assert(ev.state == 0);
+
+  // The release becomes a right press at the release point.
+  ev = {};
+  ev.kind = EventKind::MouseButtonUp;
+  ev.button = kMouseButtonLeft;
+  assert(!TransformInputEvent(ev, st, false, true, false));
+  assert(ev.kind == EventKind::MouseButtonDown && ev.button == kMouseButtonRight);
+  assert(!st.cmd_move_active && st.pending_right_up);
+
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLGui;
+  TransformInputEvent(ev, st, false, true, false);
+  assert(!st.cmd_down());
+
+  // Option + left drag is Alt + right drag (place and turn the group).
+  st = {};
+  st.alt_left_down = true;
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  TransformInputEvent(ev, st, false, true, false);
+  assert(ev.button == kMouseButtonRight && st.left_as_right_active);
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.state = kMouseMaskLeft;
+  TransformInputEvent(ev, st, false, true, false);
+  assert(ev.state == kMouseMaskRight);
+  st.alt_left_down = false;  // Option released before the button
+  ev = {};
+  ev.kind = EventKind::MouseButtonUp;
+  ev.button = kMouseButtonLeft;
+  TransformInputEvent(ev, st, false, true, false);
+  assert(ev.button == kMouseButtonRight && !st.left_as_right_active);
+
+  // Focus lost resets state.
+  st.cmd_right_down = true;
+  st.cmd_move_active = true;
+  ev = {};
+  ev.kind = EventKind::FocusLost;
+  TransformInputEvent(ev, st, true, true, false);
+  assert(!st.cmd_down() && !st.cmd_move_active);
+
+  // The Command key event was missed (focus change): the host's modifier
+  // state at the click still starts a Command-drag move.
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  ev.mod_cmd = true;
+  assert(TransformInputEvent(ev, st, false, true, false));
+  assert(st.cmd_move_active);
+  st = {};
+
+  // Disabled: a plain left click stays left.
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  ev.mod_cmd = true;
+  assert(!TransformInputEvent(ev, st, false, false, false));
+  assert(ev.button == kMouseButtonLeft);
+}
+
+void TestConsoleParser() {
+  // Removed redundant add_gold / set_gold aliases -> fall through (Kind::None)
+  assert(ParseExtraConsoleCommand("add_gold 500000").kind == ParsedExtraCommand::Kind::None);
+  assert(ParseExtraConsoleCommand("set_gold 500000").kind == ParsedExtraCommand::Kind::None);
+
+  {
+    auto p = ParseExtraConsoleCommand("add_money 500000");
+    assert(p.kind == ParsedExtraCommand::Kind::AddMoney && p.valid);
+    assert(p.target.empty() && p.amount == 500000);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("add_money gondor -1000000");
+    assert(p.kind == ParsedExtraCommand::Kind::AddMoney && p.valid);
+    assert(p.target == "gondor" && p.amount == -1000000);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("set_money 250000");
+    assert(p.kind == ParsedExtraCommand::Kind::SetMoney && p.valid);
+    assert(p.target.empty() && p.amount == 250000);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("add_population \"Imperial City\" 50000");
+    assert(p.kind == ParsedExtraCommand::Kind::AddPopulation && p.valid);
+    assert(p.target == "Imperial City" && p.amount == 50000);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("remove_unit_caps");
+    assert(p.kind == ParsedExtraCommand::Kind::RemoveUnitCaps && p.valid && p.target.empty());
+  }
+  {
+    auto p = ParseExtraConsoleCommand("refill_pools gondor");
+    assert(p.kind == ParsedExtraCommand::Kind::RemoveUnitCaps && p.valid && p.target == "gondor");
+  }
+  {
+    auto p = ParseExtraConsoleCommand("finish_all_buildings");
+    assert(p.kind == ParsedExtraCommand::Kind::FinishAllBuildings && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("finish_all_recruitment");
+    assert(p.kind == ParsedExtraCommand::Kind::FinishAllRecruitment && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("refill_mp");
+    assert(p.kind == ParsedExtraCommand::Kind::RefillMp && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("max_population");
+    assert(p.kind == ParsedExtraCommand::Kind::MaxPopulation && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("extra_help");
+    assert(p.kind == ParsedExtraCommand::Kind::Help && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("toggle_fow");
+    assert(p.kind == ParsedExtraCommand::Kind::None);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("add_money not_a_number");
+    assert(p.kind == ParsedExtraCommand::Kind::AddMoney && !p.valid);
+  }
+  using K = ParsedExtraCommand::Kind;
+  {
+    auto p = ParseExtraConsoleCommand("unlimited_movement");
+    assert(p.kind == K::UnlimitedMovement && p.valid && p.target == "on");
+    p = ParseExtraConsoleCommand("infinite_mp OFF");
+    assert(p.kind == K::UnlimitedMovement && p.valid && p.target == "off");
+    assert(!ParseExtraConsoleCommand("unlimited_movement sometimes").valid);
+    assert(!ParseExtraConsoleCommand("unlimited_movement on extra").valid);
+    p = ParseExtraConsoleCommand("movement_status");
+    assert(p.kind == K::MovementStatus && p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("build_all \"Imperial City\"");
+    assert(p.kind == K::FinishBuildings && p.valid && p.target == "Imperial City");
+    p = ParseExtraConsoleCommand("finish_queues Bruma");
+    assert(p.kind == K::FinishQueues && p.valid && p.target == "Bruma");
+    p = ParseExtraConsoleCommand("recruit_all");
+    assert(p.kind == K::FinishRecruitment && !p.valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("force_ally england");
+    assert(p.kind == K::Diplomacy && p.valid && p.stance == "allied" && p.target == "england" &&
+           p.target2.empty());
+    p = ParseExtraConsoleCommand("force_war england france");
+    assert(p.kind == K::Diplomacy && p.valid && p.stance == "war" && p.target2 == "france");
+    p = ParseExtraConsoleCommand("force_peace");
+    assert(p.kind == K::Diplomacy && !p.valid);
+    p = ParseExtraConsoleCommand("peace_all");
+    assert(p.kind == K::StanceAll && p.valid && p.stance == "neutral" && p.target.empty());
+    p = ParseExtraConsoleCommand("ally_all scotland");
+    assert(p.kind == K::StanceAll && p.valid && p.stance == "allied" && p.target == "scotland");
+  }
+  {
+    auto p = ParseExtraConsoleCommand("yesman");
+    assert(p.kind == K::Yesman && p.vanilla == "force_diplomacy accept");
+    p = ParseExtraConsoleCommand("yesman off");
+    assert(p.vanilla == "force_diplomacy off");
+    p = ParseExtraConsoleCommand("annex \"Imperial City\"");
+    assert(p.kind == K::ForwardVanilla && p.vanilla == "capture_settlement \"Imperial City\"");
+    p = ParseExtraConsoleCommand("annex");
+    assert(!p.valid);
+    p = ParseExtraConsoleCommand("reveal_map");
+    assert(p.kind == K::ForwardVanilla && p.vanilla == "toggle_fow");
+    p = ParseExtraConsoleCommand("fast_ai");
+    assert(p.vanilla == "ai_turn_speed 64");
+  }
+  // Every help line fits the console comfortably.
+  size_t total = 0;
+  for (const auto& l : ExtraHelpLines()) total += l.size() + 1;
+  assert(total < 1500);
+}
+
+void TestFactionsAndHistory() {
+  const auto names = ParseFactionNames(
+      "; comment\nfaction\t\t\tengland\n  culture northern\nfaction\tslave\n"
+      "faction\t\thre, spawned_on_event\r\nfaction england\n");
+  assert(names.size() == 2 && names[0] == "england" && names[1] == "hre");
+
+}
+
+}  // namespace
+
+void TestGarrison() {
+  namespace g = mfmtw::garrison;
+  const auto units = g::ParseUnits(
+      "type             Town Militia\ncategory infantry\nclass spearmen\nstat_cost 1, 200, 100\n"
+      "type Knights ; elite\ncategory cavalry\nclass heavy\nstat_cost 1, 900, 200\n"
+      "type Archers\ncategory infantry\nclass missile\nstat_cost 1, 300, 100\n"
+      "type Swordsmen\r\ncategory infantry\r\nclass heavy\r\nstat_cost 1, 500, 150\r\n"
+      "type Ram\ncategory siege\nclass light\nstat_cost 1, 100, 50\n"
+      "type General\ncategory cavalry\nclass heavy\nattributes general_unit, sea_faring\n"
+      "stat_cost 1, 1000, 100\n");
+  assert(units.size() == 6);
+  assert(units.at("town militia").role == g::Role::Melee && units.at("town militia").cost == 200);
+  assert(units.at("knights").role == g::Role::Cavalry);
+  assert(units.at("archers").role == g::Role::Missile);
+  assert(units.at("swordsmen").cost == 500);
+  assert(units.at("ram").role == g::Role::Skip && units.at("general").role == g::Role::Skip);
+
+  const std::string edb =
+      "building core_building\n{\n    levels wooden_pallisade wooden_wall stone_wall \n}\n"
+      "building core_castle_building\n{\n    levels motte_and_bailey castle\n}\n";
+  assert(g::ParseBuildingLevels(edb, "core_building").size() == 3);
+  assert(g::ParseBuildingLevels(edb, "core_castle_building")[1] == "castle");
+  assert(g::ParseBuildingLevels(edb, "missing").empty());
+
+  const std::vector<std::string> caps{"Town Militia", "Archers", "Swordsmen", "Ram"};
+
+  // Sizes grow with the tier, castles field more, never close to 20.
+  assert(g::GarrisonSize(0, false) == 1 && g::GarrisonSize(5, false) == 8);
+  assert(g::GarrisonSize(5, true) == 10 && g::GarrisonSize(9, true) == 10);
+  for (int t = 0; t < 5; t++) assert(g::GarrisonSize(t + 1, false) > g::GarrisonSize(t, false));
+
+  auto count = [](const std::vector<std::pair<std::string, int>>& plan) {
+    int n = 0;
+    for (const auto& p : plan) n += p.second;
+    return n;
+  };
+  // Tier 4 city: 6 units: 2 missile, 1 cavalry (none here -> melee), best melee first.
+  auto plan = g::PlanGarrison(4, false, caps, units);
+  assert(count(plan) == 6);
+  assert(plan[0].first == "Swordsmen");  // the best melee unit leads
+  bool has_archers = false, has_ram = false;
+  for (const auto& p : plan) {
+    has_archers |= p.first == "Archers" && p.second == 2;
+    has_ram |= p.first == "Ram";
+  }
+  assert(has_archers && !has_ram);
+  // With stables: one cavalry unit at 6+.
+  auto with_cav = caps;
+  with_cav.push_back("Knights");
+  plan = g::PlanGarrison(4, false, with_cav, units);
+  int knights = 0;
+  for (const auto& p : plan)
+    if (p.first == "Knights") knights = p.second;
+  assert(knights == 1 && count(plan) == 6);
+  // Nothing recruitable: no units.
+  assert(g::PlanGarrison(3, true, {}, units).empty());
+
+  assert(g::PlanUpkeep({{"Swordsmen", 2}, {"Missing", 3}}, units) == 300);  // unknown units: 0
+  const auto up = g::ParseUnits("type A\ncategory infantry\nclass light\nstat_cost 1, 300, 120, 1\n");
+  assert(up.at("a").upkeep == 120 && g::PlanUpkeep({{"A", 3}}, up) == 360);
+
+  const auto normal = g::RatesForLevel(2), fast = g::RatesForLevel(3);
+  assert(normal.field < normal.camp && normal.camp < normal.city);
+  assert(fast.city > normal.city && g::RatesForLevel(0).city == 0);
+  assert(g::SoldiersToAdd(60, 120, 0.08) == 10);   // ceil(9.6)
+  assert(g::SoldiersToAdd(115, 120, 0.2) == 5);    // never past full
+  assert(g::SoldiersToAdd(119, 120, 0.001) == 1);  // at least one
+  assert(g::SoldiersToAdd(0, 120, 0.2) == 0);      // destroyed units stay gone
+  assert(g::SoldiersToAdd(50, 120, 0) == 0);
+
+  using K = ParsedExtraCommand::Kind;
+  auto p = ParseExtraConsoleCommand("garrison_info \"Imperial City\"");
+  assert(p.kind == K::GarrisonInfo && p.valid && p.target == "Imperial City");
+  assert(ParseExtraConsoleCommand("mfmtw_garrison Bruma").kind == K::None);  // script era, gone
+}
+
+int main() {
+  TestWasdSdlIsolation();
+  TestWasdDInputSafetyNet();
+  TestCmdDrag();
+  TestConsoleParser();
+  TestFactionsAndHistory();
+  TestGarrison();
+  std::cout << "qol_features_test: all assertions passed\n";
+  return 0;
+}

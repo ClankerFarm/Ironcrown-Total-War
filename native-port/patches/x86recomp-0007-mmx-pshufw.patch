@@ -1,0 +1,39 @@
+diff --git a/src/runtime/mmx.h b/src/runtime/mmx.h
+index 59a348a..3cf5120 100644
+--- a/src/runtime/mmx.h
++++ b/src/runtime/mmx.h
+@@ -40,6 +40,16 @@ inline void SetLane(uint64_t& v, int i, T x) {
+   std::memcpy(reinterpret_cast<char*>(&v) + i * sizeof(T), &x, sizeof(T));
+ }
+ 
++// PSHUFW: each pair of immediate bits selects one source word.
++inline uint64_t ShufW(uint64_t source, uint8_t control) {
++  uint64_t result = 0;
++  for (int i = 0; i < 4; i++) {
++    const int index = (control >> (2 * i)) & 3;
++    SetLane<uint16_t>(result, i, Lane<uint16_t>(source, index));
++  }
++  return result;
++}
++
+ // r.lane[i] = f(a.lane[i], b.lane[i]) for every lane of type T.
+ template <class T, class F>
+ inline uint64_t Map(uint64_t a, uint64_t b, F f) {
+diff --git a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+index 0f6cbb9..f608267 100644
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -1604,6 +1604,13 @@ void InsnEmitter::EmitMmx() {
+         return Unimpl();
+       }
+       return;
++    case ZYDIS_MNEMONIC_PSHUFW: {
++      const std::string source = src(1);
++      if (!is_mm(0) || source.empty() || !IsImm(2)) return Unimpl();
++      const std::string control = Hex(Op(2).imm.value.u & 0xFF);
++      set(Fmt("::recomp::mmx::ShufW(%s, %s)", source.c_str(), control.c_str()));
++      return;
++    }
+     case ZYDIS_MNEMONIC_CVTPS2PI: case ZYDIS_MNEMONIC_CVTTPS2PI: {
+       // The two low floats through CVT(T)PS2DQ with the upper lanes zero
+       // (exact, no flags): rounding, the integer indefinite and MXCSR flags

@@ -222,6 +222,9 @@ msvcr71.dll	7C342A70	7C342A90
 # MSVCR71: all four bounded direction/copy landing targets selected by the
 # short-copy path's table at 7C342ADC (edx is masked to 0..3).
 msvcr71.dll	7C342ADC	7C342AEC
+# MSVCR71: backward memmove aligns the destination at 7C342B66. The
+# misalignment guard selects indices 1..3; index 0 is NOP padding.
+msvcr71.dll	7C342B78	7C342B84
 # MSVCR71: callbacks reached by _DllMainCRTStartup's observed initializer tables.
 msvcr71.dll	7C341FE7
 msvcr71.dll	7C341139
@@ -737,3 +740,12 @@ medieval2.exe	012E97BC	012E97E4
 # f_7C3423xx runs [7C38CC88, 7C38CC90). Validated by pe-callback-roots.py.
 msvcr71.dll	7C38CC94	7C38CCA4
 msvcr71.dll	7C38CC88	7C38CC90
+
+# Main EXE: _except_handler3 import thunk registered in the guest SEH chain.
+medieval2.exe	011D3EF2
+# Main EXE: filter/block pairs from SEH scope tables. The startup filter at
+# 011D4352 was reached indirectly from MSVCR71!_except_handler3.
+medieval2.exe	01424EE4	01424EEC
+medieval2.exe	012EC04C	012EC054
+medieval2.exe	0141C2E4	0141C2EC
+medieval2.exe	013EAAD4	013EAADC
