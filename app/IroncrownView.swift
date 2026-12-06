@@ -191,7 +191,7 @@ struct IroncrownView: View {
                 }
 
                 GroupBox("Active Installation") {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Game Install:")
                                 .foregroundStyle(.secondary)
@@ -202,37 +202,56 @@ struct IroncrownView: View {
                                 .truncationMode(.middle)
                         }
                         HStack {
-                            Text("Active Mod:")
+                            Text("Launch Target:")
                                 .foregroundStyle(.secondary)
                                 .frame(width: 96, alignment: .leading)
-                            Text(vm.activeModDir.isEmpty ? "Vanilla" : vm.activeModDir)
-                                .font(.caption.monospaced())
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Button("Switch Mod…") { vm.switchModFolder() }
-                                .controlSize(.small)
-                            if vm.settings.customModDir != nil {
-                                Button("Reset") { vm.resetModToBuiltDefault() }
-                                    .controlSize(.small)
+                            Picker("", selection: $vm.settings.launchMode) {
+                                ForEach(LaunchModeOption.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
                             }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
                         }
-                        if !vm.availableConfigsForActiveMod.isEmpty {
+                        if vm.settings.launchMode == .mod {
                             HStack {
-                                Text("Mod Config:")
+                                Text("Active Mod:")
                                     .foregroundStyle(.secondary)
                                     .frame(width: 96, alignment: .leading)
-                                Picker("", selection: Binding(
-                                    get: { vm.activeModCfg },
-                                    set: { vm.settings.customModCfg = $0 }
-                                )) {
-                                    ForEach(vm.availableConfigsForActiveMod, id: \.self) { cfg in
-                                        Text(cfg).tag(cfg)
-                                    }
+                                Text(vm.activeModDir.isEmpty ? "No mod selected" : vm.activeModDir)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(vm.activeModDir.isEmpty ? .orange : .primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer()
+                                Button("Choose Mod…") { vm.chooseModFolder() }
+                                    .controlSize(.small)
+                                if vm.settings.customModDir != nil {
+                                    Button("Reset") { vm.resetModToBuiltDefault() }
+                                        .controlSize(.small)
                                 }
-                                .labelsHidden()
-                                .frame(maxWidth: 280)
                             }
+                            if !vm.availableConfigsForActiveMod.isEmpty {
+                                HStack {
+                                    Text("Mod Config:")
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 96, alignment: .leading)
+                                    Picker("", selection: Binding(
+                                        get: { vm.activeModCfg },
+                                        set: { vm.settings.customModCfg = $0 }
+                                    )) {
+                                        ForEach(vm.availableConfigsForActiveMod, id: \.self) { cfg in
+                                            Text(cfg).tag(cfg)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(maxWidth: 280)
+                                }
+                            }
+                        } else {
+                            Text("Launching base Medieval II: Total War (no mod).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -417,32 +436,29 @@ struct IroncrownView: View {
     private var setupTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if !vm.missingTools.isEmpty {
+                if !vm.hasCommandLineTools {
                     GroupBox {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Missing build tools: \(vm.missingTools.joined(separator: ", "))",
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Apple Developer Tools required once",
                                   systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .font(.headline)
-                            Text("Install prerequisites via Homebrew in Terminal:")
+                            Text("Ironcrown needs Apple's Command Line Tools (clang++) to compile your lifted Medieval II executable locally. Click Install below, finish the macOS prompt, then click Re-check.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            HStack {
-                                Text("brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf")
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                                Spacer()
-                                Button("Copy") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(
-                                        "brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf",
-                                        forType: .string
-                                    )
+                            HStack(spacing: 10) {
+                                Button("Install Apple Developer Tools") {
+                                    vm.installCommandLineTools()
                                 }
-                                .controlSize(.small)
+                                .buttonStyle(.borderedProminent)
+                                Button("Re-check") {
+                                    vm.checkToolchain()
+                                }
                             }
+                            .controlSize(.small)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
                     }
                 }
 
@@ -467,9 +483,9 @@ struct IroncrownView: View {
                     .padding(4)
                 }
 
-                GroupBox("2. Default Mod") {
+                GroupBox("2. Mod (Optional)") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Include mod (uncheck for Vanilla Medieval II)", isOn: $vm.useMod)
+                        Toggle("Set a default mod (optional)", isOn: $vm.useMod)
                         if vm.useMod {
                             HStack {
                                 TextField("Select mod folder (e.g. The_Elder_Scrolls)…", text: $vm.modDirPath)
@@ -495,6 +511,9 @@ struct IroncrownView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
+                        Text("You can switch between Base Game (Vanilla) and any mod anytime in the General tab without rebuilding.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     .padding(4)
                 }
@@ -514,6 +533,15 @@ struct IroncrownView: View {
                                 .controlSize(.small)
                         }
 
+                        Label(
+                            vm.isSDKReady
+                                ? "Runtime SDK cached (v\(vm.bundledVersion))"
+                                : "Runtime SDK will download automatically from GitHub",
+                            systemImage: vm.isSDKReady ? "checkmark.seal.fill" : "arrow.down.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(vm.isSDKReady ? .green : .secondary)
+
                         HStack(spacing: 12) {
                             if vm.isBuilding {
                                 Button("Cancel Build", role: .destructive) { vm.cancelBuild() }
@@ -524,7 +552,7 @@ struct IroncrownView: View {
                                     Label(vm.isEngineReady ? "Rebuild Native Engine" : "Build Native Engine", systemImage: "hammer.fill")
                                 }
                                 .buttonStyle(.borderedProminent)
-                                .disabled(!vm.validation.isValid)
+                                .disabled(!vm.validation.isValid || !vm.hasCommandLineTools)
                             }
                             Spacer()
                         }

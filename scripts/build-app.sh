@@ -40,7 +40,8 @@ cp -R "$REPO_ROOT/native-port/data" "$PORT_DEST/native-port/"
 
 cp "$REPO_ROOT/scripts/build-engine.sh" "$PORT_DEST/scripts/"
 cp "$REPO_ROOT/scripts/bundle-dylibs.py" "$PORT_DEST/scripts/"
-chmod +x "$PORT_DEST/scripts/"*.sh "$PORT_DEST/native-port/scripts/"*.sh
+cp "$REPO_ROOT/scripts/compile-lifted.py" "$PORT_DEST/scripts/"
+chmod +x "$PORT_DEST/scripts/"*.sh "$PORT_DEST/scripts/"*.py "$PORT_DEST/native-port/scripts/"*.sh
 
 python3 "$REPO_ROOT/scripts/generate-icon.py" \
   --style game \
