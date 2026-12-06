@@ -9,6 +9,14 @@ for script in native-port/scripts/*.sh scripts/*.sh; do
   bash -n "$script"
 done
 
+echo "== app version metadata"
+app_version="$(sed -nE 's/.*defaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/AppModels.swift | head -n 1)"
+[[ "$app_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+  echo "Invalid defaultVersion in app/AppModels.swift: '$app_version'" >&2
+  exit 1
+}
+echo "   version $app_version"
+
 echo "== python scripts compile"
 python3 - <<'PY'
 import pathlib
