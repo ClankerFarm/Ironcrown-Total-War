@@ -578,6 +578,7 @@ uint32_t ArmyUnitCount(uint32_t army) {
 struct GarrisonPlan {
   int tier = 0;
   bool castle = false;
+  bool from_capabilities = false;
   std::vector<std::pair<std::string, int>> units;
   int size() const {
     int n = 0;
@@ -622,6 +623,17 @@ constexpr uint32_t kEduDb = 0x018C2BA8u;
 constexpr uint32_t kEduEntrySize = 0x3E4u;
 constexpr uint32_t kEduCount = kEduDb + 0x79954u;
 constexpr uint32_t kEduOwnership = 0x380u;
+
+std::string FactionNameForIndex(::recomp::Ctx& c, uint32_t idx) {
+  static std::map<uint32_t, std::string> cache;
+  if (auto it = cache.find(idx); it != cache.end()) return it->second;
+  for (const std::string& n : mfmtw::qol::FactionNames()) {
+    const int32_t fi = FactionIndex(c, n);
+    if (fi >= 0 && static_cast<uint32_t>(fi) == idx) return cache[idx] = Lower(n);
+  }
+  return {};
+}
+
 GarrisonPlan PlanFor(::recomp::Ctx& c, uint32_t sett,
                      std::map<std::string, uint32_t>* unit_indices = nullptr) {
   GarrisonPlan plan;
@@ -649,25 +661,83 @@ GarrisonPlan PlanFor(::recomp::Ctx& c, uint32_t sett,
   }
   c.esp = saved_stack;
   plan.units = mfmtw::garrison::PlanGarrison(plan.tier, plan.castle, available, types);
-  if (!plan.units.empty()) return plan;
+  if (!plan.units.empty()) {
+    plan.from_capabilities = true;
+    return plan;
+  }
 
-  // A settlement can lack a recruitment building, especially after
-  // capture. In that case use the owner's cheapest available infantry.
+  // If live capabilities returned no non-mercenary units (for example, on
+  // Turn 1 before script event_counters initialize), inspect the settlement's
+  // built buildings against export_descr_buildings.txt recruit_pool entries.
   const uint32_t owner = SafeRd32(sett + kSettlementOwner);
   const uint32_t faction_index = SafeRd32(owner + kFactionIndex);
   if (!owner || faction_index >= 31u) return plan;
   const uint32_t faction_mask = 1u << faction_index;
-  std::string militia;
-  uint32_t militia_index = 0;
-  int militia_cost = 0;
+
+  std::map<std::string, uint32_t> edu_by_name;
   for (uint32_t i = 0; i < edu_count; ++i) {
     const uint32_t entry = kEduDb + 4u + i * kEduEntrySize;
     if (!(SafeRd32(entry + kEduOwnership) & faction_mask)) continue;
+    const std::string name = UnitTypeName(entry);
+    if (!name.empty()) edu_by_name.emplace(name, i);
+  }
+
+  const std::string fac_name = FactionNameForIndex(c, faction_index);
+  const auto& building_recruits = mfmtw::garrison::Data().building_recruits;
+  std::vector<std::string> building_available;
+  std::set<std::string> seen_units;
+  const uint32_t b_count = std::min<uint32_t>(SafeRd32(sett + kSettBuildingCount), 64u);
+  for (uint32_t i = 0; i < b_count; ++i) {
+    c.ecx = sett + kSettBuildings;
+    const uint32_t b = static_cast<uint32_t>(recomp::CallGuest(c, kFnSettBuildingAt, {i}));
+    if (!Mapped(b + kBuildingLevel, 1)) continue;
+    const uint32_t chain = recomp::Rd32(b + kBuildingChain);
+    const uint32_t lvl_idx = recomp::Rd8(b + kBuildingLevel);
+    const uint32_t levels = SafeRd32(chain + kChainLevels);
+    const uint32_t level_count = SafeRd32(chain + kChainLevelCount);
+    if (!chain || !levels || lvl_idx >= level_count) continue;
+    c.ecx = levels + lvl_idx * kLevelSize;
+    const uint32_t name_rec = static_cast<uint32_t>(recomp::CallGuest(c, kFnLevelName, {}));
+    const uint32_t name_va = SafeRd32(name_rec);
+    if (!Mapped(name_va, 1)) continue;
+    const std::string level_name = Lower(recomp::GStr(name_va));
+    const auto rec_it = building_recruits.find(level_name);
+    if (rec_it == building_recruits.end()) continue;
+    for (const auto& rec : rec_it->second) {
+      if (!fac_name.empty() && !rec.factions.empty() &&
+          std::find(rec.factions.begin(), rec.factions.end(), fac_name) == rec.factions.end()) {
+        continue;
+      }
+      const auto edu_it = edu_by_name.find(rec.unit);
+      if (edu_it == edu_by_name.end()) continue;
+      if (seen_units.insert(rec.unit).second) {
+        building_available.push_back(rec.unit);
+        if (unit_indices) unit_indices->emplace(rec.unit, edu_it->second);
+      }
+    }
+  }
+  plan.units = mfmtw::garrison::PlanGarrison(plan.tier, plan.castle, building_available, types);
+  if (!plan.units.empty()) return plan;
+
+  // A settlement can lack a recruitment building, especially after capture.
+  // Pick the owner's most faction-specific, cheapest available infantry.
+  std::string militia;
+  uint32_t militia_index = 0;
+  int militia_pop = 0;
+  int militia_cost = 0;
+  for (uint32_t i = 0; i < edu_count; ++i) {
+    const uint32_t entry = kEduDb + 4u + i * kEduEntrySize;
+    const uint32_t ownership = SafeRd32(entry + kEduOwnership);
+    if (!(ownership & faction_mask)) continue;
     const auto type = types.find(UnitTypeName(entry));
     if (type == types.end() || type->second.role != mfmtw::garrison::Role::Melee) continue;
-    if (!militia.empty() && type->second.cost >= militia_cost) continue;
+    const int pop = __builtin_popcount(ownership);
+    if (!militia.empty() &&
+        (pop > militia_pop || (pop == militia_pop && type->second.cost >= militia_cost)))
+      continue;
     militia = type->first;
     militia_index = i;
+    militia_pop = pop;
     militia_cost = type->second.cost;
   }
   if (!militia.empty()) {
@@ -831,6 +901,31 @@ int MusterGarrison(::recomp::Ctx& c, uint32_t sett, uint32_t faction, bool initi
   if (initial_only && !defenders.empty()) return 0;
   std::map<std::string, uint32_t> indices;
   const GarrisonPlan plan = PlanFor(c, sett, &indices);
+  if (!initial_only && plan.from_capabilities && !defenders.empty()) {
+    bool any_match = false;
+    for (const uint32_t unit : defenders) {
+      const std::string uname = Lower(UnitTypeName(SafeRd32(unit + kUnitType)));
+      for (const auto& [planned_name, _] : plan.units) {
+        if (Lower(planned_name) == uname) {
+          any_match = true;
+          break;
+        }
+      }
+      if (any_match) break;
+    }
+    if (!any_match) {
+      uint32_t old_army = DetachedGarrison(sett);
+      if (!old_army) {
+        const uint32_t p = SafeRd32(sett + kSettlementArmy);
+        if (IsDefenderArmy(p)) old_army = p;
+      }
+      if (old_army) {
+        c.ecx = old_army;
+        recomp::CallGuest(c, kFnDisbandArmy, {0, 0, 0, 0, 0});
+        defenders = GarrisonUnits(sett);
+      }
+    }
+  }
   if (defenders.size() >= static_cast<size_t>(plan.size())) return 0;
   const GuestStr nickname{std::string(kDefenderNickname)};
   if (!nickname.addr()) return 0;
@@ -1354,11 +1449,11 @@ void ShowGarrisonRoster(::recomp::Ctx& c, uint32_t hud, uint32_t settlement) {
     c.ecx = card;
     recomp::CallGuest(c, SafeRd32(vtable + 0x68u), {1});
     EnableWidget(c, card, true);
-    // Keep garrison cards strictly read-only: cannot be marked, dragged,
-    // disbanded, or moved out of the settlement (matching foreign unit cards).
+    // Keep garrison cards strictly read-only: clearing bit 0 of +0x28 disables
+    // input on this tab (00B518B0 restores it when the card returns to the
+    // pool), and +0xC8 clears any stale selected highlight.
     recomp::Wr8(card + 0x28u, recomp::Rd8(card + 0x28u) & ~0x1u);
     recomp::Wr8(card + 0xC8u, 0);
-    recomp::Wr8(card + 0xC9u, 0);
     c.ecx = list;
     recomp::CallGuest(c, SafeRd32(SafeRd32(list) + 0x50u), {card});
   }

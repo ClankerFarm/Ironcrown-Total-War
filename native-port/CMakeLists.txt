@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(mod_for_mac_tw LANGUAGES C CXX OBJCXX)
+project(ironcrown_tw LANGUAGES C CXX OBJCXX)
 
 include(FetchContent)
 set(X86RECOMP_PIN "94d677cb5347886ca95f2a0b63f505468d90b2ab")
@@ -79,11 +79,11 @@ else()
   endif()
 
   recomp_add_lifted(mfmtw_lifted "${MFMTW_LIFTED_DIR}")
-  add_executable(mod_for_mac_tw $<TARGET_OBJECTS:mfmtw_lifted>)
-  target_compile_features(mod_for_mac_tw PRIVATE cxx_std_20)
+  add_executable(ironcrown_tw $<TARGET_OBJECTS:mfmtw_lifted>)
+  target_compile_features(ironcrown_tw PRIVATE cxx_std_20)
   if(APPLE)
-    target_link_options(mod_for_mac_tw PRIVATE
+    target_link_options(ironcrown_tw PRIVATE
       "-Wl,-force_load,$<TARGET_FILE:ironcrown_port>")
   endif()
-  target_link_libraries(mod_for_mac_tw PRIVATE ironcrown_port)
+  target_link_libraries(ironcrown_tw PRIVATE ironcrown_port)
 endif()

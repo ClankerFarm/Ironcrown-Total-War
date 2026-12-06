@@ -4,7 +4,9 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <SDL3/SDL.h>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 
 #include "runtime/hle/user32_window.h"
 
@@ -62,6 +64,25 @@
 
 namespace mfmtw::fps {
 
+void EnsureAppIcon() {
+  static std::atomic<bool> applied{false};
+  if (applied.load(std::memory_order_acquire)) return;
+
+  const char* icon_env = std::getenv("MFMTW_APP_ICON");
+  if (!icon_env || !*icon_env) {
+    applied.store(true, std::memory_order_release);
+    return;
+  }
+  if (!NSApp) return;
+  if (applied.exchange(true, std::memory_order_acq_rel)) return;
+
+  NSString* iconPath = [NSString stringWithUTF8String:icon_env];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSImage* img = [[NSImage alloc] initWithContentsOfFile:iconPath];
+    if (img) [NSApp setApplicationIconImage:img];
+  });
+}
+
 void OnFramePresented(double fps, double frame_ms) {
   SDL_Window* sdl_win = recomp::PrimarySdlWindow();
   if (!sdl_win) return;
@@ -95,6 +116,7 @@ void OnFramePresented(double fps, double frame_ms) {
 
 namespace mfmtw::fps {
 void OnFramePresented(double, double) {}
+void EnsureAppIcon() {}
 }  // namespace mfmtw::fps
 
 #endif
