@@ -52,20 +52,7 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-
 ### Updates
 Open **Ironcrown.app → Updates → Check for Updates** to download and install new releases directly from GitHub Releases (with SHA-256 verification).
 
-## Building from Source (Developers)
-
-For local development without downloading a release SDK:
-
-```bash
-brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf
-```
-
-- `./ci.sh` — runs script syntax checks, patch format checks, C++ unit tests, and compiles `Ironcrown.app`'s Swift sources.
-- `./scripts/build-app.sh` — builds `dist/Ironcrown.app`.
-- `./scripts/build-sdk.sh` — builds the pre-compiled runtime SDK tarball (`dist/Ironcrown-SDK-v…-arm64.tar.gz`).
-- `./scripts/build-engine.sh --game-dir <path> [--mod-dir <path>]` — builds the native engine into `~/Library/Application Support/mod-for-mac-tw/engine`.
-
-### Repository Layout
+## Repository Layout
 
 | Path | Purpose |
 | --- | --- |
@@ -80,4 +67,4 @@ brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf
 
 ## License
 
-PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)). Patches in `native-port/patches/` modify MIT-licensed upstream runtime code and retain the MIT license for the modified code. Medieval II: Total War is © SEGA / Creative Assembly.
+PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)). Medieval II: Total War is © SEGA / Creative Assembly.
