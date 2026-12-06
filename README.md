@@ -67,4 +67,4 @@ Open **Ironcrown.app → Updates → Check for Updates** to download and install
 
 ## License
 
-PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)). Medieval II: Total War is © SEGA / Creative Assembly.
+PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)).
