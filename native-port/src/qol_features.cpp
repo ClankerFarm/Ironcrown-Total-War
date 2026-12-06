@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <vector>
 
@@ -118,6 +121,7 @@ void InitFromEnv() {
   g_cfg.pop_on_disband = EnvFlag("MFMTW_POP_ON_DISBAND");
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
+  g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
   {
     const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
     g_cfg.garrison_all = scope && std::strcmp(scope, "all") == 0;
@@ -128,9 +132,11 @@ void InitFromEnv() {
     const char* scope = std::getenv("MFMTW_REPLENISH_SCOPE");
     g_cfg.replenish_all = scope && std::strcmp(scope, "all") == 0;
   }
-  std::fprintf(stderr, "qol: garrisons=%s (%s) replenish=%d (%s)\n", g_cfg.garrisons ? "on" : "off",
+  std::fprintf(stderr, "qol: garrisons=%s (%s) replenish=%d (%s) diagnostic_log=%s\n",
+               g_cfg.garrisons ? "on" : "off",
                g_cfg.garrison_all ? "all factions" : "player only", g_cfg.replenish,
-               g_cfg.replenish_all ? "all factions" : "player only");
+               g_cfg.replenish_all ? "all factions" : "player only",
+               g_cfg.diagnostic_log ? "on" : "off");
   std::fprintf(stderr, "qol: wasd=%s cmd_drag=%s expanded_console=%s fps_overlay=%s owned_vision=%s improved_cam=%s improved_ai=%s battle_ai=%s nightfight=%s\n",
                g_cfg.wasd ? "on" : "off",
                g_cfg.cmd_drag ? "on" : "off",
@@ -152,6 +158,23 @@ void InitFromEnv() {
 const Config& GetConfig() { return g_cfg; }
 
 void SetConfigForTest(const Config& cfg) { g_cfg = cfg; }
+
+void DiagLog(const char* category, const char* fmt, ...) {
+  if (!g_cfg.diagnostic_log) return;
+  static const auto start = std::chrono::steady_clock::now();
+  const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start).count();
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  static std::mutex mu;
+  std::lock_guard<std::mutex> lock(mu);
+  std::fprintf(stderr, "[diag +%07lldms][%s] %s\n", static_cast<long long>(elapsed_ms),
+               category ? category : "general", buf);
+  std::fflush(stderr);
+}
 
 void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
                                bool strat_camera_active) {
