@@ -83,7 +83,7 @@ def main() -> int:
     group = ap.add_mutually_exclusive_group(required=True)
     group.add_argument("--app", help="Path to .app bundle")
     group.add_argument("--engine-dir", help="Path to standalone engine directory (bin/ + Frameworks/)")
-    ap.add_argument("--binary", default="mod_for_mac_tw", help="Executable name")
+    ap.add_argument("--binary", default="ironcrown_tw", help="Executable name")
     ap.add_argument("--search-dir", action="append", default=[], help="Extra dylib search directories")
     args = ap.parse_args()
 
