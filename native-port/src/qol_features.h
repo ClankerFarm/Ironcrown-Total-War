@@ -30,11 +30,19 @@ struct Config {
   bool garrison_all = false;   // MFMTW_GARRISON_SCOPE=all: every faction, not just the player
   int replenish = 0;           // MFMTW_REPLENISH: 0 off, 1 slow, 2 normal, 3 fast
   bool replenish_all = false;  // MFMTW_REPLENISH_SCOPE=all
+  bool diagnostic_log = false; // MFMTW_DIAGNOSTIC_LOG: verbose structured diagnostics for issue reports
 };
 
 void InitFromEnv();
 const Config& GetConfig();
 void SetConfigForTest(const Config& cfg);
+
+// Emits a timestamped [diag +<ms>ms][<category>] line to stderr and flushes
+// immediately when MFMTW_DIAGNOSTIC_LOG=1 is active. Safe no-op otherwise.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
+void DiagLog(const char* category, const char* fmt, ...);
 
 // Filters a 256-byte DirectInput8 keyboard state buffer (DIK_* scancodes).
 // Kept as a safety net; primary WASD remapping happens in TransformInputEvent

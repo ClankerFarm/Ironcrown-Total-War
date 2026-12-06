@@ -497,6 +497,16 @@ void SafeWr16(uint32_t va, uint16_t v) { if (Mapped(va, 2)) recomp::Wr16(va, v);
 void SafeWr32(uint32_t va, uint32_t v) { if (Mapped(va, 4)) recomp::Wr32(va, v); }
 void WrF32(uint32_t va, float v) { SafeWr32(va, std::bit_cast<uint32_t>(v)); }
 
+bool AllowThrottledDiag(std::chrono::steady_clock::time_point* last, int min_ms = 1000) {
+  if (!mfmtw::qol::GetConfig().diagnostic_log) return false;
+  const auto now = std::chrono::steady_clock::now();
+  if (last->time_since_epoch().count() != 0 &&
+      std::chrono::duration_cast<std::chrono::milliseconds>(now - *last).count() < min_ms)
+    return false;
+  *last = now;
+  return true;
+}
+
 constexpr uint32_t kBuildingDb = 0x01861438u;         // chains: 008A3C50(i)
 constexpr uint32_t kBuildingDbCount = 0x018616C8u;
 constexpr uint32_t kFnChainAt = 0x008A3C50u;
@@ -896,8 +906,11 @@ void DetachMixedGarrisonIfResident(::recomp::Ctx& c, uint32_t army) {
       : 0;
   if (sett && SafeRd32(sett + kSettlementArmy) == army) {
     const uint32_t owner = SafeRd32(sett + kSettlementOwner);
-    if (owner && owner == SafeRd32(army + kArmyFaction))
+    if (owner && owner == SafeRd32(army + kArmyFaction)) {
       SeparateExistingDefenders(c, sett, owner);
+      mfmtw::qol::DiagLog("garrison", "detached mixed resident garrison sett=0x%08X army=0x%08X",
+                          sett, army);
+    }
   }
   c = saved;
 }
@@ -1258,6 +1271,9 @@ void f_00D279B0(::recomp::Ctx& c) {
     }
   }
 
+  mfmtw::qol::DiagLog("console", "cmd='%s' ok=%d out='%s'", line.c_str(), int(ok),
+                      recomp::GStr(out_va).c_str());
+
   c.ebx = entry.ebx;
   c.esi = entry.esi;
   c.edi = entry.edi;
@@ -1281,20 +1297,26 @@ void f_008969B0(::recomp::Ctx& c) {
   const uint32_t event = recomp::Rd32(c.esp + 4u);
   f_008969B0_lifted(c);
   const auto& cfg = mfmtw::qol::GetConfig();
-  if (!cfg.garrisons && cfg.replenish == 0) return;
+  if (!cfg.garrisons && cfg.replenish == 0 && !cfg.diagnostic_log) return;
   const uint32_t vt = SafeRd32(event);
   if (vt != kEvFactionTurnStart && vt != kEvFactionTurnEnd) return;
   const uint32_t faction = SafeRd32(event + 4u);
-  if (!faction || !mfmtw::garrison::Data().loaded) return;
+  if (!faction) return;
 
   // Our work calls back into the game: keep what the caller sees.
   const uint32_t eax = c.eax, ebx = c.ebx, ecx = c.ecx, edx = c.edx;
   const uint32_t esi = c.esi, edi = c.edi, ebp = c.ebp, esp = c.esp;
   const bool is_player = faction == PlayerFaction(c);
-  if (vt == kEvFactionTurnStart && cfg.garrisons && (cfg.garrison_all || is_player))
-    MaintainGarrisons(c, faction);
-  if (vt == kEvFactionTurnEnd && cfg.replenish > 0 && (cfg.replenish_all || is_player))
-    ReplenishFaction(c, faction);
+  mfmtw::qol::DiagLog("turn", "%s faction=%u is_player=%d data_loaded=%d",
+                      vt == kEvFactionTurnStart ? "FactionTurnStart" : "FactionTurnEnd",
+                      SafeRd32(faction + kFactionIndex), int(is_player),
+                      int(mfmtw::garrison::Data().loaded));
+  if (mfmtw::garrison::Data().loaded) {
+    if (vt == kEvFactionTurnStart && cfg.garrisons && (cfg.garrison_all || is_player))
+      MaintainGarrisons(c, faction);
+    if (vt == kEvFactionTurnEnd && cfg.replenish > 0 && (cfg.replenish_all || is_player))
+      ReplenishFaction(c, faction);
+  }
   c.eax = eax; c.ebx = ebx; c.ecx = ecx; c.edx = edx;
   c.esi = esi; c.edi = edi; c.ebp = ebp; c.esp = esp;
 }
@@ -1563,6 +1585,10 @@ void ShowGarrisonRoster(::recomp::Ctx& c, uint32_t hud, uint32_t settlement) {
   LockCardsInList(list);
   std::fprintf(stderr, "garrison: settlement roster %zu defenders, %u cards\n",
                defenders.size(), SafeRd32(list + 0x54u));
+  mfmtw::qol::DiagLog("garrison",
+                      "show_roster sett=0x%08X owner=0x%08X defenders=%zu cards=%u locked=%zu",
+                      settlement, owner, defenders.size(), SafeRd32(list + 0x54u),
+                      g_locked_garrison_cards.size());
 }
 
 bool BuildSelectedGarrison(::recomp::Ctx& c, uint32_t tab_offset, uint32_t arg_bytes) {
@@ -1618,6 +1644,7 @@ void StripGarrisonCardsFromHud(::recomp::Ctx& c, uint32_t hud) {
   if (removed) {
     c.ecx = hud;
     recomp::CallGuest(c, kFnHudLayout, {});
+    mfmtw::qol::DiagLog("garrison", "stripped garrison cards from Army tab hud=0x%08X", hud);
   }
 }
 
@@ -1758,6 +1785,7 @@ void f_005E46C0(::recomp::Ctx& c) {
     const uint32_t unit = SafeRd32(c.esp + 4u);
     const uint32_t army = SafeRd32(c.ecx + kSettlementArmy);
     if (army && SafeRd32(unit + kUnitArmy) == army && IsGarrisonUnit(unit)) {
+      mfmtw::qol::DiagLog("garrison", "rejected retrain for garrison unit=0x%08X", unit);
       c.eax &= ~0xFFu;
       c.esp += 8u;  // thiscall ret 4
       return;
@@ -1949,6 +1977,9 @@ void f_00614840(::recomp::Ctx& c) {
     c.esp += 8u;
     return;
   }
+  mfmtw::qol::DiagLog("battle",
+                      "register_army battle=0x%08X primary=0x%08X sett=0x%08X reserve=0x%08X primary_defender=%d",
+                      battle, primary, settlement, reserve, int(IsDefenderArmy(primary)));
   f_00614840_lifted(c);
   if (!reserve || !ensure_captain(reserve)) return;
   const auto saved = c;
@@ -1965,6 +1996,11 @@ void f_00718380(::recomp::Ctx& c) {
   const bool target_is_reserve = residence && SafeRd32(residence + kSettlementArmy) != target &&
                                  IsDefenderArmy(target);
   if (IsDefenderArmy(source) || target_is_reserve) {
+    static auto last_merge_diag = std::chrono::steady_clock::time_point{};
+    if (AllowThrottledDiag(&last_merge_diag)) {
+      mfmtw::qol::DiagLog("garrison", "rejected merge target=0x%08X source=0x%08X target_reserve=%d",
+                          target, source, int(target_is_reserve));
+    }
     c.eax &= ~0xFFu;
     c.esp += 12u;
     return;
@@ -1975,6 +2011,10 @@ void f_00718380(::recomp::Ctx& c) {
 void f_00717E00(::recomp::Ctx& c) {
   DetachMixedGarrisonIfResident(c, c.ecx);
   if (IsDefenderArmy(c.ecx)) {
+    static auto last_move1_diag = std::chrono::steady_clock::time_point{};
+    if (AllowThrottledDiag(&last_move1_diag)) {
+      mfmtw::qol::DiagLog("garrison", "rejected move (00717E00) defender_army=0x%08X", c.ecx);
+    }
     c.eax &= ~0xFFu;
     c.esp += 12u;
     return;
@@ -1985,6 +2025,10 @@ void f_00717E00(::recomp::Ctx& c) {
 void f_00717F70(::recomp::Ctx& c) {
   DetachMixedGarrisonIfResident(c, c.ecx);
   if (IsDefenderArmy(c.ecx)) {
+    static auto last_move2_diag = std::chrono::steady_clock::time_point{};
+    if (AllowThrottledDiag(&last_move2_diag)) {
+      mfmtw::qol::DiagLog("garrison", "rejected move (00717F70) defender_army=0x%08X", c.ecx);
+    }
     c.eax &= ~0xFFu;
     c.esp += 12u;
     return;
@@ -2008,6 +2052,8 @@ void f_004BFF50(::recomp::Ctx& c) {
   const auto saved = c;
   c.ecx = settlement;
   recomp::CallGuest(c, kFnSetSettlementArmy, {reserve});
+  mfmtw::qol::DiagLog("garrison", "promoted reserve=0x%08X to primary for empty sett=0x%08X",
+                      reserve, settlement);
   c = saved;
 }
 
@@ -2669,6 +2715,8 @@ void f_00ABF760(::recomp::Ctx& c) {
     c.ecx = refund_sett + 0x16F0u;
     recomp::CallGuest(c, kFnSetPopulation, {static_cast<uint32_t>(new_pop)});
     RefreshSettlementUi(c, refund_sett);
+    mfmtw::qol::DiagLog("qol", "pop_on_disband sett=0x%08X +%d -> %d", refund_sett, refund_men,
+                        new_pop);
     c = saved;
   }
 }

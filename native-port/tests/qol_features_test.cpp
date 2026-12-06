@@ -461,6 +461,19 @@ void TestGarrison() {
   assert(ParseExtraConsoleCommand("mfmtw_garrison Bruma").kind == K::None);  // script era, gone
 }
 
+void TestDiagnosticLog() {
+  setenv("MFMTW_DIAGNOSTIC_LOG", "1", 1);
+  InitFromEnv();
+  assert(GetConfig().diagnostic_log == true);
+  DiagLog("test", "diagnostic test line %d %s", 42, "ok");
+
+  setenv("MFMTW_DIAGNOSTIC_LOG", "0", 1);
+  InitFromEnv();
+  assert(GetConfig().diagnostic_log == false);
+  DiagLog("test", "suppressed line");
+  unsetenv("MFMTW_DIAGNOSTIC_LOG");
+}
+
 int main() {
   TestWasdSdlIsolation();
   TestWasdDInputSafetyNet();
@@ -469,6 +482,7 @@ int main() {
   TestConsoleParser();
   TestFactionsAndHistory();
   TestGarrison();
+  TestDiagnosticLog();
   std::cout << "qol_features_test: all assertions passed\n";
   return 0;
 }

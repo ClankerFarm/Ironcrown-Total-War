@@ -42,9 +42,11 @@ const ModData& Data() {
     data.building_recruits = ParseBuildingRecruits(edb);
     data.units = ParseUnits(ReadFile(dir / "export_descr_unit.txt"));
     data.loaded = !data.units.empty() && !data.city_levels.empty();
-    std::fprintf(stderr, "garrison: %zu+%zu core levels, %zu unit types from %s\n",
+    std::fprintf(stderr,
+                 "garrison: %zu+%zu core levels, %zu unit types, %zu building recruit rules, loaded=%s from %s\n",
                  data.city_levels.size(), data.castle_levels.size(),
-                 data.units.size(), dir.c_str());
+                 data.units.size(), data.building_recruits.size(),
+                 data.loaded ? "yes" : "no", dir.c_str());
   });
   return data;
 }

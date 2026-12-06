@@ -5,16 +5,66 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#else
+extern char** environ;
+#endif
+
 namespace fs = std::filesystem;
+
+namespace {
+
+bool StartsWith(const char* str, const char* prefix) {
+  return str && prefix && std::strncmp(str, prefix, std::strlen(prefix)) == 0;
+}
+
+void LogDiagnosticBanner(const char* argv0, const fs::path& install, const std::string& game_args) {
+  std::time_t now = std::time(nullptr);
+  std::tm utc_tm{};
+  gmtime_r(&now, &utc_tm);
+  char ts[64] = {};
+  std::strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", &utc_tm);
+
+  mfmtw::qol::DiagLog("session", "banner utc=%s pid=%ld exe=%s", ts,
+                      static_cast<long>(getpid()), argv0 ? argv0 : "");
+  mfmtw::qol::DiagLog("session", "install_dir=%s", install.string().c_str());
+  mfmtw::qol::DiagLog("session", "game_args=%s", game_args.empty() ? "(none)" : game_args.c_str());
+
+  char** envp = nullptr;
+#if defined(__APPLE__)
+  if (char*** ep = _NSGetEnviron()) envp = *ep;
+#else
+  envp = environ;
+#endif
+  if (envp) {
+    std::vector<std::string> relevant;
+    for (char** p = envp; *p; ++p) {
+      if (StartsWith(*p, "MFMTW_") || StartsWith(*p, "IRONCROWN-TW_") ||
+          StartsWith(*p, "MOD-FOR-MAC-TW_") || StartsWith(*p, "RECOMP_")) {
+        relevant.emplace_back(*p);
+      }
+    }
+    std::sort(relevant.begin(), relevant.end());
+    for (const std::string& entry : relevant) {
+      mfmtw::qol::DiagLog("env", "%s", entry.c_str());
+    }
+  }
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
   if (argc < 2) {
@@ -49,6 +99,11 @@ int main(int argc, char** argv) {
     recomp::g_trace = true;
   mfmtw::qol::InitFromEnv();
   const auto& qcfg = mfmtw::qol::GetConfig();
+  if (qcfg.diagnostic_log) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    LogDiagnosticBanner(argv[0], install, game_args);
+  }
   if (qcfg.expanded_console || qcfg.garrisons || qcfg.replenish > 0)
     mfmtw::qol::LoadFactionNames(install.string(), game_arg_list);
 
@@ -75,8 +130,9 @@ int main(int argc, char** argv) {
       std::string lower = guest_path;
       std::transform(lower.begin(), lower.end(), lower.begin(),
                      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-      const auto stage_file = [](std::once_flag& flag, bool& ready, const std::string& src,
-                                 const char* name, const char* label) -> std::string {
+      const auto stage_file = [&guest_path](std::once_flag& flag, bool& ready,
+                                             const std::string& src, const char* name,
+                                             const char* label) -> std::string {
         std::call_once(flag, [&]() {
           if (src.empty()) return;
           const fs::path dst = fs::path(recomp::DataDir()) / "drive_c" / "mfmtw_ai" / name;
@@ -93,7 +149,10 @@ int main(int argc, char** argv) {
                          copy_ec.message().c_str());
           }
         });
-        return ready ? (std::string(R"(C:\mfmtw_ai\)") + name) : std::string{};
+        if (!ready) return {};
+        std::string result = std::string(R"(C:\mfmtw_ai\)") + name;
+        mfmtw::qol::DiagLog("redirect", "guest=%s -> %s", guest_path.c_str(), result.c_str());
+        return result;
       };
       const auto& cfg = mfmtw::qol::GetConfig();
       if (cfg.improved_campaign_ai &&
@@ -125,6 +184,20 @@ int main(int argc, char** argv) {
   }
   game.on_frame_presented = [](double fps, double frame_ms) {
     const auto& cfg = mfmtw::qol::GetConfig();
+    if (cfg.diagnostic_log) {
+      static bool first_frame_logged = false;
+      if (!first_frame_logged) {
+        first_frame_logged = true;
+        mfmtw::qol::DiagLog("frame", "first frame presented (fps=%.1f frame_ms=%.2f)", fps,
+                            frame_ms);
+      }
+      static auto last_hb = std::chrono::steady_clock::now();
+      const auto now = std::chrono::steady_clock::now();
+      if (std::chrono::duration_cast<std::chrono::seconds>(now - last_hb).count() >= 15) {
+        last_hb = now;
+        mfmtw::qol::DiagLog("heartbeat", "alive fps=%.1f frame_ms=%.2f", fps, frame_ms);
+      }
+    }
     if (cfg.improved_camera) {
       static bool camera_patched = false;
       if (!camera_patched) {
@@ -156,10 +229,12 @@ int main(int argc, char** argv) {
       if (cfg.no_event_cutscenes && recomp::g_proc->mem.IsCommitted(kEventCutscenesVa) &&
           recomp::Rd8(kEventCutscenesVa) != 0) {
         recomp::Wr8(kEventCutscenesVa, 0u);
+        mfmtw::qol::DiagLog("qol", "disabled battle event cutscenes flag");
       }
       if (cfg.unlimited_men && recomp::g_proc->mem.IsCommitted(kUnlimitedMenVa) &&
           recomp::Rd8(kUnlimitedMenVa) != 1u) {
         recomp::Wr8(kUnlimitedMenVa, 1u);
+        mfmtw::qol::DiagLog("qol", "enabled unlimited battlefield reinforcements flag");
       }
     }
     mfmtw::qol::OnFrame();
@@ -180,5 +255,7 @@ int main(int argc, char** argv) {
       {"granny2.dll", 0},
   };
 
-  return recomp::RunProcess(game, exe.string(), install.string(), game_args);
+  const int rc = recomp::RunProcess(game, exe.string(), install.string(), game_args);
+  mfmtw::qol::DiagLog("session", "engine process exiting with code %d", rc);
+  return rc;
 }

@@ -73,6 +73,7 @@ bool IsStratCameraActive() {
 }
 
 bool InputLog() {
+  if (GetConfig().diagnostic_log) return true;
   static const bool on = std::getenv("MFMTW_INPUT_LOG") != nullptr;
   return on;
 }
@@ -92,6 +93,7 @@ bool FilterSdlEvent(void* sdl_event) {
   switch (e->type) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
       ev.kind = EventKind::FocusLost;
+      DiagLog("input", "window focus lost");
       break;
     case SDL_EVENT_KEY_DOWN:
       ev.kind = EventKind::KeyDown;
