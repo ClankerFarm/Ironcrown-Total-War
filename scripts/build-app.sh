@@ -52,6 +52,26 @@ if [[ -n "$SDK_DIR" ]]; then
   chmod 755 "$STAGE_APP/Contents/Resources/sdk/bin/recomp_lift"
 fi
 
+INNOEXTRACT_BIN="$(command -v innoextract 2>/dev/null || true)"
+if [[ -z "$INNOEXTRACT_BIN" && -x "/opt/homebrew/bin/innoextract" ]]; then
+  INNOEXTRACT_BIN="/opt/homebrew/bin/innoextract"
+elif [[ -z "$INNOEXTRACT_BIN" && -x "/usr/local/bin/innoextract" ]]; then
+  INNOEXTRACT_BIN="/usr/local/bin/innoextract"
+fi
+if [[ -n "$INNOEXTRACT_BIN" ]]; then
+  echo "Bundling innoextract from $INNOEXTRACT_BIN..."
+  mkdir -p "$STAGE_APP/Contents/Resources/tools/bin"
+  cp "$INNOEXTRACT_BIN" "$STAGE_APP/Contents/Resources/tools/bin/innoextract"
+  chmod 755 "$STAGE_APP/Contents/Resources/tools/bin/innoextract"
+  python3 "$REPO_ROOT/scripts/bundle-dylibs.py" \
+    --engine-dir "$STAGE_APP/Contents/Resources/tools" \
+    --binary innoextract \
+    --search-dir /opt/homebrew/lib \
+    --search-dir /usr/local/lib
+else
+  echo "Warning: innoextract not found on build host; .exe mod installer extraction will require innoextract at runtime." >&2
+fi
+
 python3 "$REPO_ROOT/scripts/generate-icon.py" \
   --style game \
   --out "$STAGE_APP/Contents/Resources/AppIcon.icns"
@@ -95,6 +115,15 @@ if [[ -d "$STAGE_APP/Contents/Resources/sdk" ]]; then
   codesign --force --sign - \
     "$STAGE_APP/Contents/Resources/sdk/Frameworks/"*.dylib \
     "$STAGE_APP/Contents/Resources/sdk/bin/recomp_lift"
+fi
+if [[ -d "$STAGE_APP/Contents/Resources/tools/bin" ]]; then
+  shopt -s nullglob
+  tool_dylibs=("$STAGE_APP/Contents/Resources/tools/Frameworks/"*.dylib)
+  shopt -u nullglob
+  if [[ ${#tool_dylibs[@]} -gt 0 ]]; then
+    codesign --force --sign - "${tool_dylibs[@]}"
+  fi
+  codesign --force --sign - "$STAGE_APP/Contents/Resources/tools/bin/innoextract"
 fi
 codesign --force --deep --sign - "$STAGE_APP"
 
