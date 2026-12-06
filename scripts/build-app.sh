@@ -3,10 +3,12 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT_APP="$REPO_ROOT/dist/Ironcrown.app"
+SDK_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output) OUTPUT_APP="$2"; shift 2 ;;
+    --sdk-dir) SDK_DIR="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -42,6 +44,13 @@ cp "$REPO_ROOT/scripts/build-engine.sh" "$PORT_DEST/scripts/"
 cp "$REPO_ROOT/scripts/bundle-dylibs.py" "$PORT_DEST/scripts/"
 cp "$REPO_ROOT/scripts/compile-lifted.py" "$PORT_DEST/scripts/"
 chmod +x "$PORT_DEST/scripts/"*.sh "$PORT_DEST/scripts/"*.py "$PORT_DEST/native-port/scripts/"*.sh
+
+if [[ -n "$SDK_DIR" ]]; then
+  [[ -f "$SDK_DIR/sdk-manifest.json" ]] || { echo "Incomplete SDK (missing $SDK_DIR/sdk-manifest.json)" >&2; exit 2; }
+  echo "Bundling Ironcrown SDK from $SDK_DIR..."
+  ditto "$SDK_DIR" "$STAGE_APP/Contents/Resources/sdk"
+  chmod 755 "$STAGE_APP/Contents/Resources/sdk/bin/recomp_lift"
+fi
 
 python3 "$REPO_ROOT/scripts/generate-icon.py" \
   --style game \
@@ -82,6 +91,11 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+if [[ -d "$STAGE_APP/Contents/Resources/sdk" ]]; then
+  codesign --force --sign - \
+    "$STAGE_APP/Contents/Resources/sdk/Frameworks/"*.dylib \
+    "$STAGE_APP/Contents/Resources/sdk/bin/recomp_lift"
+fi
 codesign --force --deep --sign - "$STAGE_APP"
 
 mkdir -p "$(dirname "$OUTPUT_APP")"

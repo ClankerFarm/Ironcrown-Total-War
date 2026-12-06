@@ -2,7 +2,7 @@
 
 **Ironcrown** is a native Apple silicon engine and launcher built to make **Windows total-conversion mods** for **Medieval II: Total War** (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
-> **Pre-release (`0.2.2`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Pre-release (`0.2.3`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## Why Ironcrown?
 
@@ -16,11 +16,11 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.2.2-arm64.zip` from [Releases](https://github.com/ClankerFarm/Mod-for-Mac-TW/releases) and extract `Ironcrown.app` (for example into `/Applications`).
-2. Open **Ironcrown.app** and go to the **Setup** tab:
+1. Download `Ironcrown-v0.2.3-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
    - If prompted, click **Install Apple Developer Tools** to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
-   - Click **Build Native Engine** — Ironcrown automatically downloads its runtime SDK from GitHub Releases and sets up the native engine for your install.
+   - Click **Build Native Engine** — the runtime SDK is bundled inside `Ironcrown.app` and compiles the native engine for your install.
 3. Open the **General** tab, choose **Base Game (Vanilla)** or **Mod** under **Launch Target**, adjust your settings, and click **Play**.
 
 Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
@@ -37,12 +37,14 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-
 ### General & Gameplay
 - **Base Game & Mod Switcher:** Switch freely between **Base Game (Vanilla)** and any mod folder (`.cfg` auto-discovered) from the **General** tab without rebuilding.
 - **WASD Camera** with automatic pause in console/text input and conflict suppression for letter shortcuts.
-- **Improved Camera Control (Uncapped Zoom):** Raises battle and campaign map zoom-out limits.
+- **Improved Camera Control (Uncapped Zoom):** Allows closer soldier-level zoom-in and raises battle and campaign map zoom-out limits.
 - **Improved Campaign AI** and **Improved Battle Formations & Pathfinding** toggles applied at runtime without modifying mod files.
 - **Night Attacks for Any General** toggle.
 
 ### Extra (Campaign & Battle QoL)
-- **⌘ + Drag Formations:** Hold `⌘` (or `⌥`) and drag with a trackpad or mouse to place and orient formations in battle.
+- **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle, and hold `⌥` mid-drag while moving left/right to rotate the formation live.
+- **360° Campaign Camera:** Freely rotate the campaign map camera.
+- **Additional Campaign & Battle QoL:** Optional toggles for **Universal Armour Upgrades**, **Population on Disband**, **Disable Battle Event Cutscenes**, and **Unlimited Battlefield Reinforcements**.
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
 - **Fast AI Turns:** Skips routine AI camera panning during end-turn processing while keeping hostile actions against you visible.

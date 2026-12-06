@@ -16,7 +16,7 @@ void TestWasdSdlIsolation() {
   // D down with WASD enabled -> Right down (blocks Win32 'D' Diplomacy hotkey too)
   ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeD;
-  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/false);
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*cam_rot=*/false, /*text_input=*/false);
   assert(ev.scancode == kScancodeRight);
   assert((st.wasd_remapped_mask & (1u << 3)) != 0);
 
@@ -24,7 +24,7 @@ void TestWasdSdlIsolation() {
   ev = {};
   ev.kind = EventKind::KeyUp;
   ev.scancode = kScancodeD;
-  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/true);
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*cam_rot=*/false, /*text_input=*/true);
   assert(ev.scancode == kScancodeRight);
   assert((st.wasd_remapped_mask & (1u << 3)) == 0);
 
@@ -32,23 +32,23 @@ void TestWasdSdlIsolation() {
   ev = {};
   ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeD;
-  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*text_input=*/true);
+  TransformInputEvent(ev, st, /*wasd=*/true, /*cmd_drag=*/false, /*cam_rot=*/false, /*text_input=*/true);
   assert(ev.scancode == kScancodeD);
 
   // Ctrl + S -> stays S (save shortcut)
   ev = {};
   ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeLCtrl;
-  TransformInputEvent(ev, st, true, false, false);
+  TransformInputEvent(ev, st, true, false, false, false);
   ev = {};
   ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeS;
-  TransformInputEvent(ev, st, true, false, false);
+  TransformInputEvent(ev, st, true, false, false, false);
   assert(ev.scancode == kScancodeS);
   ev = {};
   ev.kind = EventKind::KeyUp;
   ev.scancode = kScancodeLCtrl;
-  TransformInputEvent(ev, st, true, false, false);
+  TransformInputEvent(ev, st, true, false, false, false);
 
   // W/A/S all map to Up/Left/Down when enabled
   for (auto [src, dst] : {std::pair{kScancodeW, kScancodeUp},
@@ -57,12 +57,12 @@ void TestWasdSdlIsolation() {
     ev = {};
     ev.kind = EventKind::KeyDown;
     ev.scancode = src;
-    TransformInputEvent(ev, st, true, false, false);
+    TransformInputEvent(ev, st, true, false, false, false);
     assert(ev.scancode == dst);
     ev = {};
     ev.kind = EventKind::KeyUp;
     ev.scancode = src;
-    TransformInputEvent(ev, st, true, false, false);
+    TransformInputEvent(ev, st, true, false, false, false);
     assert(ev.scancode == dst);
   }
 }
@@ -71,100 +71,160 @@ void TestWasdDInputSafetyNet() {
   uint8_t keys[256] = {};
   Config cfg;
   cfg.wasd = true;
+  cfg.campaign_rotate_camera = true;
   SetConfigForTest(cfg);
   keys[0x11] = 0x80;
   keys[0x20] = 0x80;
-  FilterDInputKeyboardState(keys, /*text_input_active=*/false);
+  keys[0x10] = 0x80;  // DIK_Q
+  keys[0x12] = 0x80;  // DIK_E
+  FilterDInputKeyboardState(keys, /*text_input_active=*/false, /*strat_camera_active=*/true);
   assert(keys[0xC8] == 0x80);
   assert(keys[0xCD] == 0x80);
   assert(keys[0x11] == 0);
   assert(keys[0x20] == 0);
+  assert(keys[0x10] == 0);
+  assert(keys[0x12] == 0);
 }
 
 void TestCmdDrag() {
   InputFilterState st;
 
-  // Command reaches the game as Alt.
+  // Command key is consumed so it does not leak as a Windows key.
   InputEvent ev{};
   ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeLGui;
-  assert(!TransformInputEvent(ev, st, false, true, false));
-  assert(ev.scancode == kScancodeLAlt);
+  assert(TransformInputEvent(ev, st, false, true, false, false));
   assert(st.cmd_down());
 
-  // Command + left press is held back.
+  // Command + left press on valid battle terrain starts Translate drag.
   ev = {};
   ev.kind = EventKind::MouseButtonDown;
   ev.button = kMouseButtonLeft;
-  assert(TransformInputEvent(ev, st, false, true, false));
-  assert(st.cmd_move_active && !st.left_as_right_active);
+  ev.can_start_battle_drag = true;
+  assert(TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.battle_drag_mode == FormationDragMode::Translate);
+  assert(!st.battle_drag_release_pending);
 
-  // The drag reaches the game as movement without buttons.
+  // Motion strips LMB mask but does not consume so battle_menu updates cursor terrain coords.
   ev = {};
   ev.kind = EventKind::MouseMotion;
   ev.state = kMouseMaskLeft;
-  TransformInputEvent(ev, st, false, true, false);
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
   assert(ev.state == 0);
 
-  // The release becomes a right press at the release point.
+  // Holding Option mid-Command-drag accumulates horizontal mouse delta for live rotation.
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeLAlt;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.alt_down());
+
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.state = kMouseMaskLeft;
+  ev.motion_xrel = 42;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(ev.state == 0);
+  assert(st.battle_drag_mode == FormationDragMode::Translate);
+  assert(st.battle_drag_rot_dx == 42.0f);
+
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLAlt;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(!st.alt_down());
+
+  // Left release marks release_pending and is consumed.
   ev = {};
   ev.kind = EventKind::MouseButtonUp;
   ev.button = kMouseButtonLeft;
-  assert(!TransformInputEvent(ev, st, false, true, false));
-  assert(ev.kind == EventKind::MouseButtonDown && ev.button == kMouseButtonRight);
-  assert(!st.cmd_move_active && st.pending_right_up);
+  ev.mod_shift = true;
+  assert(TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.battle_drag_release_pending && st.battle_drag_shift);
 
   ev = {};
   ev.kind = EventKind::KeyUp;
   ev.scancode = kScancodeLGui;
-  TransformInputEvent(ev, st, false, true, false);
+  assert(TransformInputEvent(ev, st, false, true, false, false));
   assert(!st.cmd_down());
 
-  // Option + left drag is Alt + right drag (place and turn the group).
+  // Option + left drag starts Rotate mode.
   st = {};
   st.alt_left_down = true;
   ev = {};
   ev.kind = EventKind::MouseButtonDown;
   ev.button = kMouseButtonLeft;
-  TransformInputEvent(ev, st, false, true, false);
-  assert(ev.button == kMouseButtonRight && st.left_as_right_active);
-  ev = {};
-  ev.kind = EventKind::MouseMotion;
-  ev.state = kMouseMaskLeft;
-  TransformInputEvent(ev, st, false, true, false);
-  assert(ev.state == kMouseMaskRight);
-  st.alt_left_down = false;  // Option released before the button
-  ev = {};
-  ev.kind = EventKind::MouseButtonUp;
-  ev.button = kMouseButtonLeft;
-  TransformInputEvent(ev, st, false, true, false);
-  assert(ev.button == kMouseButtonRight && !st.left_as_right_active);
+  ev.can_start_battle_drag = true;
+  assert(TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.battle_drag_mode == FormationDragMode::Rotate);
 
-  // Focus lost resets state.
+  // Right-click during drag cancels cleanly.
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonRight;
+  assert(TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.battle_drag_mode == FormationDragMode::None);
+  assert(st.battle_drag_cancel_pending);
+
+  // Focus lost during drag cancels cleanly and resets modifiers.
+  st = {};
   st.cmd_right_down = true;
-  st.cmd_move_active = true;
+  st.battle_drag_mode = FormationDragMode::Translate;
   ev = {};
   ev.kind = EventKind::FocusLost;
-  TransformInputEvent(ev, st, true, true, false);
-  assert(!st.cmd_down() && !st.cmd_move_active);
+  TransformInputEvent(ev, st, true, true, false, false);
+  assert(!st.cmd_down());
+  assert(st.battle_drag_mode == FormationDragMode::None);
+  assert(st.battle_drag_cancel_pending);
 
-  // The Command key event was missed (focus change): the host's modifier
-  // state at the click still starts a Command-drag move.
+  // Ineligible click (e.g. over HUD or outside battle) passes through untouched.
+  st = {};
   ev = {};
   ev.kind = EventKind::MouseButtonDown;
   ev.button = kMouseButtonLeft;
   ev.mod_cmd = true;
-  assert(TransformInputEvent(ev, st, false, true, false));
-  assert(st.cmd_move_active);
-  st = {};
+  ev.can_start_battle_drag = false;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(st.battle_drag_mode == FormationDragMode::None);
 
   // Disabled: a plain left click stays left.
   ev = {};
   ev.kind = EventKind::MouseButtonDown;
   ev.button = kMouseButtonLeft;
   ev.mod_cmd = true;
-  assert(!TransformInputEvent(ev, st, false, false, false));
+  ev.can_start_battle_drag = true;
+  assert(!TransformInputEvent(ev, st, false, false, false, false));
   assert(ev.button == kMouseButtonLeft);
+}
+
+void TestStratCameraRotateInput() {
+  InputFilterState st;
+  InputEvent ev{};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeQ;
+  ev.strat_camera_active = true;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(st.strat_q_down);
+
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonMiddle;
+  ev.strat_camera_active = true;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(st.strat_mmb_down);
+
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.motion_xrel = 25;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(st.strat_mmb_dx == 25.0f);
+
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeHome;
+  ev.strat_camera_active = true;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(st.strat_reset_yaw);
 }
 
 void TestConsoleParser() {
@@ -370,6 +430,7 @@ int main() {
   TestWasdSdlIsolation();
   TestWasdDInputSafetyNet();
   TestCmdDrag();
+  TestStratCameraRotateInput();
   TestConsoleParser();
   TestFactionsAndHistory();
   TestGarrison();

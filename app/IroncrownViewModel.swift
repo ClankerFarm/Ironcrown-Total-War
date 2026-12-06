@@ -103,8 +103,20 @@ final class IroncrownViewModel: ObservableObject {
         return manifest.version != bundledVersion
     }
 
+    var bundledSDKDirURL: URL? {
+        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("sdk", isDirectory: true),
+              FileManager.default.fileExists(atPath: dir.appendingPathComponent("sdk-manifest.json").path) else {
+            return nil
+        }
+        return dir
+    }
+
+    var hasBundledSDK: Bool {
+        bundledSDKDirURL != nil
+    }
+
     var isSDKReady: Bool {
-        FileManager.default.fileExists(atPath: AppConstants.sdkManifestURL(for: bundledVersion).path)
+        hasBundledSDK || FileManager.default.fileExists(atPath: AppConstants.sdkManifestURL(for: bundledVersion).path)
     }
 
     var portSourceRootURL: URL? {
@@ -294,7 +306,10 @@ final class IroncrownViewModel: ObservableObject {
             }
 
             let sdkDir: URL
-            if self.isSDKReady {
+            if let bundledSDK = self.bundledSDKDirURL {
+                sdkDir = bundledSDK
+                self.logText.append("Using bundled Ironcrown SDK v\(version) at \(sdkDir.path)\n")
+            } else if self.isSDKReady {
                 sdkDir = AppConstants.sdkDir(for: version)
                 self.logText.append("Using cached Ironcrown SDK v\(version) at \(sdkDir.path)\n")
             } else {
@@ -483,6 +498,11 @@ final class IroncrownViewModel: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["MFMTW_WASD"] = settings.wasdCamera ? "1" : "0"
         env["MFMTW_CMD_DRAG"] = settings.cmdDragFormation ? "1" : "0"
+        env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = settings.campaignRotateCamera ? "1" : "0"
+        env["MFMTW_UNIVERSAL_ARMOUR"] = settings.universalArmourUpgrades ? "1" : "0"
+        env["MFMTW_POP_ON_DISBAND"] = settings.populationOnDisband ? "1" : "0"
+        env["MFMTW_NO_EVENT_CUTSCENES"] = settings.disableBattleCutscenes ? "1" : "0"
+        env["MFMTW_UNLIMITED_MEN"] = settings.unlimitedReinforcements ? "1" : "0"
         env["MFMTW_EXPANDED_CONSOLE"] = settings.expandedConsole ? "1" : "0"
         env["MFMTW_HEALTH_BARS"] = settings.unitHealthBars ? "1" : "0"
         env["MFMTW_FAST_CAMPAIGN_TURNS"] = settings.fastCampaignTurns ? "1" : "0"

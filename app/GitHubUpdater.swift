@@ -9,8 +9,8 @@ struct GitHubReleaseInfo: Equatable, Identifiable {
     let prerelease: Bool
     let publishedAt: String
     let htmlURL: URL
-    let assetZipURL: URL
-    let assetZipName: String
+    let assetURL: URL
+    let assetName: String
     let sha256SumsURL: URL?
     let version: SemVer
 }
@@ -90,11 +90,15 @@ final class GitHubUpdater: ObservableObject {
                       let html = URL(string: dto.html_url) else {
                     return nil
                 }
-                let zipAsset = dto.assets.first(where: {
-                    $0.name.hasSuffix(".zip") && $0.name.localizedCaseInsensitiveContains(AppConstants.appName)
-                }) ?? dto.assets.first(where: { $0.name.hasSuffix(".zip") })
+                let preferredAsset = dto.assets.first(where: {
+                    $0.name.hasSuffix(".dmg") && $0.name.localizedCaseInsensitiveContains(AppConstants.appName)
+                }) ?? dto.assets.first(where: { $0.name.hasSuffix(".dmg") })
+                    ?? dto.assets.first(where: {
+                        $0.name.hasSuffix(".zip") && $0.name.localizedCaseInsensitiveContains(AppConstants.appName)
+                    })
+                    ?? dto.assets.first(where: { $0.name.hasSuffix(".zip") })
 
-                guard let zipAsset, let zipURL = URL(string: zipAsset.browser_download_url) else {
+                guard let preferredAsset, let assetURL = URL(string: preferredAsset.browser_download_url) else {
                     return nil
                 }
                 let sumsURL = dto.assets
@@ -109,8 +113,8 @@ final class GitHubUpdater: ObservableObject {
                     prerelease: dto.prerelease,
                     publishedAt: dto.published_at ?? "",
                     htmlURL: html,
-                    assetZipURL: zipURL,
-                    assetZipName: zipAsset.name,
+                    assetURL: assetURL,
+                    assetName: preferredAsset.name,
                     sha256SumsURL: sumsURL,
                     version: ver
                 )
@@ -253,24 +257,24 @@ final class GitHubUpdater: ObservableObject {
     }
 
     private func downloadAndExtractApp(release: GitHubReleaseInfo) async throws -> URL {
-        status = .downloading("Downloading \(release.assetZipName)…")
-        appendLog("Downloading \(release.assetZipURL.absoluteString)")
+        status = .downloading("Downloading \(release.assetName)…")
+        appendLog("Downloading \(release.assetURL.absoluteString)")
 
         let fm = FileManager.default
         let workDir = fm.temporaryDirectory.appendingPathComponent("ironcrown-update-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
 
-        var req = URLRequest(url: release.assetZipURL)
+        var req = URLRequest(url: release.assetURL)
         req.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-        let (zipTmpURL, zipResp) = try await URLSession.shared.download(for: req)
-        if let http = zipResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+        let (tmpURL, resp) = try await URLSession.shared.download(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NSError(domain: "GitHubUpdater", code: http.statusCode, userInfo: [
                 NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"
             ])
         }
 
-        let localZip = workDir.appendingPathComponent(release.assetZipName)
-        try fm.moveItem(at: zipTmpURL, to: localZip)
+        let localAsset = workDir.appendingPathComponent(release.assetName)
+        try fm.moveItem(at: tmpURL, to: localAsset)
 
         if let sumsURL = release.sha256SumsURL {
             status = .downloading("Verifying SHA-256 checksum…")
@@ -279,11 +283,11 @@ final class GitHubUpdater: ObservableObject {
             let (sumsData, sumsResp) = try await URLSession.shared.data(for: sreq)
             if let http = sumsResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
                let sumsText = String(data: sumsData, encoding: .utf8) {
-                let actual = try sha256Hex(of: localZip)
-                if let expected = expectedSha256(in: sumsText, fileName: release.assetZipName) {
+                let actual = try sha256Hex(of: localAsset)
+                if let expected = expectedSha256(in: sumsText, fileName: release.assetName) {
                     guard actual.lowercased() == expected.lowercased() else {
                         throw NSError(domain: "GitHubUpdater", code: 2, userInfo: [
-                            NSLocalizedDescriptionKey: "SHA-256 mismatch for \(release.assetZipName)"
+                            NSLocalizedDescriptionKey: "SHA-256 mismatch for \(release.assetName)"
                         ])
                     }
                     appendLog("SHA-256 verified: \(actual)")
@@ -291,10 +295,44 @@ final class GitHubUpdater: ObservableObject {
             }
         }
 
-        status = .installing("Extracting \(release.assetZipName)…")
         let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
         try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
-        try await runProcess("/usr/bin/ditto", ["-xk", localZip.path, extractDir.path])
+
+        if localAsset.pathExtension.lowercased() == "dmg" {
+            status = .installing("Mounting \(release.assetName)…")
+            let mountDir = workDir.appendingPathComponent("mount", isDirectory: true)
+            try fm.createDirectory(at: mountDir, withIntermediateDirectories: true)
+            try await runProcess("/usr/bin/hdiutil", [
+                "attach", "-nobrowse", "-readonly", "-mountpoint", mountDir.path, localAsset.path
+            ])
+            var copyError: Error?
+            do {
+                let mountedApp = mountDir.appendingPathComponent("\(AppConstants.appName).app")
+                let sourceApp: URL
+                if fm.fileExists(atPath: mountedApp.path) {
+                    sourceApp = mountedApp
+                } else if let found = try fm.contentsOfDirectory(at: mountDir, includingPropertiesForKeys: nil)
+                    .first(where: { $0.pathExtension == "app" }) {
+                    sourceApp = found
+                } else {
+                    throw NSError(domain: "GitHubUpdater", code: 3, userInfo: [
+                        NSLocalizedDescriptionKey: "Disk image did not contain \(AppConstants.appName).app"
+                    ])
+                }
+                let copiedApp = extractDir.appendingPathComponent("\(AppConstants.appName).app")
+                try await runProcess("/usr/bin/ditto", [sourceApp.path, copiedApp.path])
+            } catch {
+                copyError = error
+            }
+            try? await runProcess("/usr/bin/hdiutil", ["detach", mountDir.path, "-force"])
+            if let copyError {
+                throw copyError
+            }
+            return extractDir.appendingPathComponent("\(AppConstants.appName).app")
+        }
+
+        status = .installing("Extracting \(release.assetName)…")
+        try await runProcess("/usr/bin/ditto", ["-xk", localAsset.path, extractDir.path])
 
         let expectedApp = extractDir.appendingPathComponent("\(AppConstants.appName).app")
         if fm.fileExists(atPath: expectedApp.path) {
