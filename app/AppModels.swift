@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Mod-for-Mac-TW"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.1"
+    static let defaultVersion = "0.2.2"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -33,6 +33,18 @@ enum AppConstants {
 
     static var defaultBuilderCacheDir: URL {
         appSupportDir.appendingPathComponent("builder-cache", isDirectory: true)
+    }
+
+    static var sdkRootDir: URL {
+        appSupportDir.appendingPathComponent("sdk", isDirectory: true)
+    }
+
+    static func sdkDir(for version: String) -> URL {
+        sdkRootDir.appendingPathComponent("v\(version)", isDirectory: true)
+    }
+
+    static func sdkManifestURL(for version: String) -> URL {
+        sdkDir(for: version).appendingPathComponent("sdk-manifest.json")
     }
 }
 
@@ -199,8 +211,22 @@ enum ReplenishOption: Int, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum LaunchModeOption: String, Codable, CaseIterable, Identifiable {
+    case vanilla = "vanilla"
+    case mod = "mod"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .vanilla: return "Base Game (Vanilla)"
+        case .mod: return "Mod"
+        }
+    }
+}
+
 struct LauncherSettings: Codable, Equatable {
     // General
+    var launchMode: LaunchModeOption = .vanilla
     var wasdCamera: Bool = false
     var improvedCamera: Bool = false
     var improvedCampaignAI: Bool = false
@@ -278,6 +304,13 @@ struct LauncherSettings: Codable, Equatable {
         extraArgs = try c.decodeIfPresent(String.self, forKey: .extraArgs) ?? ""
         customModDir = try c.decodeIfPresent(String.self, forKey: .customModDir)
         customModCfg = try c.decodeIfPresent(String.self, forKey: .customModCfg)
+        if let decodedMode = try c.decodeIfPresent(LaunchModeOption.self, forKey: .launchMode) {
+            launchMode = decodedMode
+        } else if let customModDir, !customModDir.isEmpty {
+            launchMode = .mod
+        } else {
+            launchMode = .vanilla
+        }
     }
 
     static func load() -> LauncherSettings {
