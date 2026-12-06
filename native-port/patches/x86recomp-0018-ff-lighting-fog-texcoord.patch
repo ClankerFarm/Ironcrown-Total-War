@@ -1,0 +1,538 @@
+diff --git a/src/runtime/hle/d3d9_impl.h b/src/runtime/hle/d3d9_impl.h
+index 4b3c6c2..774fd69 100644
+--- a/src/runtime/hle/d3d9_impl.h
++++ b/src/runtime/hle/d3d9_impl.h
+@@ -313,8 +313,8 @@ struct Device final : com::Tagged<com::TagOf("d3d9.Device")> {
+   std::map<std::string, FfVertexShader> ff_ps;
+   // Those shaders by the state their source is made from, so that a draw
+   // with a stand-in does not build the source (d3d9_draw.cpp).
+-  std::map<std::array<uint32_t, 17>, const FfVertexShader*> ff_vs_by_state;
+-  std::map<std::array<uint32_t, 97>, const FfVertexShader*> ff_ps_by_state;
++  std::map<std::array<uint32_t, 24>, const FfVertexShader*> ff_vs_by_state;
++  std::map<std::array<uint32_t, 100>, const FfVertexShader*> ff_ps_by_state;
+   // Input layouts of FVF draws, by FVF (bit 32: for a stand-in vertex
+   // shader) and vertex shader program; pruned of the programs that are gone
+   // (d3d9_draw.cpp), so a game's released shaders are too.
+diff --git a/src/runtime/hle/d3d9_draw.cpp b/src/runtime/hle/d3d9_draw.cpp
+index 0114d26..153b850 100644
+--- a/src/runtime/hle/d3d9_draw.cpp
++++ b/src/runtime/hle/d3d9_draw.cpp
+@@ -15,6 +15,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <bit>
++#include <cmath>
+ #include <cstring>
+ #include <set>
+ #include <string>
+@@ -214,26 +215,68 @@ void DrawFixed(Device& d, gfx::ShaderDraw& sd, const char* what) {
+               sd.indices ? idx.data() : nullptr, ni);
+ }
+ 
++// Helpers for fixed-function stand-in shaders.
++float FfAsFloat(uint32_t v) {
++  float f;
++  std::memcpy(&f, &v, 4);
++  return f;
++}
++
++void FfArgb(float out[4], uint32_t c) {
++  out[0] = float((c >> 16) & 0xFF) / 255.0f;
++  out[1] = float((c >> 8) & 0xFF) / 255.0f;
++  out[2] = float(c & 0xFF) / 255.0f;
++  out[3] = float(c >> 24) / 255.0f;
++}
++
++void FfNormalMatrix3x3(const std::array<float, 16>& m, float cols[3][4]) {
++  const float a00 = m[0], a01 = m[1], a02 = m[2];
++  const float a10 = m[4], a11 = m[5], a12 = m[6];
++  const float a20 = m[8], a21 = m[9], a22 = m[10];
++  const float c00 = a11 * a22 - a12 * a21;
++  const float c01 = a12 * a20 - a10 * a22;
++  const float c02 = a10 * a21 - a11 * a20;
++  const float det = a00 * c00 + a01 * c01 + a02 * c02;
++  if (std::fabs(det) < 1e-12f) {
++    cols[0][0] = 1.0f; cols[0][1] = 0.0f; cols[0][2] = 0.0f; cols[0][3] = 0.0f;
++    cols[1][0] = 0.0f; cols[1][1] = 1.0f; cols[1][2] = 0.0f; cols[1][3] = 0.0f;
++    cols[2][0] = 0.0f; cols[2][1] = 0.0f; cols[2][2] = 1.0f; cols[2][3] = 0.0f;
++    return;
++  }
++  const float inv = 1.0f / det;
++  cols[0][0] = c00 * inv;
++  cols[0][1] = (a02 * a21 - a01 * a22) * inv;
++  cols[0][2] = (a01 * a12 - a02 * a11) * inv;
++  cols[0][3] = 0.0f;
++  cols[1][0] = c01 * inv;
++  cols[1][1] = (a00 * a22 - a02 * a20) * inv;
++  cols[1][2] = (a02 * a10 - a00 * a12) * inv;
++  cols[1][3] = 0.0f;
++  cols[2][0] = c02 * inv;
++  cols[2][1] = (a01 * a20 - a00 * a21) * inv;
++  cols[2][2] = (a00 * a11 - a01 * a10) * inv;
++  cols[2][3] = 0.0f;
++}
++
+ // The fixed-function vertex stage of an FVF draw as HLSL, for draws that
+-// pair it with a pixel shader. Constants c0-c3: the columns of
+-// World*View*Projection (untransformed vertices); c4: the viewport's x, y,
+-// 2/width, -2/height (pretransformed XYZRHW ones, which become clip space
+-// with w = 1/rhw); c5-c8: the columns of World*View; c12 + 4s: those of
+-// texture stage s's transform. The outputs are what that stage gives a
+-// pixel shader: diffuse (white without vertex colour) and specular
+-// (black), and each stage's texture coordinates: its TEXCOORDINDEX set, or
+-// generated in camera space (normal, position, reflection vector, sphere
+-// map), then through the stage's transform when TEXTURETRANSFORMFLAGS has a
+-// count (D3D's rules: a 2D set enters as (u, v, 1, 0)). Not done here
+-// (warned once): lighting, fog.
+-std::string FfVertexSource(const Device& d, uint32_t fvf) {
++// pair it with a pixel shader or when the backend has no fixed-function
++// pipeline. Constants c0-c3: WVP columns; c4: viewport; c5-c8: World*View
++// columns; c9-c11: normal matrix columns; c12-c43: texture transforms;
++// c44-c49: ambient, material, fog; c50+: up to 8 lights (7 regs each).
++std::string FfVertexSource(const Device& d, uint32_t fvf, uint32_t nlights, bool is_persp) {
+   const bool rhw = (fvf & 0x400E) == 0x004;
+   const bool normal = (fvf & 0x010) != 0;
++  const bool has_diff = (fvf & 0x040) != 0;
++  const bool has_spec = (fvf & 0x080) != 0;
++  const bool lighting = !rhw && d.rs[137] != 0;
++  const bool fog_enable = d.rs[28] != 0;
++  const uint32_t fog_table = d.rs[35];
++  const uint32_t fog_vertex = d.rs[140];
+   const uint32_t ntex = (fvf >> 8) & 0xF;
+   std::string in = "struct VSIN {\n  float4 pos : POSITION;\n";
+   if (normal && !rhw) in += "  float3 nrm : NORMAL;\n";
+-  if (fvf & 0x040) in += "  float4 diff : COLOR0;\n";
+-  if (fvf & 0x080) in += "  float4 spec : COLOR1;\n";
++  if (has_diff) in += "  float4 diff : COLOR0;\n";
++  if (has_spec) in += "  float4 spec : COLOR1;\n";
+   for (uint32_t i = 0; i < ntex && i < 8; i++)
+     in += "  float4 t" + std::to_string(i) + " : TEXCOORD" + std::to_string(i) + ";\n";
+   in += "};\n";
+@@ -248,8 +291,8 @@ std::string FfVertexSource(const Device& d, uint32_t fvf) {
+     body += "  float4 p = float4(v.pos.xyz, 1.0);\n"
+             "  o.pos = float4(dot(p, m0), dot(p, m1), dot(p, m2), dot(p, m3));\n";
+   }
+-  body += (fvf & 0x040) ? "  o.diff = v.diff;\n" : "  o.diff = float4(1.0, 1.0, 1.0, 1.0);\n";
+-  body += (fvf & 0x080) ? "  o.spec = v.spec;\n" : "  o.spec = float4(0.0, 0.0, 0.0, 0.0);\n";
++  body += has_diff ? "  float4 vdiff = v.diff;\n" : "  float4 vdiff = float4(1.0, 1.0, 1.0, 1.0);\n";
++  body += has_spec ? "  float4 vspec = v.spec;\n" : "  float4 vspec = float4(0.0, 0.0, 0.0, 0.0);\n";
+   bool camera = false;  // camera-space position / normal needed
+   std::string gen;
+   for (uint32_t s = 0; s < 8; s++) {
+@@ -269,7 +312,7 @@ std::string FfVertexSource(const Device& d, uint32_t fvf) {
+     } else {
+       camera = true;
+       if (tci == 1) c = "float4(cn, 1.0)";
+-      else if (tci == 2) c = "float4(cp, 1.0)";
++      else if (tci == 2) c = "float4(cp.xyz / cp.w, 1.0)";
+       else if (tci == 3) c = "float4(cr, 1.0)";
+       else c = "float4(cr.xy / (2.0 * sqrt(cr.x * cr.x + cr.y * cr.y + (cr.z + 1.0) * (cr.z + 1.0))) + 0.5, 0.0, 1.0)";
+     }
+@@ -282,19 +325,128 @@ std::string FfVertexSource(const Device& d, uint32_t fvf) {
+       gen += "  o.t" + n + " = " + c + ";\n";
+     }
+   }
++  const bool need_cp = !rhw && (camera || lighting || (fog_enable && (fog_table != 0 || fog_vertex != 0)));
++  if (need_cp) {
++    body += "  float4 cp = float4(dot(p, wv0), dot(p, wv1), dot(p, wv2), dot(p, wv3));\n";
++  }
++  if (!rhw && (camera || lighting)) {
++    if (normal) {
++      if (lighting) {
++        body += "  float3 cn = float3(dot(v.nrm, nm0.xyz), dot(v.nrm, nm1.xyz), dot(v.nrm, nm2.xyz));\n";
++      } else {
++        body += "  float3 cn = float3(dot(v.nrm, wv0.xyz), dot(v.nrm, wv1.xyz), dot(v.nrm, wv2.xyz));\n";
++      }
++      if (d.rs[143] || camera) {
++        body += "  float cn2 = dot(cn, cn);\n  if (cn2 > 0.0) cn = normalize(cn);\n";
++      }
++    } else {
++      body += "  float3 cn = float3(0.0, 0.0, 0.0);\n";
++    }
++  }
+   if (camera) {
+-    // Camera space (World*View); the local viewer's eye vector.
+-    body += "  float3 cp = float3(dot(p, wv0), dot(p, wv1), dot(p, wv2));\n";
+-    body += normal ? "  float3 cn = normalize(float3(dot(v.nrm, wv0.xyz), dot(v.nrm, wv1.xyz),"
+-                     " dot(v.nrm, wv2.xyz)));\n"
+-                   : "  float3 cn = float3(0.0, 0.0, 0.0);\n";
+-    body += "  float3 e = -normalize(cp);\n  float3 cr = 2.0 * dot(e, cn) * cn - e;\n";
++    body += "  float3 e = -normalize(cp.xyz / cp.w);\n  float3 cr = 2.0 * dot(e, cn) * cn - e;\n";
++  }
++  if (lighting) {
++    auto mat_src = [&](uint32_t src, const char* mat) -> std::string {
++      if (d.rs[141] && src == 1 && has_diff) return "vdiff";
++      if (d.rs[141] && src == 2 && has_spec) return "vspec";
++      return mat;
++    };
++    body += "  float4 md = " + mat_src(d.rs[145], "mat_diff") + ";\n";
++    body += "  float4 ms = " + mat_src(d.rs[146], "mat_spec") + ";\n";
++    body += "  float4 ma = " + mat_src(d.rs[147], "mat_amb") + ";\n";
++    body += "  float4 me = " + mat_src(d.rs[148], "mat_emis") + ";\n";
++    body += "  float3 P = cp.xyz / cp.w;\n";
++    body += d.rs[142] ? "  float3 V = normalize(-P);\n" : "  float3 V = float3(0.0, 0.0, -1.0);\n";
++    body += "  float3 amb = g_amb.rgb;\n  float3 dsum = float3(0.0, 0.0, 0.0);\n"
++            "  float3 ssum = float3(0.0, 0.0, 0.0);\n";
++    for (uint32_t k = 0; k < nlights; k++) {
++      const std::string ks = std::to_string(k);
++      body += "  {\n"
++              "    float4 ld = l" + ks + "_diff, ls = l" + ks + "_spec, la = l" + ks + "_amb;\n"
++              "    float4 lp = l" + ks + "_pos, lr = l" + ks + "_dir, lt = l" + ks + "_atten, lsp = l" + ks + "_spot;\n"
++              "    float3 L = lr.xyz;\n"
++              "    float att = 1.0;\n"
++              "    bool lit = true;\n"
++              "    if (lt.w < 2.5) {\n"
++              "      float3 d = lp.xyz - P;\n"
++              "      float dist = length(d);\n"
++              "      if (dist > lp.w) {\n"
++              "        lit = false;\n"
++              "      } else {\n"
++              "        L = dist > 0.0 ? d / dist : float3(0.0, 0.0, 1.0);\n"
++              "        float den = lt.x + lt.y * dist + lt.z * dist * dist;\n"
++              "        att = den > 0.0 ? 1.0 / den : 1.0;\n"
++              "        if (lt.w > 1.5) {\n"
++              "          float rho = dot(L, lr.xyz);\n"
++              "          if (rho <= lsp.y) att = 0.0;\n"
++              "          else if (rho < lsp.x) att *= pow((rho - lsp.y) / (lsp.x - lsp.y), lr.w);\n"
++              "        }\n"
++              "      }\n"
++              "    }\n"
++              "    if (lit) {\n"
++              "      amb += la.rgb * att;\n"
++              "      float ndl = dot(cn, L);\n"
++              "      if (ndl > 0.0) {\n"
++              "        dsum += ld.rgb * ndl * att;\n";
++      if (d.rs[29]) {
++        body += "        float ndh = dot(cn, normalize(L + V));\n"
++                "        if (ndh > 0.0) ssum += ls.rgb * pow(ndh, mat_spec.w) * att;\n";
++      }
++      body += "      }\n    }\n  }\n";
++    }
++    body += "  o.diff = float4(saturate(me.rgb + ma.rgb * amb + md.rgb * dsum), md.a);\n"
++            "  o.spec = float4(saturate(ms.rgb * ssum), ms.a);\n";
++  } else {
++    body += "  o.diff = vdiff;\n  o.spec = vspec;\n";
++  }
++  if (fog_enable) {
++    out += "  float fog : FOG;\n";
++    if (fog_table != 0) {
++      if (rhw) {
++        body += is_persp ? "  o.fog = w;\n" : "  o.fog = v.pos.z;\n";
++      } else {
++        body += is_persp ? "  o.fog = cp.z / cp.w;\n" : "  o.fog = o.pos.z / o.pos.w;\n";
++      }
++    } else if (!rhw && fog_vertex != 0) {
++      body += d.rs[48] ? "  float fd = length(cp.xyz / cp.w);\n" : "  float fd = cp.z / cp.w;\n";
++      if (fog_vertex == 1) {
++        body += "  o.fog = saturate(exp(-fd * fog_params.z));\n";
++      } else if (fog_vertex == 2) {
++        body += "  float fx = fd * fog_params.z;\n  o.fog = saturate(exp(-fx * fx));\n";
++      } else {
++        body += "  o.fog = saturate(fog_params.y == fog_params.x ? (fd < fog_params.y ? 1.0 : 0.0)"
++                " : (fog_params.y - fd) / (fog_params.y - fog_params.x));\n";
++      }
++    } else {
++      body += "  o.fog = o.spec.a;\n";
++    }
+   }
+   body += gen;
+   out += "};\n";
+   std::string decl = "float4 m0 : register(c0);\nfloat4 m1 : register(c1);\nfloat4 m2 : register(c2);\n"
+                      "float4 m3 : register(c3);\nfloat4 vp : register(c4);\nfloat4 wv0 : register(c5);\n"
+-                     "float4 wv1 : register(c6);\nfloat4 wv2 : register(c7);\n";
++                     "float4 wv1 : register(c6);\nfloat4 wv2 : register(c7);\nfloat4 wv3 : register(c8);\n";
++  if (lighting) {
++    decl += "float4 nm0 : register(c9);\nfloat4 nm1 : register(c10);\nfloat4 nm2 : register(c11);\n"
++            "float4 g_amb : register(c44);\nfloat4 mat_diff : register(c45);\n"
++            "float4 mat_amb : register(c46);\nfloat4 mat_spec : register(c47);\n"
++            "float4 mat_emis : register(c48);\n";
++    for (uint32_t k = 0; k < nlights; k++) {
++      const std::string ks = std::to_string(k);
++      const uint32_t base = 50 + 7 * k;
++      decl += "float4 l" + ks + "_diff : register(c" + std::to_string(base) + ");\n"
++              "float4 l" + ks + "_spec : register(c" + std::to_string(base + 1) + ");\n"
++              "float4 l" + ks + "_amb : register(c" + std::to_string(base + 2) + ");\n"
++              "float4 l" + ks + "_pos : register(c" + std::to_string(base + 3) + ");\n"
++              "float4 l" + ks + "_dir : register(c" + std::to_string(base + 4) + ");\n"
++              "float4 l" + ks + "_atten : register(c" + std::to_string(base + 5) + ");\n"
++              "float4 l" + ks + "_spot : register(c" + std::to_string(base + 6) + ");\n";
++    }
++  }
++  if (fog_enable && fog_table == 0 && !rhw && fog_vertex != 0) {
++    decl += "float4 fog_params : register(c49);\n";
++  }
+   for (uint32_t s = 0; s < 8; s++)
+     if (d.tss[s][24] & 0xFF)
+       for (uint32_t r = 0; r < 4; r++)
+@@ -304,33 +456,48 @@ std::string FfVertexSource(const Device& d, uint32_t fvf) {
+ }
+ 
+ // Whether the fixed-function vertex state is beyond FfVertexSource.
+-void NoteFfVertexGaps(const Device& d, uint32_t fvf) {
+-  static bool warned_light = false, warned_fog = false;
+-  const bool rhw = (fvf & 0x400E) == 0x004;
+-  if (!rhw && d.rs[137] && (fvf & 0x010) && !warned_light) {  // LIGHTING with normals
+-    warned_light = true;
+-    WarnF("d3d9: fixed-function lighting with a pixel shader is not emulated (vertex colours used)\n");
+-  }
+-  if (!rhw && d.rs[28] && d.rs[140] && !warned_fog) {  // FOGENABLE with FOGVERTEXMODE
+-    warned_fog = true;
+-    WarnF("d3d9: fixed-function vertex fog with a pixel shader is not emulated\n");
+-  }
+-}
++void NoteFfVertexGaps(const Device&, uint32_t) {}
+ 
+ // The stand-in vertex shader for d.fvf (compiled once per source, found by
+ // the state the source is made from) and its constants in `c`.
+ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+-  // What FfVertexSource reads: the FVF, and each stage's TEXCOORDINDEX and
+-  // TEXTURETRANSFORMFLAGS.
+-  std::array<uint32_t, 17> key;
++  static const std::array<float, 16> kIdentity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
++  auto get = [&](uint32_t t) {
++    auto f = d.transforms.find(t);
++    return f != d.transforms.end() ? f->second : kIdentity;
++  };
++  const std::array<float, 16> view = get(2);
++  const std::array<float, 16> proj = get(3);
++  const bool is_persp = proj[11] != 0.0f;
++  const bool rhw = (d.fvf & 0x400E) == 0x004;
++  const bool lighting = !rhw && d.rs[137] != 0;
++  uint32_t active_lights[8]{};
++  uint32_t nlights = 0;
++  if (lighting) {
++    for (const auto& [idx, on] : d.light_on) {
++      if (!on || !d.lights.count(idx)) continue;
++      active_lights[nlights++] = idx;
++      if (nlights == 8) break;
++    }
++  }
++  std::array<uint32_t, 24> key{};
+   key[0] = d.fvf;
+   for (uint32_t s = 0; s < 8; s++) {
+     key[1 + 2 * s] = d.tss[s][11];
+     key[2 + 2 * s] = d.tss[s][24];
+   }
++  key[17] = lighting ? 1u : 0u;
++  key[18] = nlights;
++  key[19] = (d.rs[143] ? 1u : 0u) | ((d.rs[142] ? 1u : 0u) << 1) | ((d.rs[141] ? 1u : 0u) << 2) |
++            ((d.rs[29] ? 1u : 0u) << 3);
++  key[20] = (d.rs[145] & 3u) | ((d.rs[146] & 3u) << 2) | ((d.rs[147] & 3u) << 4) |
++            ((d.rs[148] & 3u) << 6);
++  key[21] = d.rs[28] ? 1u : 0u;
++  key[22] = d.rs[28] ? ((d.rs[35] & 0xFFFFu) | ((d.rs[140] & 0xFFFFu) << 16)) : 0u;
++  key[23] = ((d.rs[28] && d.rs[48]) ? 1u : 0u) | (is_persp ? 2u : 0u);
+   const Device::FfVertexShader*& found = d.ff_vs_by_state[key];
+   if (!found) {
+-    std::string src = FfVertexSource(d, d.fvf);
++    std::string src = FfVertexSource(d, d.fvf, nlights, is_persp);
+     auto it = d.ff_vs.find(src);
+     if (it == d.ff_vs.end()) {
+       auto p = std::make_shared<hlsl::Program>();
+@@ -347,11 +514,6 @@ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+   }
+   NoteFfVertexGaps(d, d.fvf);
+   // World * View * Projection (row vectors), stored by column.
+-  static const std::array<float, 16> kIdentity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+-  auto get = [&](uint32_t t) {
+-    auto f = d.transforms.find(t);
+-    return f != d.transforms.end() ? f->second : kIdentity;
+-  };
+   auto mul = [](const std::array<float, 16>& a, const std::array<float, 16>& b) {
+     std::array<float, 16> r{};
+     for (int i = 0; i < 4; i++)
+@@ -359,13 +521,64 @@ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+         for (int k = 0; k < 4; k++) r[size_t(i * 4 + j)] += a[size_t(i * 4 + k)] * b[size_t(k * 4 + j)];
+     return r;
+   };
+-  const std::array<float, 16> wv = mul(get(256), get(2));
+-  std::array<float, 16> m = mul(wv, get(3));
++  const std::array<float, 16> wv = mul(get(256), view);
++  std::array<float, 16> m = mul(wv, proj);
+   for (int j = 0; j < 4; j++)
+     for (int i = 0; i < 4; i++) {
+       c[j][i] = m[size_t(i * 4 + j)];
+       c[5 + j][i] = wv[size_t(i * 4 + j)];
+     }
++  if (lighting) {
++    FfNormalMatrix3x3(wv, &c[9]);
++    FfArgb(c[44], d.rs[139]);
++    auto set_color = [](float out[4], const gfx::Color& col) {
++      out[0] = col.r;
++      out[1] = col.g;
++      out[2] = col.b;
++      out[3] = col.a;
++    };
++    set_color(c[45], d.material.diffuse);
++    set_color(c[46], d.material.ambient);
++    c[47][0] = d.material.specular.r;
++    c[47][1] = d.material.specular.g;
++    c[47][2] = d.material.specular.b;
++    c[47][3] = d.material.power;
++    set_color(c[48], d.material.emissive);
++    for (uint32_t k = 0; k < nlights; k++) {
++      const gfx::Light& l = d.lights.at(active_lights[k]);
++      const uint32_t b = 50 + 7 * k;
++      set_color(c[b], l.diffuse);
++      set_color(c[b + 1], l.specular);
++      set_color(c[b + 2], l.ambient);
++      for (int col = 0; col < 3; col++) {
++        c[b + 3][col] = l.position[0] * view[col] + l.position[1] * view[4 + col] +
++                        l.position[2] * view[8 + col] + view[12 + col];
++        c[b + 4][col] = -(l.direction[0] * view[col] + l.direction[1] * view[4 + col] +
++                          l.direction[2] * view[8 + col]);
++      }
++      const float dlen = std::sqrt(c[b + 4][0] * c[b + 4][0] + c[b + 4][1] * c[b + 4][1] +
++                                   c[b + 4][2] * c[b + 4][2]);
++      if (dlen > 0.0f) {
++        c[b + 4][0] /= dlen;
++        c[b + 4][1] /= dlen;
++        c[b + 4][2] /= dlen;
++      }
++      c[b + 3][3] = l.range > 0.0f ? l.range : 1e30f;
++      c[b + 4][3] = l.falloff;
++      c[b + 5][0] = l.attenuation0;
++      c[b + 5][1] = l.attenuation1;
++      c[b + 5][2] = l.attenuation2;
++      c[b + 5][3] = float(l.type);
++      c[b + 6][0] = std::cos(l.theta * 0.5f);
++      c[b + 6][1] = std::cos(l.phi * 0.5f);
++      c[b + 6][2] = 0.0f;
++      c[b + 6][3] = 0.0f;
++    }
++  }
++  c[49][0] = FfAsFloat(d.rs[36]);
++  c[49][1] = FfAsFloat(d.rs[37]);
++  c[49][2] = FfAsFloat(d.rs[38]);
++  c[49][3] = 0.0f;
+   // Texture transforms (D3DTS_TEXTURE0 + s = 16 + s), by column.
+   for (uint32_t s = 0; s < 8; s++) {
+     if (!(d.tss[s][24] & 0xFF)) continue;
+@@ -382,16 +595,20 @@ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+ }
+ 
+ // The fixed-function texture stages (D3D9 numbering) as HLSL, for draws
+-// with a vertex shader and no pixel shader. Stage s samples its texture at
+-// TEXCOORD[TEXCOORDINDEX] (the vertex shader's oT registers); c0 is
+-// TEXTUREFACTOR. Each stage's colour and alpha operations, arguments and
+-// modifiers, and its result to CURRENT or TEMP, are D3D's, as are
+-// projected coordinates; specular is added after the last stage when
+-// SPECULARENABLE is set. Not done here (fatal or warned once): bump
+-// mapping, PREMODULATE, fog.
+-std::string FfPixelSource(const Device& d) {
++// with a vertex shader and no pixel shader, or when the backend has no
++// fixed-function pipeline. Stage s samples its texture at TEXCOORD[s]
++// when paired with FfVertexSource (`from_ff_vs`) or TEXCOORD[TEXCOORDINDEX]
++// after a vertex shader; c0 is TEXTUREFACTOR, c1 is FOGCOLOR, c2 is fog
++// start/end/density.
++std::string FfPixelSource(const Device& d, bool from_ff_vs) {
++  const bool fog_enable = d.rs[28] != 0;
++  const uint32_t fog_table = d.rs[35];
+   std::string decl = "float4 tf : register(c0);\n";
++  if (fog_enable) {
++    decl += "float4 fog_color : register(c1);\nfloat4 fog_params : register(c2);\n";
++  }
+   std::string in = "struct PSIN {\n  float4 diff : COLOR0;\n  float4 spec : COLOR1;\n";
++  if (fog_enable) in += "  float fog : FOG;\n";
+   std::string body = "  float4 cur = i.diff;\n  float4 temp = float4(0.0, 0.0, 0.0, 0.0);\n"
+                      "  float4 tex;\n  float4 r;\n";
+   std::set<uint32_t> sets;
+@@ -443,7 +660,7 @@ std::string FfPixelSource(const Device& d) {
+     const uint32_t* t = d.tss[s];
+     if (t[1] == 1) break;  // COLOROP DISABLE: this and the later stages are off
+     const Texture* tx = d.textures[s].obj;
+-    const uint32_t set = t[11] & 0xFFFF;
++    const uint32_t set = from_ff_vs ? s : (t[11] & 0xFFFF);
+     if (tx) {
+       const std::string n = std::to_string(s), tc = "i.t" + std::to_string(set);
+       decl += std::string(tx->cube ? "samplerCUBE" : "sampler2D") + " s" + n + " : register(s" + n + ");\n";
+@@ -467,30 +684,38 @@ std::string FfPixelSource(const Device& d) {
+     const std::string dst = t[28] == 5 ? "temp" : "cur";  // RESULTARG
+     body += "  r = float4((" + color + ").rgb, (" + alpha + ").a);\n";
+     body += "  " + dst + " = saturate(r);\n";
++    if (t[1] == 24) body += "  " + dst + ".a = " + dst + ".r;\n";
+   }
+   if (d.rs[29]) body += "  cur.rgb = saturate(cur.rgb + i.spec.rgb);\n";  // SPECULARENABLE
++  if (fog_enable) {
++    if (fog_table == 1) {
++      body += "  float ff = exp(-i.fog * fog_params.z);\n";
++    } else if (fog_table == 2) {
++      body += "  float fx = i.fog * fog_params.z;\n  float ff = exp(-fx * fx);\n";
++    } else if (fog_table == 3) {
++      body += "  float ff = fog_params.y == fog_params.x ? (i.fog < fog_params.y ? 1.0 : 0.0)"
++              " : (fog_params.y - i.fog) / (fog_params.y - fog_params.x);\n";
++    } else {
++      body += "  float ff = i.fog;\n";
++    }
++    body += "  cur.rgb = lerp(fog_color.rgb, cur.rgb, saturate(ff));\n";
++  }
+   for (uint32_t set : sets)
+     in += "  float4 t" + std::to_string(set) + " : TEXCOORD" + std::to_string(set) + ";\n";
+   in += "};\n";
+   return decl + in + "float4 main(PSIN i) : COLOR {\n" + body + "  return cur;\n}\n";
+ }
+ 
+-void NoteFfPixelGaps(const Device& d) {
+-  static bool warned_fog = false;
+-  if (d.rs[28] && !warned_fog) {  // FOGENABLE
+-    warned_fog = true;
+-    WarnF("d3d9: fog with a vertex shader and the fixed-function pixel stage is not emulated\n");
+-  }
+-}
++void NoteFfPixelGaps(const Device&) {}
+ 
+ // The stand-in pixel shader for the current stages (compiled once per
+ // source, found by the state the source is made from) and its constants
+ // in `c`.
+-const Device::FfVertexShader& FfPixelShaderFor(Device& d, float (*c)[4]) {
++const Device::FfVertexShader& FfPixelShaderFor(Device& d, bool from_ff_vs, float (*c)[4]) {
+   // What FfPixelSource reads: each stage's operations, arguments, result,
+   // coordinate set and transform flags and its texture's kind, up to the
+-  // first disabled stage; SPECULARENABLE.
+-  std::array<uint32_t, 97> key{};
++  // first disabled stage; SPECULARENABLE; from_ff_vs and fog state.
++  std::array<uint32_t, 100> key{};
+   for (uint32_t s = 0; s < 8; s++) {
+     const uint32_t* t = d.tss[s];
+     uint32_t* k = &key[12 * s];
+@@ -501,9 +726,12 @@ const Device::FfVertexShader& FfPixelShaderFor(Device& d, float (*c)[4]) {
+     if (t[1] == 1) break;
+   }
+   key[96] = d.rs[29];
++  key[97] = from_ff_vs ? 1u : 0u;
++  key[98] = d.rs[28] ? 1u : 0u;
++  key[99] = d.rs[28] ? d.rs[35] : 0u;
+   const Device::FfVertexShader*& found = d.ff_ps_by_state[key];
+   if (!found) {
+-    std::string src = FfPixelSource(d);
++    std::string src = FfPixelSource(d, from_ff_vs);
+     auto it = d.ff_ps.find(src);
+     if (it == d.ff_ps.end()) {
+       auto p = std::make_shared<hlsl::Program>();
+@@ -520,11 +748,12 @@ const Device::FfVertexShader& FfPixelShaderFor(Device& d, float (*c)[4]) {
+   }
+   NoteFfPixelGaps(d);
+   // TEXTUREFACTOR (A8R8G8B8) as a colour.
+-  const uint32_t f = d.rs[60];
+-  c[0][0] = float((f >> 16) & 0xFF) / 255.0f;
+-  c[0][1] = float((f >> 8) & 0xFF) / 255.0f;
+-  c[0][2] = float(f & 0xFF) / 255.0f;
+-  c[0][3] = float(f >> 24) / 255.0f;
++  FfArgb(c[0], d.rs[60]);
++  FfArgb(c[1], d.rs[34]);
++  c[2][0] = FfAsFloat(d.rs[36]);
++  c[2][1] = FfAsFloat(d.rs[37]);
++  c[2][2] = FfAsFloat(d.rs[38]);
++  c[2][3] = 0.0f;
+   return *found;
+ }
+ 
+@@ -617,7 +846,7 @@ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   const Device::FfVertexShader* ffp = nullptr;
+   static float ffp_consts[224][4];
+   if (!ps) {
+-    ffp = &FfPixelShaderFor(d, ffp_consts);
++    ffp = &FfPixelShaderFor(d, !vs, ffp_consts);
+     if (perf::On()) g_perf.standin_ps.fetch_add(1, std::memory_order_relaxed);
+   }
+   // A pixel shader after the fixed-function vertex stage: a vertex shader

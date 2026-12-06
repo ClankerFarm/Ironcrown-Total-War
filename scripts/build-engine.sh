@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+GAME_DIR=""
+MOD_DIR=""
+MOD_CFG=""
+ENGINE_DIR="$HOME/Library/Application Support/mod-for-mac-tw/engine"
+CACHE_DIR=""
+INCREMENTAL=1
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --game-dir) GAME_DIR="$2"; shift 2 ;;
+    --mod-dir) MOD_DIR="$2"; shift 2 ;;
+    --mod-cfg) MOD_CFG="$2"; shift 2 ;;
+    --engine-dir) ENGINE_DIR="$2"; shift 2 ;;
+    --source-root) SOURCE_ROOT="$2"; shift 2 ;;
+    --cache-dir) CACHE_DIR="$2"; shift 2 ;;
+    --incremental) INCREMENTAL=1; shift ;;
+    --clean) INCREMENTAL=0; shift ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+[[ -n "$GAME_DIR" ]] || { echo "Missing --game-dir" >&2; exit 2; }
+
+GAME_DIR="$(cd "$GAME_DIR" && pwd)"
+GAME_EXE="$GAME_DIR/medieval2.exe"
+[[ -f "$GAME_EXE" ]] || { echo "Missing medieval2.exe in $GAME_DIR" >&2; exit 2; }
+
+if [[ -n "$MOD_DIR" ]]; then
+  MOD_DIR="$(cd "$MOD_DIR" && pwd)"
+  if [[ -z "$MOD_CFG" ]]; then
+    mod_base="$(basename "$MOD_DIR")"
+    if [[ -f "$MOD_DIR/$mod_base.cfg" ]]; then
+      MOD_CFG="$mod_base.cfg"
+    else
+      first_cfg="$(find "$MOD_DIR" -maxdepth 1 -name '*.cfg' | head -n 1 || true)"
+      [[ -n "$first_cfg" ]] && MOD_CFG="$(basename "$first_cfg")"
+    fi
+  fi
+fi
+
+if [[ -z "$CACHE_DIR" ]]; then
+  if [[ -d "$SOURCE_ROOT/.git" ]]; then
+    CACHE_DIR="$SOURCE_ROOT/native-port/out"
+  else
+    CACHE_DIR="$HOME/Library/Application Support/mod-for-mac-tw/builder-cache"
+  fi
+fi
+mkdir -p "$CACHE_DIR"
+CACHE_DIR="$(cd "$CACHE_DIR" && pwd)"
+
+PORT_ROOT="$SOURCE_ROOT/native-port"
+X86RECOMP_ROOT="$CACHE_DIR/deps/x86recomp"
+X86RECOMP_PIN="94d677cb5347886ca95f2a0b63f505468d90b2ab"
+CMAKE_BIN="${CMAKE_BIN:-$(command -v cmake)}"
+NINJA_BIN="${NINJA_BIN:-$(command -v ninja)}"
+VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
+EXE_SHA256="$(shasum -a 256 "$GAME_EXE" | awk '{print $1}')"
+
+echo "[STAGE 1/4] Preparing runtime and patches ($VERSION)..."
+if [[ ! -d "$X86RECOMP_ROOT/.git" ]]; then
+  mkdir -p "$(dirname "$X86RECOMP_ROOT")"
+  git clone --filter=blob:none --no-checkout \
+    https://github.com/Awis13/x86recomp.git "$X86RECOMP_ROOT"
+  git -C "$X86RECOMP_ROOT" checkout "$X86RECOMP_PIN"
+fi
+
+PATCHES_FP_FILE="$CACHE_DIR/patches-fingerprint.txt"
+PATCHES_FP="$(cat <(printf '%s\n' "$X86RECOMP_PIN") <(shasum -a 256 "$PORT_ROOT"/patches/x86recomp-*.patch) | shasum -a 256 | awk '{print $1}')"
+if [[ "$INCREMENTAL" == "0" || ! -f "$PATCHES_FP_FILE" || "$(cat "$PATCHES_FP_FILE")" != "$PATCHES_FP" ]]; then
+  git -C "$X86RECOMP_ROOT" checkout -q "$X86RECOMP_PIN" -- .
+  for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
+    [[ -e "$patch" ]] || continue
+    awk '/^--- \/dev\/null/ { getline; sub(/^\+\+\+ b\//, ""); print }' "$patch" |
+      while IFS= read -r added; do rm -f "$X86RECOMP_ROOT/$added"; done
+  done
+  for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
+    [[ -e "$patch" ]] || continue
+    git -C "$X86RECOMP_ROOT" apply "$patch"
+    echo "Applied upstream patch: ${patch##*/}"
+  done
+  printf '%s\n' "$PATCHES_FP" > "$PATCHES_FP_FILE"
+else
+  echo "Upstream patches unchanged ($X86RECOMP_PIN); keeping patched checkout"
+fi
+
+echo "[STAGE 2/4] Lifting Medieval II binaries..."
+LIFT_OUT="$CACHE_DIR/entrypoint"
+FP_FILE="$CACHE_DIR/lift-fingerprint.txt"
+LIFTER_PATCHES=()
+while IFS= read -r p; do LIFTER_PATCHES+=("$p"); done \
+  < <(grep -l '^diff --git a/tools/' "$PORT_ROOT"/patches/x86recomp-*.patch || true)
+CURRENT_FP="$(cat <(shasum -a 256 "$GAME_EXE") \
+  <(shasum -a 256 "$PORT_ROOT/lift-roots.tsv" "$PORT_ROOT/scripts/lift-medieval2.sh") \
+  <(shasum -a 256 "$PORT_ROOT"/scripts/*.py ${LIFTER_PATCHES[@]+"${LIFTER_PATCHES[@]}"}) | shasum -a 256 | awk '{print $1}')"
+
+need_lift=1
+if [[ "$INCREMENTAL" == "1" && -f "$LIFT_OUT/table.cpp" && -f "$FP_FILE" ]]; then
+  if [[ "$(cat "$FP_FILE")" == "$CURRENT_FP" ]]; then
+    need_lift=0
+    echo "Lift inputs unchanged; reusing cached lifted C++ at $LIFT_OUT"
+  fi
+fi
+
+if [[ "$need_lift" == "1" ]]; then
+  if [[ "$INCREMENTAL" == "0" ]]; then
+    rm -rf "$LIFT_OUT" "$CACHE_DIR/symbols" "$CACHE_DIR/build/port"
+  fi
+  export MEDIEVAL2_DIR="$GAME_DIR"
+  export X86RECOMP_ROOT
+  export MFMTW_LIFT_OUT="$CACHE_DIR"
+  export CMAKE_BIN NINJA_BIN
+  for ((pass = 1; pass <= ${MFMTW_LIFT_PASSES:-6}; pass++)); do
+    LIFT_ONLY=011D418C \
+    LIFT_MODULES="msvcp71.dll msvcr71.dll granny2.dll" \
+      "$PORT_ROOT/scripts/lift-medieval2.sh" --out "$LIFT_OUT"
+    used_roots="$CACHE_DIR/discovered-loop-callback-roots.tsv"
+    next_roots="$(python3 -I "$PORT_ROOT/scripts/discover-loop-callback-roots.py" \
+      "$GAME_DIR/medieval2.exe" "$LIFT_OUT" \
+      "$GAME_DIR/msvcp71.dll" "$GAME_DIR/msvcr71.dll" "$GAME_DIR/granny2.dll" 2>/dev/null)"
+    if [[ "$next_roots" == "$(cat "$used_roots")" ]]; then
+      echo "Lift fixpoint reached after pass $pass"
+      break
+    fi
+    echo "Lift pass $pass exposed new callback roots; lifting again"
+  done
+  printf '%s\n' "$CURRENT_FP" > "$FP_FILE"
+fi
+
+echo "[STAGE 3/4] Compiling native arm64 engine..."
+BUILD_PORT="$CACHE_DIR/build/port"
+"$CMAKE_BIN" -S "$PORT_ROOT" -B "$BUILD_PORT" -G Ninja \
+  -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+  -DFETCHCONTENT_SOURCE_DIR_X86RECOMP="$X86RECOMP_ROOT" \
+  -DMFMTW_LIFTED_DIR="$LIFT_OUT" \
+  -DCMAKE_BUILD_TYPE=Release
+"$CMAKE_BIN" --build "$BUILD_PORT" --target mod_for_mac_tw --parallel
+
+echo "[STAGE 4/4] Bundling frameworks and finalizing engine..."
+STAGING="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-engine.XXXXXX")"
+trap 'rm -rf "$STAGING"' EXIT
+STAGE_ENGINE="$STAGING/engine"
+mkdir -p "$STAGE_ENGINE/bin" "$STAGE_ENGINE/Frameworks"
+
+cp "$BUILD_PORT/mod_for_mac_tw" "$STAGE_ENGINE/bin/mod_for_mac_tw"
+chmod 755 "$STAGE_ENGINE/bin/mod_for_mac_tw"
+
+python3 "$SOURCE_ROOT/scripts/bundle-dylibs.py" \
+  --engine-dir "$STAGE_ENGINE" \
+  --binary mod_for_mac_tw \
+  --search-dir "$BUILD_PORT/_deps/x86recomp-build" \
+  --search-dir "/opt/homebrew/lib"
+
+MOD_NAME="Medieval II: Total War (Vanilla)"
+if [[ -n "$MOD_DIR" ]]; then
+  MOD_NAME="$(basename "$MOD_DIR" | tr '_' ' ')"
+fi
+BUILT_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
+python3 - "$STAGE_ENGINE/build-manifest.json" \
+  "$VERSION" "$GAME_DIR" "$MOD_DIR" "$MOD_NAME" "$MOD_CFG" "$EXE_SHA256" "$BUILT_AT" <<'PY'
+import json, sys
+out, ver, gdir, mdir, mname, mcfg, sha, ts = sys.argv[1:]
+data = {
+    "version": ver,
+    "repo": "ClankerFarm/Mod-for-Mac-TW",
+    "gameDir": gdir,
+    "modDir": mdir,
+    "modName": mname,
+    "modCfg": mcfg,
+    "exeSha256": sha,
+    "builtAt": ts,
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+PY
+
+mkdir -p "$(dirname "$ENGINE_DIR")"
+rm -rf "$ENGINE_DIR"
+mv "$STAGE_ENGINE" "$ENGINE_DIR"
+echo "Engine ready: $ENGINE_DIR"

@@ -1,0 +1,291 @@
+diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
+index 051342e..c83df20 100644
+--- a/src/runtime/hle/kernel32_file.cpp
++++ b/src/runtime/hle/kernel32_file.cpp
+@@ -17,6 +17,7 @@
+ #include <map>
+ #include <set>
+ #include <mutex>
++#include <unordered_map>
+ #include <vector>
+ 
+ #include "runtime/hle/hle.h"
+@@ -109,27 +110,69 @@ std::string AbsGuest(std::string p) {
+   return out;
+ }
+ 
++struct CachedDir {
++  bool exists = false;
++  std::unordered_map<std::string, std::string> lower_to_real;
++};
++
++std::mutex g_dir_cache_mu;
++std::unordered_map<std::string, CachedDir> g_dir_cache;
++
++void InvalidateDirCache(const std::string& host_path) {
++  std::lock_guard<std::mutex> l(g_dir_cache_mu);
++  g_dir_cache.erase(host_path);
++  const size_t slash = host_path.find_last_of('/');
++  if (slash != std::string::npos && slash > 0) {
++    g_dir_cache.erase(host_path.substr(0, slash));
++  }
++}
++
++void InvalidateAllDirCache() {
++  std::lock_guard<std::mutex> l(g_dir_cache_mu);
++  g_dir_cache.clear();
++}
++
+ // Case-insensitive resolution of path components `comps` under host dir
+-// `root`.
++// `root`, backed by a cached directory-entry map so repeated missing-file
++// probes do not trigger repeated opendir/readdir syscalls.
+ std::string Resolve(const std::string& root, const std::vector<std::string>& comps) {
+   std::string cur = root;
+   for (size_t i = 0; i < comps.size(); i++) {
+-    std::string want = comps[i];
++    const std::string& want = comps[i];
+     std::string next = cur + "/" + want;
+     struct stat st;
+     if (stat(next.c_str(), &st) != 0) {
+-      if (DIR* d = opendir(cur.c_str())) {
+-        std::string lw = win32::Lower(want);
+-        while (dirent* e = readdir(d)) {
+-          if (win32::Lower(e->d_name) == lw) {
+-            next = cur + "/" + e->d_name;
+-            break;
++      bool parent_exists = false;
++      std::string matched;
++      {
++        std::lock_guard<std::mutex> l(g_dir_cache_mu);
++        auto it = g_dir_cache.find(cur);
++        if (it == g_dir_cache.end()) {
++          CachedDir entry;
++          if (DIR* d = opendir(cur.c_str())) {
++            entry.exists = true;
++            while (dirent* e = readdir(d)) {
++              entry.lower_to_real.emplace(win32::Lower(e->d_name), e->d_name);
++            }
++            closedir(d);
+           }
++          it = g_dir_cache.emplace(cur, std::move(entry)).first;
+         }
+-        closedir(d);
++        parent_exists = it->second.exists;
++        if (parent_exists) {
++          auto hit = it->second.lower_to_real.find(win32::Lower(want));
++          if (hit != it->second.lower_to_real.end()) matched = hit->second;
++        }
++      }
++      if (!matched.empty()) {
++        next = cur + "/" + matched;
++      } else if (!parent_exists) {
++        // Parent doesn't exist: no remaining component can exist either.
++        for (size_t j = i + 1; j < comps.size(); ++j) next += "/" + comps[j];
++        return next;
+       }
+     }
+-    cur = next;
++    cur = std::move(next);
+   }
+   return cur;
+ }
+@@ -203,12 +246,16 @@ std::string HostPath(const std::string& guest_path, PathAccess access) {
+     std::vector<std::string> pcomps(comps.begin(), comps.end() - (comps.empty() ? 0 : 1));
+     struct stat st;
+     if (!Exists(parent) && Exists(Resolve(g_proc->game_dir, pcomps), &st) &&
+-        S_ISDIR(st.st_mode))
++        S_ISDIR(st.st_mode)) {
+       MakeDirs(parent);
++      InvalidateAllDirCache();
++    }
+     std::string inst = Resolve(g_proc->game_dir, comps);
+     if (access == PathAccess::kUpdate && !Exists(over) && Exists(inst, &st) &&
+-        S_ISREG(st.st_mode))
++        S_ISREG(st.st_mode)) {
+       CopyHostFile(inst, over);
++      InvalidateDirCache(over);
++    }
+     return over;
+   }
+   // Everything else lives in the per-user tree, by drive letter.
+@@ -373,8 +420,12 @@ uint32_t CreateFile(Ctx& c, const std::string& gpath) {
+   if (flags & O_CREAT) {
+     // Make sure the parent exists in the per-user tree.
+     MakeDirs(path.substr(0, path.find_last_of('/')));
++    InvalidateAllDirCache();
+   }
+   int fd = open(path.c_str(), flags | O_CLOEXEC, 0644);
++  if (fd >= 0 && (flags & (O_CREAT | O_TRUNC))) {
++    InvalidateDirCache(path);
++  }
+   if (fd < 0) {
+     RECOMP_TRACE("  CreateFile(%s) -> %s: %s\n", gpath.c_str(), path.c_str(),
+               std::strerror(errno));
+@@ -720,10 +771,12 @@ uint32_t DeleteFile(const std::string& g) {
+     SetLastError(kErrorAccessDenied);
+     return 0;
+   }
+-  if (unlink(HostPath(g, PathAccess::kWrite).c_str()) != 0) {
++  std::string target = HostPath(g, PathAccess::kWrite);
++  if (unlink(target.c_str()) != 0) {
+     SetLastError(ErrnoToWin(errno));
+     return 0;
+   }
++  InvalidateDirCache(target);
+   return 1;
+ }
+ HLE64("kernel32.dll", DeleteFileA, 1) { return DeleteFile(GStr(Arg(c, 0))); }
+@@ -753,6 +806,7 @@ HLE("kernel32.dll", CopyFileA, 3) {
+   close(in);
+   close(out);
+   if (!ok) SetLastError(ErrnoToWin(errno));
++  InvalidateDirCache(to);
+   return ok ? 1 : 0;
+ }
+ 
+@@ -772,6 +826,8 @@ uint32_t MoveFile(const std::string& gfrom, const std::string& gto, bool replace
+     SetLastError(ErrnoToWin(errno));
+     return 0;
+   }
++  InvalidateDirCache(from);
++  InvalidateDirCache(to);
+   return 1;
+ }
+ 
+@@ -797,16 +853,19 @@ uint32_t CreateDirectory(const std::string& g) {
+     SetLastError(errno == EEXIST ? kErrorAlreadyExists : ErrnoToWin(errno));
+     return 0;
+   }
++  InvalidateAllDirCache();
+   return 1;
+ }
+ HLE64("kernel32.dll", CreateDirectoryA, 2) { return CreateDirectory(GStr(Arg(c, 0))); }
+ HLE64("kernel32.dll", CreateDirectoryW, 2) { return CreateDirectory(WidePath(Arg(c, 0))); }
+ 
+ uint32_t RemoveDirectory(const std::string& g) {
+-  if (rmdir(HostPath(g, PathAccess::kWrite).c_str()) != 0) {
++  std::string path = HostPath(g, PathAccess::kWrite);
++  if (rmdir(path.c_str()) != 0) {
+     SetLastError(ErrnoToWin(errno));
+     return 0;
+   }
++  InvalidateDirCache(path);
+   return 1;
+ }
+ HLE64("kernel32.dll", RemoveDirectoryA, 1) { return RemoveDirectory(GStr(Arg(c, 0))); }
+@@ -870,9 +929,12 @@ HLE("kernel32.dll", GetTempFileNameA, 4) {
+   full += name;
+   PutStr(Arg(c, 3), full);
+   if (!Arg(c, 2)) {
+-    int fd = open(HostPath(full, PathAccess::kWrite).c_str(),
+-                  O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+-    if (fd >= 0) close(fd);
++    std::string host = HostPath(full, PathAccess::kWrite);
++    int fd = open(host.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
++    if (fd >= 0) {
++      close(fd);
++      InvalidateDirCache(host);
++    }
+   }
+   return unique;
+ }
+diff --git a/src/runtime/hle/present.cpp b/src/runtime/hle/present.cpp
+index 0e360fe..61c0907 100644
+--- a/src/runtime/hle/present.cpp
++++ b/src/runtime/hle/present.cpp
+@@ -127,6 +127,22 @@ void PresentFrame(gfx::Device& dev, int w, int h) {
+   // Shots after presenting: the front buffer holds the frame as shown.
+   static int frame = 0;
+   frame++;
++  if (Game().on_frame_presented) {
++    static Uint64 hud_win_start = 0;
++    static int hud_win_frames = 0;
++    const Uint64 now_ns = SDL_GetTicksNS();
++    if (!hud_win_start) hud_win_start = now_ns;
++    hud_win_frames++;
++    const Uint64 elapsed = now_ns - hud_win_start;
++    if (elapsed >= 250000000ULL) {
++      const double secs = double(elapsed) / 1e9;
++      const double fps = double(hud_win_frames) / secs;
++      const double frame_ms = (double(elapsed) / 1e6) / double(hud_win_frames);
++      Game().on_frame_presented(fps, frame_ms);
++      hud_win_start = now_ns;
++      hud_win_frames = 0;
++    }
++  }
+   if (every > 0 && frame >= from && frame % every == 0) {
+     const char* dir = Env("SHOT_DIR");
+     char path[512];
+diff --git a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+index 1f3f8b0..c4c0e3d 100644
+--- a/src/runtime/hle/user32_window.cpp
++++ b/src/runtime/hle/user32_window.cpp
+@@ -1270,6 +1270,14 @@ SDL_Window* SdlWindowFor(uint32_t hwnd) {
+   return w ? w->sdl : nullptr;
+ }
+ 
++SDL_Window* PrimarySdlWindow() {
++  std::lock_guard<std::recursive_mutex> l(g_mu);
++  for (const auto& [h, w] : g_windows) {
++    if (w.sdl && !w.destroyed) return w.sdl;
++  }
++  return nullptr;
++}
++
+ void SetExclusiveMode(uint32_t hwnd, int w, int h) {
+   SDL_Window* sdl;
+   {
+diff --git a/src/runtime/hle/user32_window.h b/src/runtime/hle/user32_window.h
+index 8cd3870..dd8c2e2 100644
+--- a/src/runtime/hle/user32_window.h
++++ b/src/runtime/hle/user32_window.h
+@@ -19,6 +19,8 @@ bool Background();
+ 
+ // The SDL window behind a top-level HWND, or nullptr.
+ SDL_Window* SdlWindowFor(uint32_t hwnd);
++// First live non-destroyed SDL window, or nullptr.
++SDL_Window* PrimarySdlWindow();
+ // SDL's relative mouse mode on `w` (the exclusive or clipped mouse). On
+ // iOS the pointer is also hidden while it is on: SDL hides it there only for
+ // SDL_HideCursor, and iPadOS does not always lock it to the app.
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 06ab265..26a6ab5 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -67,6 +67,9 @@ struct GameConfig {
+   // Optional: inspect/rewrite host SDL_Event (passed as void*) before
+   // Win32/DirectInput translation. Return true to consume the event.
+   bool (*filter_sdl_event)(void* sdl_event) = nullptr;
++  // Optional: called periodically from PresentFrame with rolling FPS and
++  // frame time (ms) for an on-screen HUD overlay.
++  void (*on_frame_presented)(double fps, double frame_ms) = nullptr;
+ 
+   // Optional: where the game keeps its own cursor and how it scales
+   // pointer movement, for games that re-centre the pointer every frame
+diff --git a/src/runtime/sse.cpp b/src/runtime/sse.cpp
+index 2a3de87..2b3f7c3 100644
+--- a/src/runtime/sse.cpp
++++ b/src/runtime/sse.cpp
+@@ -168,7 +168,7 @@ typename Fmt<D>::U ArithLane(Scope& sc, Op op, typename Fmt<D>::U a,
+ // sum of equals, or a product/quotient with a zero operand). The only flag
+ // such an operation can raise is PE, which is set already. Anything else
+ // returns false and takes the exact path.
+-bool FastMxcsr(uint32_t mxcsr) { return (mxcsr & 0xFFE0u) == 0x1FA0u; }
++bool FastMxcsr(uint32_t mxcsr) { return (mxcsr & 0x7FA0u) == 0x1FA0u; }
+ 
+ template <bool D>
+ bool NormalOrZero(typename Fmt<D>::U v) {
+diff --git a/src/runtime/sse.h b/src/runtime/sse.h
+index 55ef3cc..d27bdd4 100644
+--- a/src/runtime/sse.h
++++ b/src/runtime/sse.h
+@@ -105,7 +105,7 @@ struct Bits<true> {
+ };
+ 
+ [[gnu::always_inline]] inline bool UsualMxcsr(uint32_t mxcsr) {
+-  return (mxcsr & 0xFFE0u) == 0x1FA0u;
++  return (mxcsr & 0x7FA0u) == 0x1FA0u;
+ }
+ 
+ template <bool D>

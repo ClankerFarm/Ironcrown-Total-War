@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# CI for Mod for Mac TW. Runs anywhere with python3, bash and a C++20 clang:
-# the full port build needs the user's own game files, so it is not run here.
+# CI for Ironcrown. Runs anywhere with python3, bash and a C++20 clang:
+# the full engine build needs the user's own game files, so it is not run here.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 echo "== shell scripts parse"
-for script in native-port/scripts/*.sh "Play TESTW.command" Update.command; do
+for script in native-port/scripts/*.sh scripts/*.sh; do
   bash -n "$script"
 done
 
 echo "== python scripts compile"
 python3 - <<'PY'
 import pathlib
-for path in sorted(pathlib.Path("native-port/scripts").glob("*.py")):
-    compile(path.read_text(), str(path), "exec")
-    print("  ", path)
+for directory in ["native-port/scripts", "scripts"]:
+    for path in sorted(pathlib.Path(directory).glob("*.py")):
+        compile(path.read_text(), str(path), "exec")
+        print("  ", path)
 PY
 
 echo "== upstream patches are well-formed"
@@ -23,7 +24,7 @@ for patch in native-port/patches/*.patch; do
 done
 
 echo "== shader assembler unit test"
-out="$(mktemp -d "${TMPDIR:-/tmp}/mfmtw-ci.XXXXXX")"
+out="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-ci.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
   native-port/src/shader_asm.cpp native-port/tests/shader_asm_test.cpp -o "$out/shader_asm_test"
@@ -33,3 +34,17 @@ echo "== cursor file decoder unit test"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
   native-port/src/cursor_files.cpp native-port/tests/cursor_files_test.cpp -o "$out/cursor_files_test"
 "$out/cursor_files_test"
+
+echo "== QoL features unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
+  native-port/src/qol_features.cpp native-port/src/garrison.cpp native-port/tests/qol_features_test.cpp -o "$out/qol_features_test"
+"$out/qol_features_test"
+
+if command -v swiftc >/dev/null 2>&1; then
+  echo "== Swift Ironcrown app compiles"
+  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+    -module-cache-path "$out/swift-modcache" \
+    app/*.swift \
+    -framework AppKit -framework SwiftUI -framework CryptoKit \
+    -o "$out/Ironcrown"
+fi

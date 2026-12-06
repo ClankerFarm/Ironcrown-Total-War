@@ -1,79 +1,71 @@
-# Mod for Mac TW
+# Ironcrown
 
-Total War mods running natively on Apple silicon Macs. The first target is
-**The Elder Scrolls: Total War (TESTW)** on *Medieval II: Total War*.
+Native Apple silicon engine and launcher for **Medieval II: Total War** and large total-conversion mods, running directly on macOS without Windows, Wine, or virtual machines.
 
-The port statically recompiles the user's own Windows copy of
-`medieval2.exe` (and the game's `msvcp71.dll`, `msvcr71.dll`, `granny2.dll`)
-to arm64 C++ with [x86recomp](https://github.com/Awis13/x86recomp), and runs
-it on that project's runtime: Win32/Direct3D 9/Miles/Bink replacements over
-SDL3 and Metal. No Windows, Wine or emulator runs at play time, and no game
-or mod data is in this repository: you need your own copy.
+> **Pre-release (`0.2.1`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
-## Status
+## How it works
 
-- Vanilla Medieval II and TESTW reach their main menus (intro movies, menu
-  music, ~120 fps on an M-series Mac); menus react to the mouse.
-- The game's own (TESTW) cursors are shown as the macOS cursor, animated
-  where the mod animates them; the pointer can leave the window at any time.
-- Campaign/battle loading is being worked through crash by crash.
-- Not a working game yet. Single-player only; multiplayer and Steam
-  networking are out of scope.
+**Ironcrown** statically recompiles your own Windows copy of `medieval2.exe` (alongside `msvcp71.dll`, `msvcr71.dll`, and `granny2.dll`) into native arm64 C++ and links it against a macOS runtime built on SDL3 and Metal. Everything runs inside a single app, `Ironcrown.app`, while your original Windows game and mod folders remain untouched.
 
-Detailed state, decisions and the next step: [`PORT-CONTINUITY.md`](PORT-CONTINUITY.md).
+No game assets or mod files are distributed in this repository. You supply your own Medieval II: Total War installation and any mod you want to play.
 
-## Layout expected on disk
+## Install
 
-```
-<folder>/
-  Medieval II Total War/   your Windows (Steam) install, untouched
-  The_Elder_Scrolls/       the TESTW mod folder, untouched
-  Mod-for-Mac-TW/          this repository
-```
+1. Download `Ironcrown-v…-arm64.zip` from [Releases](https://github.com/ClankerFarm/Mod-for-Mac-TW/releases) and extract `Ironcrown.app` (for example into `/Applications`).
+2. Install the required build tools once with Homebrew:
+   ```bash
+   brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf
+   ```
+3. Open **Ironcrown.app**, go to the **Setup** tab, choose your `Medieval II Total War` folder and optional mod folder (such as `The_Elder_Scrolls`), and click **Build Native Engine**. Once built, click **Play**.
 
-## Build
+The native engine and your settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
 
-Needs macOS on Apple silicon with Homebrew `cmake ninja sdl3 ffmpeg llvm
-glslang spirv-cross pkgconf`, and the game install above.
+## Updates
 
-```sh
-native-port/scripts/build-native.sh
-```
+Open **Ironcrown.app → Updates → Check for Updates** to download and install new releases directly from GitHub Releases (with SHA-256 verification). After an app update, open **Setup** to rebuild the engine incrementally if the engine version changed.
 
-It clones x86recomp at the pinned commit into `native-port/out/deps/`,
-applies `native-port/patches/`, lifts the game (until no new code roots
-are found) and builds `native-port/out/build/port/mod_for_mac_tw`.
-Everything under `native-port/out/` is generated and ignored by Git.
+## Features
 
-## Play TESTW
+**General:**
+- **WASD Camera** with automatic pause in console/text input and conflict suppression for letter shortcuts.
+- **Uncapped Camera Zoom** toggle (raises campaign and battle zoom-out limits).
+- **Improved Campaign AI** and **Improved Battle Formations & Pathfinding** toggles without modifying mod files.
+- **Night Attacks for Any General** toggle.
+- **Frame Rate Limit** (30 / 60 / 120 / Off with truly uncapped FPS when Off), VSync, Windowed / Borderless / Exclusive Fullscreen, and an on-screen FPS counter.
 
-Double-click `Play TESTW.command`, or:
+**Extra:**
+- **⌘ + Drag Formations**: hold `⌘` (or `⌥`) and drag with a trackpad or mouse to place and orient formations in battle.
+- **Automatic Garrisons**: settlements maintain free tier-based garrison forces that defend in battles and replenish lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
+- **Gradual Replenishment**: depleted units refill turn by turn on friendly territory, faster when camped or inside settlements/forts.
+- **Fast AI Turns**: skips routine AI camera panning during end-turn processing while keeping hostile actions against you visible.
+- **No Fog in Owned Territory**: keeps regions whose settlements you control visible on the campaign map.
+- **Expanded Console** (`~` key): uncapped treasury/population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
 
-```sh
-./native-port/out/build/port/mod_for_mac_tw "../Medieval II Total War" "@mods/The_Elder_Scrolls/The_Elder_Scrolls.cfg"
-```
+**Graphics & macOS:**
+- **SDL GPU on Metal** (default) and experimental **Native Metal** graphics backends, with GPU draw-call batching and static vertex-buffer caching.
+- **SMAA**, **Anisotropic Filtering** (up to 16x), and **Sharper Texture LOD Bias**.
+- Full native macOS keyboard layout support, hardware game cursors, Apple silicon performance-core QoS scheduling, and non-blocking loads.
 
-The launcher links the mod into the runtime's data folder
-(`~/Library/Application Support/mod-for-mac-tw/install/mods/`), so the game
-install is never modified. Crash reports go to
-`~/Library/Application Support/mod-for-mac-tw/crashes/`.
+## For developers
 
-## Update
+- `./ci.sh` — runs script syntax checks, patch format checks, C++ unit tests, and compiles `Ironcrown.app`'s Swift sources.
+- `./scripts/build-app.sh` — builds `dist/Ironcrown.app`.
+- `./scripts/build-engine.sh --game-dir <path> [--mod-dir <path>]` — builds the native engine into `~/Library/Application Support/mod-for-mac-tw/engine`.
 
-Double-click `Update.command`: it runs `git pull --ff-only` (only changed
-files download) and rebuilds incrementally, then lists what changed. Game
-files, the mod, generated code and build output never come from GitHub.
+### Repository layout
 
-## Test
-
-```sh
-./ci.sh
-```
-
-Checks the scripts and runs the shader assembler's unit test. The full port
-build needs the game files, so CI does not run it.
+| Path | Purpose |
+| --- | --- |
+| `app/` | Unified SwiftUI app (`Ironcrown.app`) for setup, settings, launching, and GitHub updates |
+| `native-port/src/` | Engine entry point, compatibility shims, input/console/QoL hooks, garrison & replenishment systems |
+| `native-port/patches/` | Ordered patches applied to the pinned recompilation runtime |
+| `native-port/data/` | Optional AI and pathfinding overrides loaded at runtime |
+| `native-port/scripts/` | Binary lifting and callback root discovery scripts |
+| `native-port/tests/` | C++ unit tests run by `./ci.sh` |
+| `scripts/` | App bundle, engine build, dylib bundling, and icon generation scripts |
+| `docs/` | Console command reference, garrison documentation, and release notes |
 
 ## License
 
-PolyForm Strict 1.0.0 (see `LICENSE.md`). The files in
-`native-port/patches/` modify x86recomp, which is MIT-licensed.
+PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)). Patches in `native-port/patches/` modify MIT-licensed upstream runtime code and retain the MIT license for the modified code. Medieval II: Total War is © SEGA / Creative Assembly.
