@@ -37,11 +37,20 @@ final class IroncrownViewModel: ObservableObject {
     @Published var logText: String = ""
     @Published var buildError: String?
 
+    // Mod installer extraction state
+    @Published var isExtractingMod: Bool = false
+    @Published var modExtractProgress: Double = 0
+    @Published var modExtractStatus: String = ""
+    @Published var modExtractError: String?
+
     private var gameProcess: Process?
     private var buildProcess: Process?
     private var buildTask: Task<Void, Never>?
+    private var extractProcess: Process?
+    private var extractTask: Task<Void, Never>?
 
     init() {
+        AppConstants.migrateLegacyAppSupportIfNeeded()
         let loadedManifest = BuildManifest.load()
         self.manifest = loadedManifest
         let hasSavedSettings = FileManager.default.fileExists(atPath: AppConstants.launcherSettingsURL.path)
@@ -88,6 +97,14 @@ final class IroncrownViewModel: ObservableObject {
 
         refreshModConfigs()
         checkToolchain()
+
+        if settings.launchMode == .mod,
+           let custom = settings.customModDir, !custom.isEmpty,
+           let exeURL = ModInstallerExtractor.detectInstaller(at: URL(fileURLWithPath: custom)),
+           let cached = ModInstallerExtractor.findCachedExtraction(for: exeURL) {
+            settings.customModDir = cached.path
+            settings.customModCfg = ModDiscovery.discoverConfigs(in: cached.path).first ?? ""
+        }
     }
 
     var isEngineReady: Bool {
@@ -179,6 +196,11 @@ final class IroncrownViewModel: ObservableObject {
         ModDiscovery.discoverConfigs(in: activeModDir)
     }
 
+    var activeModIsUnextractedInstaller: Bool {
+        guard settings.launchMode == .mod, !activeModDir.isEmpty else { return false }
+        return ModInstallerExtractor.detectInstaller(at: URL(fileURLWithPath: activeModDir)) != nil
+    }
+
     func refreshModConfigs() {
         availableConfigs = ModDiscovery.discoverConfigs(in: modDirPath)
         if availableConfigs.isEmpty {
@@ -236,27 +258,109 @@ final class IroncrownViewModel: ObservableObject {
 
     func pickModFolder() {
         let panel = NSOpenPanel()
-        panel.title = "Select Mod Folder (e.g. The_Elder_Scrolls)"
+        panel.title = "Select Mod Folder or Installer (.exe)"
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         if let url = panel.runModal() == .OK ? panel.url : nil {
-            modDirPath = url.path
-            useMod = true
+            handleSelectedModURL(url, forSetup: true)
         }
     }
 
     func chooseModFolder() {
         let panel = NSOpenPanel()
-        panel.title = "Select Mod Folder"
+        panel.title = "Select Mod Folder or Installer (.exe)"
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
+            handleSelectedModURL(url, forSetup: false)
+        }
+    }
+
+    func handleSelectedModURL(_ url: URL, forSetup: Bool, autoLaunchAfterExtract: Bool = false) {
+        guard !isExtractingMod else { return }
+        modExtractError = nil
+
+        if let exeURL = ModInstallerExtractor.detectInstaller(at: url) {
+            if let cached = ModInstallerExtractor.findCachedExtraction(for: exeURL) {
+                applyResolvedModDirectory(cached, forSetup: forSetup)
+                if autoLaunchAfterExtract {
+                    launchGame()
+                }
+                return
+            }
+
+            isExtractingMod = true
+            modExtractProgress = 0.01
+            modExtractStatus = "Starting extraction for \(exeURL.lastPathComponent)…"
+
+            extractTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    self.extractTask = nil
+                    self.extractProcess = nil
+                    self.isExtractingMod = false
+                }
+
+                do {
+                    let extractedURL = try await ModInstallerExtractor.extract(
+                        exeURL: exeURL,
+                        onProcessStarted: { [weak self] proc in
+                            Task { @MainActor [weak self] in
+                                self?.extractProcess = proc
+                            }
+                        },
+                        onProgress: { [weak self] pct, msg in
+                            Task { @MainActor [weak self] in
+                                self?.modExtractProgress = pct
+                                self?.modExtractStatus = msg
+                            }
+                        }
+                    )
+                    self.applyResolvedModDirectory(extractedURL, forSetup: forSetup)
+                    if autoLaunchAfterExtract {
+                        self.isExtractingMod = false
+                        self.launchGame()
+                    }
+                } catch is CancellationError {
+                    self.modExtractStatus = "Mod extraction cancelled"
+                } catch ModInstallerError.cancelled {
+                    self.modExtractStatus = "Mod extraction cancelled"
+                } catch {
+                    self.modExtractError = error.localizedDescription
+                }
+            }
+            return
+        }
+
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            applyResolvedModDirectory(url, forSetup: forSetup)
+        } else {
+            modExtractError = "\"\(url.lastPathComponent)\" is not a supported Inno Setup mod installer (.exe) or mod folder."
+        }
+    }
+
+    func extractActiveModInstaller() {
+        guard settings.launchMode == .mod, !activeModDir.isEmpty else { return }
+        handleSelectedModURL(URL(fileURLWithPath: activeModDir), forSetup: false, autoLaunchAfterExtract: false)
+    }
+
+    private func applyResolvedModDirectory(_ url: URL, forSetup: Bool) {
+        if forSetup {
+            modDirPath = url.path
+            useMod = true
+        } else {
             settings.launchMode = .mod
             settings.customModDir = url.path
             settings.customModCfg = ModDiscovery.discoverConfigs(in: url.path).first ?? ""
         }
+    }
+
+    func cancelModExtraction() {
+        extractTask?.cancel()
+        extractProcess?.terminate()
     }
 
     func switchModFolder() {
@@ -452,7 +556,7 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     func launchGame() {
-        guard !isRunning && !isBuilding else { return }
+        guard !isRunning && !isBuilding && !isExtractingMod else { return }
         launchError = nil
 
         let gameDir = activeGameDir
@@ -472,17 +576,32 @@ final class IroncrownViewModel: ObservableObject {
             return
         }
 
+        if settings.launchMode == .mod,
+           let exeURL = ModInstallerExtractor.detectInstaller(at: URL(fileURLWithPath: activeModDir)) {
+            if let cached = ModInstallerExtractor.findCachedExtraction(for: exeURL) {
+                applyResolvedModDirectory(cached, forSetup: false)
+            } else {
+                handleSelectedModURL(exeURL, forSetup: false, autoLaunchAfterExtract: true)
+                return
+            }
+        }
+
         var args: [String] = [gameDir]
         let modDir = activeModDir
         if !modDir.isEmpty {
             let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
+            let cfg = activeModCfg
             do {
                 try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName)
+                if !cfg.isEmpty,
+                   let declaredName = ModDiscovery.declaredModFolderName(in: modDir, cfgFile: cfg),
+                   declaredName.caseInsensitiveCompare(modFolderName) != .orderedSame {
+                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName)
+                }
             } catch {
                 launchError = "Failed to link mod in overlay: \(error.localizedDescription)"
                 return
             }
-            let cfg = activeModCfg
             if !cfg.isEmpty {
                 args.append("@mods/\(modFolderName)/\(cfg)")
             } else {
@@ -536,19 +655,40 @@ final class IroncrownViewModel: ObservableObject {
         env["MFMTW_REPLENISH"] = settings.replenishEnabled ? String(settings.replenish.rawValue) : "0"
         env["MFMTW_REPLENISH_SCOPE"] = settings.replenishScope.rawValue
         env["MFMTW_FPS_OVERLAY"] = settings.showFpsOverlay ? "1" : "0"
-        if settings.frameLimit != .off {
-            env["MOD-FOR-MAC-TW_FPS_LIMIT"] = settings.frameLimit.rawValue
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            env["MFMTW_APP_ICON"] = iconURL.path
         } else {
-            env.removeValue(forKey: "MOD-FOR-MAC-TW_FPS_LIMIT")
+            env.removeValue(forKey: "MFMTW_APP_ICON")
+        }
+        let isLegacyEngineBinary = AppConstants.engineBinaryURL.lastPathComponent == "mod_for_mac_tw"
+        let setRuntimeEnv: (String, String?) -> Void = { suffix, value in
+            let primaryKey = "IRONCROWN-TW_\(suffix)"
+            let legacyKey = "MOD-FOR-MAC-TW_\(suffix)"
+            if let value {
+                env[primaryKey] = value
+                if isLegacyEngineBinary {
+                    env[legacyKey] = value
+                } else {
+                    env.removeValue(forKey: legacyKey)
+                }
+            } else {
+                env.removeValue(forKey: primaryKey)
+                env.removeValue(forKey: legacyKey)
+            }
+        }
+        if settings.frameLimit != .off {
+            setRuntimeEnv("FPS_LIMIT", settings.frameLimit.rawValue)
+        } else {
+            setRuntimeEnv("FPS_LIMIT", nil)
         }
         let effectiveVsync = (settings.frameLimit != .off) && settings.vsync
-        env["MOD-FOR-MAC-TW_VSYNC"] = effectiveVsync ? "1" : "0"
-        env["MOD-FOR-MAC-TW_FULLSCREEN"] = settings.displayMode.rawValue
-        env["MOD-FOR-MAC-TW_AA"] = settings.postAA ? "1" : "0"
+        setRuntimeEnv("VSYNC", effectiveVsync ? "1" : "0")
+        setRuntimeEnv("FULLSCREEN", settings.displayMode.rawValue)
+        setRuntimeEnv("AA", settings.postAA ? "1" : "0")
         if settings.anisotropy > 0 {
-            env["MOD-FOR-MAC-TW_ANISO"] = String(settings.anisotropy)
+            setRuntimeEnv("ANISO", String(settings.anisotropy))
         } else {
-            env.removeValue(forKey: "MOD-FOR-MAC-TW_ANISO")
+            setRuntimeEnv("ANISO", nil)
         }
         env.removeValue(forKey: "RECOMP_TEX_UPSCALE")
         env.removeValue(forKey: "RECOMP_TEX_UPSCALE_MB")
@@ -558,7 +698,7 @@ final class IroncrownViewModel: ObservableObject {
         case .sharp:
             env["RECOMP_LOD_BIAS"] = "-0.5"
         }
-        env["MOD-FOR-MAC-TW_GFX"] = settings.graphicsBackend.rawValue
+        setRuntimeEnv("GFX", settings.graphicsBackend.rawValue)
         if settings.graphicsBackend == .metal {
             env["RECOMP_REVERSED_Z"] = "0"
         } else {
@@ -567,16 +707,16 @@ final class IroncrownViewModel: ObservableObject {
         env.removeValue(forKey: "RECOMP_UPSCALER")
         env.removeValue(forKey: "RECOMP_RENDER_SCALE")
         if settings.fpsLogReport {
-            env["MOD-FOR-MAC-TW_FPS_REPORT"] = "5"
+            setRuntimeEnv("FPS_REPORT", "5")
         } else {
-            env.removeValue(forKey: "MOD-FOR-MAC-TW_FPS_REPORT")
+            setRuntimeEnv("FPS_REPORT", nil)
         }
         if settings.inputTrace {
             env["MFMTW_INPUT_LOG"] = "1"
-            env["MOD-FOR-MAC-TW_INPUT_TRACE"] = "1"
+            setRuntimeEnv("INPUT_TRACE", "1")
         } else {
             env.removeValue(forKey: "MFMTW_INPUT_LOG")
-            env.removeValue(forKey: "MOD-FOR-MAC-TW_INPUT_TRACE")
+            setRuntimeEnv("INPUT_TRACE", nil)
         }
         if settings.runtimeTrace {
             env["MFMTW_TRACE"] = "1"

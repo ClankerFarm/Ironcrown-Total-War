@@ -5,12 +5,37 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.3"
+    static let defaultVersion = "0.2.4"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("ironcrown-tw", isDirectory: true)
+    }
+
+    static var legacyAppSupportDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         return base.appendingPathComponent("mod-for-mac-tw", isDirectory: true)
+    }
+
+    static func migrateLegacyAppSupportIfNeeded() {
+        let fm = FileManager.default
+        let target = appSupportDir
+        let legacy = legacyAppSupportDir
+        if !fm.fileExists(atPath: target.path) && fm.fileExists(atPath: legacy.path) {
+            try? fm.moveItem(at: legacy, to: target)
+        }
+        if fm.fileExists(atPath: launcherSettingsURL.path),
+           let raw = try? String(contentsOf: launcherSettingsURL, encoding: .utf8) {
+            let updated = raw.replacingOccurrences(
+                of: "/Library/Application Support/mod-for-mac-tw/",
+                with: "/Library/Application Support/ironcrown-tw/"
+            )
+            if updated != raw {
+                try? updated.write(to: launcherSettingsURL, atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     static var engineDir: URL {
@@ -18,9 +43,16 @@ enum AppConstants {
     }
 
     static var engineBinaryURL: URL {
-        engineDir
-            .appendingPathComponent("bin", isDirectory: true)
-            .appendingPathComponent("mod_for_mac_tw")
+        let binDir = engineDir.appendingPathComponent("bin", isDirectory: true)
+        let preferred = binDir.appendingPathComponent("ironcrown_tw")
+        if FileManager.default.fileExists(atPath: preferred.path) {
+            return preferred
+        }
+        let legacy = binDir.appendingPathComponent("mod_for_mac_tw")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            return legacy
+        }
+        return preferred
     }
 
     static var engineManifestURL: URL {
@@ -37,6 +69,10 @@ enum AppConstants {
 
     static var sdkRootDir: URL {
         appSupportDir.appendingPathComponent("sdk", isDirectory: true)
+    }
+
+    static var installedModsDir: URL {
+        appSupportDir.appendingPathComponent("installed-mods", isDirectory: true)
     }
 
     static func sdkDir(for version: String) -> URL {
@@ -380,6 +416,48 @@ struct GameInstallValidation: Equatable {
 }
 
 enum ModDiscovery {
+    private static func isPreferenceConfig(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower == "medieval2.preference.cfg" || lower == "preferences.cfg" || lower.contains("preference")
+    }
+
+    static func declaredModFolderName(in modDir: String, cfgFile: String) -> String? {
+        let trimmedDir = modDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCfg = cfgFile.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedDir.isEmpty, !trimmedCfg.isEmpty else { return nil }
+        let cfgURL = URL(fileURLWithPath: trimmedDir).appendingPathComponent(trimmedCfg)
+        guard let data = try? Data(contentsOf: cfgURL),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return nil
+        }
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            var line = rawLine
+            if let hash = line.firstIndex(of: "#") { line = String(line[..<hash]) }
+            if let semi = line.firstIndex(of: ";") { line = String(line[..<semi]) }
+            line = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, let eq = line.firstIndex(of: "=") else { continue }
+
+            let key = line[..<eq].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard key == "mod" else { continue }
+
+            var value = line[line.index(after: eq)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if (value.hasPrefix("\"") && value.hasSuffix("\"")) ||
+               (value.hasPrefix("'") && value.hasSuffix("'")) {
+                value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            value = value.replacingOccurrences(of: "\\", with: "/")
+            while value.hasSuffix("/") { value.removeLast() }
+            if value.lowercased().hasPrefix("mods/") {
+                value = String(value.dropFirst(5))
+            }
+            let component = value.split(separator: "/").last.map(String.init) ?? ""
+            guard !component.isEmpty, component != ".", component != ".." else { return nil }
+            return component
+        }
+        return nil
+    }
+
     static func discoverConfigs(in modDir: String) -> [String] {
         let trimmed = modDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -390,14 +468,20 @@ enum ModDiscovery {
         let cfgs = items
             .filter { $0.pathExtension.lowercased() == "cfg" }
             .map { $0.lastPathComponent }
-            .sorted()
         let preferred = "\(url.lastPathComponent).cfg"
-        if let idx = cfgs.firstIndex(of: preferred), idx != 0 {
-            var reordered = cfgs
-            let item = reordered.remove(at: idx)
-            reordered.insert(item, at: 0)
-            return reordered
+
+        func rank(_ name: String) -> Int {
+            if name == preferred && !isPreferenceConfig(name) { return 0 }
+            if isPreferenceConfig(name) { return 3 }
+            if declaredModFolderName(in: trimmed, cfgFile: name) != nil { return 1 }
+            return 2
         }
-        return cfgs
+
+        return cfgs.sorted { lhs, rhs in
+            let rl = rank(lhs)
+            let rr = rank(rhs)
+            if rl != rr { return rl < rr }
+            return lhs < rhs
+        }
     }
 }
