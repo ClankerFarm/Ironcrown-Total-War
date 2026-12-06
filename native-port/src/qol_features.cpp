@@ -558,7 +558,7 @@ void LoadFactionNames(const std::string& install_dir, const std::vector<std::str
     candidates.push_back(fs::path(mod) / "data/descr_sm_factions.txt");
   std::vector<fs::path> roots = {fs::path(install_dir)};
   if (const char* home = std::getenv("HOME"))
-    roots.push_back(fs::path(home) / "Library/Application Support/mod-for-mac-tw/install");
+    roots.push_back(fs::path(home) / "Library/Application Support/ironcrown-tw/install");
   for (const std::string& a : game_args) {
     std::string rel;
     if (a.rfind("@", 0) == 0) {

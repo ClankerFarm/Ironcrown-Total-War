@@ -359,13 +359,16 @@ void TestGarrison() {
       "type Swordsmen\r\ncategory infantry\r\nclass heavy\r\nstat_cost 1, 500, 150\r\n"
       "type Ram\ncategory siege\nclass light\nstat_cost 1, 100, 50\n"
       "type General\ncategory cavalry\nclass heavy\nattributes general_unit, sea_faring\n"
-      "stat_cost 1, 1000, 100\n");
-  assert(units.size() == 6);
+      "stat_cost 1, 1000, 100\n"
+      "type Sellswords\ncategory infantry\nclass heavy\nattributes sea_faring, mercenary_unit\n"
+      "stat_cost 1, 1200, 900\n");
+  assert(units.size() == 7);
   assert(units.at("town militia").role == g::Role::Melee && units.at("town militia").cost == 200);
   assert(units.at("knights").role == g::Role::Cavalry);
   assert(units.at("archers").role == g::Role::Missile);
   assert(units.at("swordsmen").cost == 500);
   assert(units.at("ram").role == g::Role::Skip && units.at("general").role == g::Role::Skip);
+  assert(units.at("sellswords").role == g::Role::Skip);
 
   const std::string edb =
       "building core_building\n{\n    levels wooden_pallisade wooden_wall stone_wall \n}\n"
@@ -374,7 +377,38 @@ void TestGarrison() {
   assert(g::ParseBuildingLevels(edb, "core_castle_building")[1] == "castle");
   assert(g::ParseBuildingLevels(edb, "missing").empty());
 
-  const std::vector<std::string> caps{"Town Militia", "Archers", "Swordsmen", "Ram"};
+  const std::string edb_recruits =
+      "building recruitment_lannister\n"
+      "{\n"
+      "    levels levy_mustering_field mustering_field\n"
+      "    {\n"
+      "        levy_mustering_field requires factions { england, }\n"
+      "        {\n"
+      "            capability\n"
+      "            {\n"
+      "                recruit_pool \"Spear Levy\" 1 0.3 3 0 requires factions { england, } and event_counter ec 1 ; comment\n"
+      "            }\n"
+      "        }\n"
+      "        mustering_field requires factions { england, }\n"
+      "        {\n"
+      "            capability\n"
+      "            {\n"
+      "                recruit_pool \"Lannister Spearmen\" 1 0.3 3 0 requires factions { england, }\n"
+      "                recruit_pool \"Militia\" 1 0.3 3 0\n"
+      "            }\n"
+      "        }\n"
+      "    }\n"
+      "}\n";
+  const auto recruits = g::ParseBuildingRecruits(edb_recruits);
+  assert(recruits.at("levy_mustering_field").size() == 1);
+  assert(recruits.at("levy_mustering_field")[0].unit == "spear levy");
+  assert(recruits.at("levy_mustering_field")[0].factions == std::vector<std::string>{"england"});
+  assert(recruits.at("mustering_field").size() == 2);
+  assert(recruits.at("mustering_field")[0].unit == "lannister spearmen");
+  assert(recruits.at("mustering_field")[1].unit == "militia");
+  assert(recruits.at("mustering_field")[1].factions.empty());
+
+  const std::vector<std::string> caps{"Town Militia", "Archers", "Swordsmen", "Sellswords", "Ram"};
 
   // Sizes grow with the tier, castles field more, never close to 20.
   assert(g::GarrisonSize(0, false) == 1 && g::GarrisonSize(5, false) == 8);
@@ -390,12 +424,13 @@ void TestGarrison() {
   auto plan = g::PlanGarrison(4, false, caps, units);
   assert(count(plan) == 6);
   assert(plan[0].first == "Swordsmen");  // the best melee unit leads
-  bool has_archers = false, has_ram = false;
+  bool has_archers = false, has_ram = false, has_sellswords = false;
   for (const auto& p : plan) {
     has_archers |= p.first == "Archers" && p.second == 2;
     has_ram |= p.first == "Ram";
+    has_sellswords |= p.first == "Sellswords";
   }
-  assert(has_archers && !has_ram);
+  assert(has_archers && !has_ram && !has_sellswords);
   // With stables: one cavalry unit at 6+.
   auto with_cav = caps;
   with_cav.push_back("Knights");

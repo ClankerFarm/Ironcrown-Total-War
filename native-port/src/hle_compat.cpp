@@ -662,7 +662,7 @@ HLE("d3dx9_30.dll", D3DXAssembleShader, 7) {
   std::string error;
   if (!mfmtw::AssembleShader(source, macros, &tokens, &error)) {
     DumpShaderAssembly(source, "FAILED: " + error);
-    std::fprintf(stderr, "mod-for-mac-tw: D3DXAssembleShader failed: %s\n", error.c_str());
+    std::fprintf(stderr, "ironcrown-tw: D3DXAssembleShader failed: %s\n", error.c_str());
     if (out_errors) {
       std::string message = "D3DXAssembleShader: " + error;
       Wr32(out_errors, NewD3dxBuffer(c, message.c_str(), uint32_t(message.size() + 1)));

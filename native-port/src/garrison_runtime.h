@@ -13,6 +13,7 @@ struct ModData {
   std::vector<std::string> city_levels;    // core_building levels
   std::vector<std::string> castle_levels;  // core_castle_building levels
   std::map<std::string, UnitInfo> units;   // export_descr_unit.txt
+  std::map<std::string, std::vector<BuildingRecruit>> building_recruits;
   bool loaded = false;
 };
 const ModData& Data();

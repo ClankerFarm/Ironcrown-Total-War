@@ -18,7 +18,7 @@ namespace fs = std::filesystem;
 
 int main(int argc, char** argv) {
   if (argc < 2) {
-    std::cerr << "Usage: mod_for_mac_tw <Medieval II install folder> [game arguments...]\n";
+    std::cerr << "Usage: ironcrown_tw <Medieval II install folder> [game arguments...]\n";
     return 2;
   }
 
@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
 
   // Diagnostics: MFMTW_TRACE=1 enables the runtime's import-call trace (the
   // pinned runtime never sets g_trace itself). Narrow it with the runtime's
-  // own "MOD-FOR-MAC-TW_TRACE_FILTER" (substring of "dll!name").
+  // own "IRONCROWN-TW_TRACE_FILTER" (substring of "dll!name").
   if (const char* trace = std::getenv("MFMTW_TRACE"); trace && std::strcmp(trace, "1") == 0)
     recomp::g_trace = true;
   mfmtw::qol::InitFromEnv();
@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
     mfmtw::qol::LoadFactionNames(install.string(), game_arg_list);
 
   recomp::GameConfig game;
-  game.id = "mod-for-mac-tw";
+  game.id = "ironcrown-tw";
   game.guest_dir = R"(C:\Games\Medieval II Total War)";
   game.exe_name = "medieval2.exe";
   game.fullscreen = recomp::GameConfig::Fullscreen::Window;
@@ -163,6 +163,7 @@ int main(int argc, char** argv) {
       }
     }
     mfmtw::qol::OnFrame();
+    mfmtw::fps::EnsureAppIcon();
     if (cfg.fps_overlay) mfmtw::fps::OnFramePresented(fps, frame_ms);
   };
   game.thread_qos = [](recomp::gaddr entry, uint64_t, recomp::platform::ThreadQos* out) {

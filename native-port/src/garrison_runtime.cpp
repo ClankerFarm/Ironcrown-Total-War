@@ -39,6 +39,7 @@ const ModData& Data() {
     const std::string edb = ReadFile(dir / "export_descr_buildings.txt");
     data.city_levels = ParseBuildingLevels(edb, "core_building");
     data.castle_levels = ParseBuildingLevels(edb, "core_castle_building");
+    data.building_recruits = ParseBuildingRecruits(edb);
     data.units = ParseUnits(ReadFile(dir / "export_descr_unit.txt"));
     data.loaded = !data.units.empty() && !data.city_levels.empty();
     std::fprintf(stderr, "garrison: %zu+%zu core levels, %zu unit types from %s\n",
