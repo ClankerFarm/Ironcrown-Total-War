@@ -10,4 +10,4 @@ regenerate it with `git -C out/deps/x86recomp diff -- <files>` after a change.
 Patches may add files (e.g. 0015 adds `src/runtime/gfx/tex_upscale.h`);
 the build scripts delete those before re-applying the series. Regenerate a
 patch from a worktree of the pin with all earlier patches applied and
-committed: `git add -A && git diff --cached > patches/x86recomp-NNNN-….patch`.
+committed: `git add -A && git diff --cached > patches/x86recomp-NNNN-….patch`. 
