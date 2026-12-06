@@ -2,7 +2,7 @@
 # CI for Ironcrown. Runs anywhere with python3, bash and a C++20 clang:
 # the full engine build needs the user's own game files, so it is not run here.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 echo "== shell scripts parse"
 for script in native-port/scripts/*.sh scripts/*.sh; do

@@ -1,9 +1,9 @@
-# Hemmeligheter
+# Secrets
 .env
 .env.*
 !.env.example
 
-# Bygg og avhengigheter
+# Build and dependencies
 build/
 dist/
 *.egg-info/
@@ -12,19 +12,19 @@ __pycache__/
 node_modules/
 target/
 
-# Editor og OS
+# Editor and OS
 .idea/
 .vscode/
 *.swp
 .DS_Store
 
-# Lokale data og logger
+# Local data and logs
 data/
 !native-port/data/
 *.log
 logs/
 
-# Claude Code, lokale innstillinger
+# Claude Code local settings
 .claude/settings.local.json
 
 # Ironcrown: generated lifts, upstream checkout, build output, logs

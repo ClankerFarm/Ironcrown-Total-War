@@ -4,16 +4,25 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUTPUT_APP="$REPO_ROOT/dist/Ironcrown.app"
 SDK_DIR=""
+VERSION="${IRONCROWN_VERSION:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output) OUTPUT_APP="$2"; shift 2 ;;
     --sdk-dir) SDK_DIR="$2"; shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
-VERSION="$(tr -d '[:space:]' < "$REPO_ROOT/VERSION")"
+extract_app_version() {
+  sed -nE 's/.*defaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$1" | head -n 1
+}
+
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(extract_app_version "$REPO_ROOT/app/AppModels.swift")"
+fi
+[[ -n "$VERSION" ]] || { echo "Unable to determine Ironcrown version" >&2; exit 2; }
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-app.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 STAGE_APP="$STAGING/$(basename "$OUTPUT_APP")"
@@ -30,7 +39,6 @@ chmod 755 "$STAGE_APP/Contents/MacOS/Ironcrown"
 
 echo "Bundling engine build payload..."
 PORT_DEST="$STAGE_APP/Contents/Resources/port"
-cp "$REPO_ROOT/VERSION" "$PORT_DEST/VERSION"
 mkdir -p "$PORT_DEST/native-port" "$PORT_DEST/scripts"
 cp "$REPO_ROOT/native-port/CMakeLists.txt" "$PORT_DEST/native-port/"
 cp "$REPO_ROOT/native-port/lift-roots.tsv" "$PORT_DEST/native-port/"

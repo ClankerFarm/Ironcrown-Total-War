@@ -11,6 +11,7 @@ MOD_CFG=""
 ENGINE_DIR="$HOME/Library/Application Support/ironcrown-tw/engine"
 CACHE_DIR=""
 SDK_DIR=""
+VERSION="${IRONCROWN_VERSION:-}"
 NO_SDK=0
 INCREMENTAL=1
 
@@ -23,6 +24,7 @@ while [[ $# -gt 0 ]]; do
     --source-root) SOURCE_ROOT="$2"; shift 2 ;;
     --cache-dir) CACHE_DIR="$2"; shift 2 ;;
     --sdk-dir) SDK_DIR="$2"; shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
     --no-sdk) NO_SDK=1; shift ;;
     --incremental) INCREMENTAL=1; shift ;;
     --clean) INCREMENTAL=0; shift ;;
@@ -60,7 +62,26 @@ mkdir -p "$CACHE_DIR"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd)"
 
 PORT_ROOT="$SOURCE_ROOT/native-port"
-VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
+if [[ -z "$VERSION" && -n "$SDK_DIR" && -f "$SDK_DIR/sdk-manifest.json" ]]; then
+  VERSION="$(python3 - "$SDK_DIR/sdk-manifest.json" <<'PY'
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    print(json.load(f).get("version", ""))
+PY
+)"
+fi
+if [[ -z "$VERSION" && -f "$SOURCE_ROOT/../../Info.plist" ]]; then
+  VERSION="$(python3 - "$SOURCE_ROOT/../../Info.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(plistlib.load(f).get("CFBundleShortVersionString", ""))
+PY
+)"
+fi
+if [[ -z "$VERSION" && -f "$SOURCE_ROOT/app/AppModels.swift" ]]; then
+  VERSION="$(sed -nE 's/.*defaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$SOURCE_ROOT/app/AppModels.swift" | head -n 1)"
+fi
+[[ -n "$VERSION" ]] || { echo "Unable to determine Ironcrown version" >&2; exit 2; }
 EXE_SHA256="$(shasum -a 256 "$GAME_EXE" | awk '{print $1}')"
 
 if [[ -z "$SDK_DIR" && "$NO_SDK" -eq 0 ]]; then

@@ -446,6 +446,7 @@ final class IroncrownViewModel: ObservableObject {
                 "--engine-dir", engineDir.path,
                 "--source-root", sourceRoot.path,
                 "--sdk-dir", sdkDir.path,
+                "--version", version,
                 isClean ? "--clean" : "--incremental"
             ]
             if includeMod {
