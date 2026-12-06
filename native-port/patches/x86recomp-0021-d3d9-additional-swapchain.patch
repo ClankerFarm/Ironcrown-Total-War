@@ -1,0 +1,104 @@
+diff --git a/src/runtime/hle/d3d9.cpp b/src/runtime/hle/d3d9.cpp
+index 5d4758e..a29dc55 100644
+--- a/src/runtime/hle/d3d9.cpp
++++ b/src/runtime/hle/d3d9.cpp
+@@ -90,6 +90,7 @@ using namespace guest;
+ constexpr GUID kIID_IUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+ constexpr GUID kIID_IDirect3D9 = {0x81BDCBCA, 0x64D4, 0x426D, {0xAE, 0x8D, 0xAD, 0x01, 0x47, 0xF4, 0x27, 0x5C}};
+ constexpr GUID kIID_IDirect3DDevice9 = {0xD0223B96, 0xBF7A, 0x43FD, {0x92, 0xBD, 0xA4, 0x3B, 0x0D, 0x82, 0xB9, 0xEB}};
++constexpr GUID kIID_IDirect3DSwapChain9 = {0x794950F2, 0xADFC, 0x458A, {0x90, 0x5E, 0x10, 0xA1, 0x0B, 0x0B, 0x50, 0x3B}};
+ 
+ constexpr uint32_t D3DCREATE_FPU_PRESERVE = 0x2;
+ constexpr uint32_t D3DPRESENT_INTERVAL_IMMEDIATE = 0x80000000;
+@@ -834,9 +835,70 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetSwapChain", D3DDev9_GetSwapChain, 3)
+   return D3D_OK;
+ }
+ 
++// (pPresentationParameters, ppSwapChain)
++HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateAdditionalSwapChain", D3DDev9_CreateAdditionalSwapChain, 3) {
++  Device* d = Dev(c);
++  const uint32_t pp_va = Arg(c, 1);
++  const uint32_t out_va = Arg(c, 2);
++  if (!pp_va || !out_va) {
++    if (out_va) Wr32(out_va, 0);
++    return D3DERR_INVALIDCALL;
++  }
++  D3DPRESENT_PARAMETERS pp = *G<D3DPRESENT_PARAMETERS>(pp_va);
++  if (!pp.hDeviceWindow) pp.hDeviceWindow = d->hwnd;
++  if (!pp.BackBufferWidth || !pp.BackBufferHeight) {
++    int w = 0, h = 0;
++    ClientAreaSize(pp.hDeviceWindow, &w, &h);
++    if (!pp.BackBufferWidth) pp.BackBufferWidth = UINT(w > 0 ? w : int(d->pp.BackBufferWidth));
++    if (!pp.BackBufferHeight) pp.BackBufferHeight = UINT(h > 0 ? h : int(d->pp.BackBufferHeight));
++  }
++  if (pp.BackBufferFormat == D3DFMT_UNKNOWN) pp.BackBufferFormat = D3DFMT_X8R8G8B8;
++  if (!pp.BackBufferCount) pp.BackBufferCount = 1;
++  *G<D3DPRESENT_PARAMETERS>(pp_va) = pp;
++  if (pp.BackBufferWidth != d->pp.BackBufferWidth || pp.BackBufferHeight != d->pp.BackBufferHeight) {
++    d->pp = pp;
++    UnbindAll(*d);
++    SetUpSwapChain(*d, Arg(c, 0));
++    BindTargets(*d);
++  }
++  if (!d->swapchain) {
++    auto s = std::make_shared<SwapChain>();
++    s->device = uint32_t(Arg(c, 0));
++    d->swapchain = com::Publish(s, SwapChainVtable());  // the device's reference
++  }
++  com::AddRef(d->swapchain);
++  Wr32(out_va, d->swapchain);
++  std::fprintf(stderr, "d3d9: CreateAdditionalSwapChain %ux%u %s\n", pp.BackBufferWidth,
++               pp.BackBufferHeight, pp.Windowed ? "windowed" : "fullscreen");
++  return D3D_OK;
++}
++
++static uint32_t ReadFrontBufferToSurface(Device& d, uint32_t dest_surface_va) {
++  auto* s = com::As<Surface>(dest_surface_va);
++  if (!s || s->kind != Surface::Kind::Offscreen || !s->mem) return D3DERR_INVALIDCALL;
++  const gfx::Format f = FormatFromD3D(s->desc.Format);
++  if (f != gfx::Format::A8R8G8B8 && f != gfx::Format::X8R8G8B8) return D3DERR_INVALIDCALL;
++  const uint32_t w = std::min<uint32_t>(s->desc.Width, d.pp.BackBufferWidth);
++  const uint32_t h = std::min<uint32_t>(s->desc.Height, d.pp.BackBufferHeight);
++  uint8_t* px = static_cast<uint8_t*>(GPtr(s->mem));
++  std::memset(px, 0, size_t(s->pitch) * s->desc.Height);
++  if (w && h) d.gfx->ReadBackFront({0, 0, int32_t(w), int32_t(h)}, px, s->pitch, gfx::Format::A8R8G8B8);
++  for (uint32_t y = 0; y < h; ++y)
++    for (uint32_t x = 0; x < w; ++x) px[size_t(y) * s->pitch + x * 4 + 3] = 0xFF;
++  return D3D_OK;
++}
++
++HLE_NAMED("d3d9.dll", "IDirect3DSwapChain9::QueryInterface", D3DSwap9_QueryInterface, 3) {
++  return QueryInterfaceFor(c, kIID_IDirect3DSwapChain9);
++}
+ HLE_NAMED("d3d9.dll", "IDirect3DSwapChain9::AddRef", D3DSwap9_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
+ HLE_NAMED("d3d9.dll", "IDirect3DSwapChain9::Release", D3DSwap9_Release, 1) { return com::Release(Arg(c, 0)); }
+ 
++// (pDestSurface)
++HLE_NAMED("d3d9.dll", "IDirect3DSwapChain9::GetFrontBufferData", D3DSwap9_GetFrontBufferData, 2) {
++  return ReadFrontBufferToSurface(*SwapDev(c), Arg(c, 1));
++}
++
+ // (pSourceRect, pDestRect, hDestWindowOverride, pDirtyRegion, dwFlags)
+ HLE_NAMED("d3d9.dll", "IDirect3DSwapChain9::Present", D3DSwap9_Present, 6) {
+   Device* d = SwapDev(c);
+@@ -953,19 +1015,7 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetLightEnable", D3DDev9_GetLightEnable
+ // surface may be larger than the back buffer (the display); the part past
+ // the front buffer is cleared. Alpha reads as opaque.
+ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::GetFrontBufferData", D3DDev9_GetFrontBufferData, 3) {
+-  Device* d = Dev(c);
+-  auto* s = com::As<Surface>(Arg(c, 2));
+-  if (!s || s->kind != Surface::Kind::Offscreen || !s->mem) return D3DERR_INVALIDCALL;
+-  const gfx::Format f = FormatFromD3D(s->desc.Format);
+-  if (f != gfx::Format::A8R8G8B8 && f != gfx::Format::X8R8G8B8) return D3DERR_INVALIDCALL;
+-  const uint32_t w = std::min<uint32_t>(s->desc.Width, d->pp.BackBufferWidth);
+-  const uint32_t h = std::min<uint32_t>(s->desc.Height, d->pp.BackBufferHeight);
+-  uint8_t* px = static_cast<uint8_t*>(GPtr(s->mem));
+-  std::memset(px, 0, size_t(s->pitch) * s->desc.Height);
+-  if (w && h) d->gfx->ReadBackFront({0, 0, int32_t(w), int32_t(h)}, px, s->pitch, gfx::Format::A8R8G8B8);
+-  for (uint32_t y = 0; y < h; ++y)
+-    for (uint32_t x = 0; x < w; ++x) px[size_t(y) * s->pitch + x * 4 + 3] = 0xFF;
+-  return D3D_OK;
++  return ReadFrontBufferToSurface(*Dev(c), Arg(c, 2));
+ }
+ 
+ // (index, ppRenderTarget)
