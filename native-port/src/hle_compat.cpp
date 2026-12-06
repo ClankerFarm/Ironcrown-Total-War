@@ -663,6 +663,11 @@ HLE("d3dx9_30.dll", D3DXAssembleShader, 7) {
   if (!mfmtw::AssembleShader(source, macros, &tokens, &error)) {
     DumpShaderAssembly(source, "FAILED: " + error);
     std::fprintf(stderr, "ironcrown-tw: D3DXAssembleShader failed: %s\n", error.c_str());
+    if (const char* diag = std::getenv("MFMTW_DIAGNOSTIC_LOG"); diag && std::strcmp(diag, "1") == 0) {
+      const std::string preview = source.substr(0, 240);
+      std::fprintf(stderr, "[diag][shader] failing shader snippet (len=%zu): %s\n",
+                   source.size(), preview.c_str());
+    }
     if (out_errors) {
       std::string message = "D3DXAssembleShader: " + error;
       Wr32(out_errors, NewD3dxBuffer(c, message.c_str(), uint32_t(message.size() + 1)));
