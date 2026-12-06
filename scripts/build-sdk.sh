@@ -64,12 +64,25 @@ BUILD_LIFTER="$CACHE_DIR/build/lifter"
 "$CMAKE_BIN" --build "$BUILD_LIFTER" --target recomp_lift --parallel
 
 echo "[SDK 3/4] Building ironcrown_port static library and SDK probe..."
+LLVM_PREFIX=""
+for cand in "${RECOMP_LLVM_ROOT:-}" /opt/homebrew/opt/llvm /usr/local/opt/llvm /opt/homebrew/opt/llvm@*; do
+  if [[ -n "$cand" && -f "$cand/lib/libLLVMDemangle.a" ]]; then
+    LLVM_PREFIX="$cand"
+    break
+  fi
+done
+LLVM_CMAKE_ARGS=()
+if [[ -n "$LLVM_PREFIX" ]]; then
+  LLVM_CMAKE_ARGS=(-DRECOMP_LLVM_ROOT="$LLVM_PREFIX")
+fi
+
 BUILD_PORT="$CACHE_DIR/build/port"
 "$CMAKE_BIN" -S "$PORT_ROOT" -B "$BUILD_PORT" -G Ninja \
   -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
   -DFETCHCONTENT_SOURCE_DIR_X86RECOMP="$X86RECOMP_ROOT" \
   -DMFMTW_BUILD_SDK_ONLY=ON \
-  -DCMAKE_BUILD_TYPE=Release
+  -DCMAKE_BUILD_TYPE=Release \
+  ${LLVM_CMAKE_ARGS[@]+"${LLVM_CMAKE_ARGS[@]}"}
 "$CMAKE_BIN" --build "$BUILD_PORT" --target ironcrown_port ironcrown_sdk_probe --parallel
 
 echo "[SDK 4/4] Staging SDK payload and archiving..."
