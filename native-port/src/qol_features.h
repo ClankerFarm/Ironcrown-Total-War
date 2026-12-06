@@ -21,6 +21,11 @@ struct Config {
   std::string formations_ai_txt;
   std::string pathfinding_txt;
   bool easy_nightfight = false;
+  bool campaign_rotate_camera = false;
+  bool universal_armour = false;
+  bool pop_on_disband = false;
+  bool no_event_cutscenes = false;
+  bool unlimited_men = false;
   bool garrisons = false;      // MFMTW_GARRISONS: automatic settlement garrisons
   bool garrison_all = false;   // MFMTW_GARRISON_SCOPE=all: every faction, not just the player
   int replenish = 0;           // MFMTW_REPLENISH: 0 off, 1 slow, 2 normal, 3 fast
@@ -34,7 +39,8 @@ void SetConfigForTest(const Config& cfg);
 // Filters a 256-byte DirectInput8 keyboard state buffer (DIK_* scancodes).
 // Kept as a safety net; primary WASD remapping happens in TransformInputEvent
 // so both Win32 (hotkeys like Diplomacy 'D') and DirectInput8 see arrow keys.
-void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active);
+void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
+                               bool strat_camera_active = false);
 
 // Lightweight, SDL-header-free representation of the subset of SDL_Event
 // fields used by input QoL transformation so unit tests run without SDL3.
@@ -56,17 +62,26 @@ struct InputEvent {
   uint8_t button = 0;     // 1 = left, 2 = middle, 3 = right
   uint32_t state = 0;     // SDL_MouseButtonFlags bitmask (bit 0 = L, bit 2 = R)
   uint32_t text_char = 0; // TextInput: the character, if the text is exactly one ASCII one
+  int32_t motion_xrel = 0;
   // Modifier state the host reports at the time of the event (SDL_GetModState):
   // reliable even when a modifier's own key event was missed (focus changes).
   bool mod_cmd = false;
   bool mod_alt = false;
+  bool mod_shift = false;
+  // Context flags supplied by the runtime bridge:
+  bool can_start_battle_drag = false;
+  bool strat_camera_active = false;
 };
 
 // SDL3 scancode/button constants used by TransformInputEvent (verified via static_assert).
 inline constexpr uint32_t kScancodeA = 4;
 inline constexpr uint32_t kScancodeD = 7;
+inline constexpr uint32_t kScancodeE = 8;
+inline constexpr uint32_t kScancodeQ = 20;
 inline constexpr uint32_t kScancodeS = 22;
 inline constexpr uint32_t kScancodeW = 26;
+inline constexpr uint32_t kScancodeEscape = 41;
+inline constexpr uint32_t kScancodeHome = 74;
 inline constexpr uint32_t kScancodeRight = 79;
 inline constexpr uint32_t kScancodeLeft = 80;
 inline constexpr uint32_t kScancodeDown = 81;
@@ -79,9 +94,16 @@ inline constexpr uint32_t kScancodeRAlt = 230;
 inline constexpr uint32_t kScancodeRGui = 231;
 
 inline constexpr uint8_t kMouseButtonLeft = 1;
+inline constexpr uint8_t kMouseButtonMiddle = 2;
 inline constexpr uint8_t kMouseButtonRight = 3;
 inline constexpr uint32_t kMouseMaskLeft = 1u << 0;
 inline constexpr uint32_t kMouseMaskRight = 1u << 2;
+
+enum class FormationDragMode : uint8_t {
+  None = 0,
+  Translate = 1,
+  Rotate = 2,
+};
 
 struct InputFilterState {
   bool ctrl_left_down = false;
@@ -90,12 +112,19 @@ struct InputFilterState {
   bool alt_right_down = false;
   bool cmd_left_down = false;
   bool cmd_right_down = false;
-  bool left_as_right_active = false;
-  // Command + left drag: the press is held back and the release becomes a
-  // right-button press at the release point (the bridge sends the matching
-  // right-button release a couple of frames later).
-  bool cmd_move_active = false;
-  bool pending_right_up = false;
+
+  FormationDragMode battle_drag_mode = FormationDragMode::None;
+  bool battle_drag_release_pending = false;
+  bool battle_drag_cancel_pending = false;
+  bool battle_drag_shift = false;
+  float battle_drag_rot_dx = 0.0f;
+
+  bool strat_q_down = false;
+  bool strat_e_down = false;
+  bool strat_mmb_down = false;
+  float strat_mmb_dx = 0.0f;
+  bool strat_reset_yaw = false;
+
   uint8_t wasd_remapped_mask = 0;  // bit 0=W, 1=A, 2=S, 3=D
 
   bool ctrl_down() const { return ctrl_left_down || ctrl_right_down; }
@@ -104,15 +133,12 @@ struct InputFilterState {
 };
 
 // Transforms WASD -> Arrow keys (blocking conflicting Win32 letter hotkeys
-// like Diplomacy 'D' / Withdraw 'W') and Command/Option + Left-Drag ->
-// Right-Drag (Medieval II moves and turns formations with the right button).
-// Command key events are consumed while the drag remap is on (they would reach
-// the game as Windows keys); while a remapped drag is held the game must see
-// no Alt (left_as_right_active: the bridge hides it). Returns true if the
-// caller should consume the event.
+// like Diplomacy 'D' / Withdraw 'W'), tracks Command/Option battle formation
+// drag/rotate, and captures Q/E/Middle-Mouse for 360° campaign camera rotation.
+// Returns true if the caller should consume the event.
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
-                         bool text_input_active);
+                         bool campaign_rotate_enabled, bool text_input_active);
 
 struct ParsedExtraCommand {
   enum class Kind {
@@ -169,5 +195,21 @@ void FilterDInputKeyboard(uint8_t keys[256]);
 bool FilterSdlEvent(void* sdl_event);
 // Called by the runtime every 250 ms of presented frames: sends delayed synthetic input.
 void OnFrame();
+
+struct FormationDragSnapshot {
+  FormationDragMode mode = FormationDragMode::None;
+  bool release_pending = false;
+  bool cancel_pending = false;
+  bool shift_down = false;
+  bool option_rotate_held = false;
+  float rotate_dx = 0.0f;
+};
+
+// Implemented in qol_runtime_bridge.cpp, consumed by battle hooks in qol_console_hook.cpp.
+FormationDragSnapshot ConsumeFormationDragInput();
+void ConsumeStratCameraInput(bool* q_down, bool* e_down, float* mmb_dx, bool* reset_yaw);
+
+// Implemented in qol_console_hook.cpp, queried by qol_runtime_bridge.cpp.
+bool CanStartBattleFormationDrag();
 
 }  // namespace mfmtw::qol

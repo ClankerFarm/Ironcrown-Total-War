@@ -11,6 +11,7 @@ MOD_CFG=""
 ENGINE_DIR="$HOME/Library/Application Support/mod-for-mac-tw/engine"
 CACHE_DIR=""
 SDK_DIR=""
+NO_SDK=0
 INCREMENTAL=1
 
 while [[ $# -gt 0 ]]; do
@@ -22,6 +23,7 @@ while [[ $# -gt 0 ]]; do
     --source-root) SOURCE_ROOT="$2"; shift 2 ;;
     --cache-dir) CACHE_DIR="$2"; shift 2 ;;
     --sdk-dir) SDK_DIR="$2"; shift 2 ;;
+    --no-sdk) NO_SDK=1; shift ;;
     --incremental) INCREMENTAL=1; shift ;;
     --clean) INCREMENTAL=0; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
@@ -61,7 +63,7 @@ PORT_ROOT="$SOURCE_ROOT/native-port"
 VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
 EXE_SHA256="$(shasum -a 256 "$GAME_EXE" | awk '{print $1}')"
 
-if [[ -z "$SDK_DIR" ]]; then
+if [[ -z "$SDK_DIR" && "$NO_SDK" -eq 0 ]]; then
   DEFAULT_SDK="$HOME/Library/Application Support/mod-for-mac-tw/sdk/v${VERSION}"
   if [[ -f "$DEFAULT_SDK/sdk-manifest.json" ]]; then
     SDK_DIR="$DEFAULT_SDK"

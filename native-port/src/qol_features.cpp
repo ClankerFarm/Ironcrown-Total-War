@@ -58,7 +58,9 @@ std::vector<std::string> TokenizeCommand(const std::string& line) {
 }
 
 // DIK scancodes (DirectInput8)
+constexpr uint8_t kDikQ = 0x10;
 constexpr uint8_t kDikW = 0x11;
+constexpr uint8_t kDikE = 0x12;
 constexpr uint8_t kDikLCtrl = 0x1D;
 constexpr uint8_t kDikA = 0x1E;
 constexpr uint8_t kDikS = 0x1F;
@@ -111,6 +113,11 @@ void InitFromEnv() {
     g_cfg.pathfinding_txt.clear();
   }
   g_cfg.easy_nightfight = EnvFlag("MFMTW_EASY_NIGHTFIGHT");
+  g_cfg.campaign_rotate_camera = EnvFlag("MFMTW_CAMPAIGN_ROTATE_CAMERA");
+  g_cfg.universal_armour = EnvFlag("MFMTW_UNIVERSAL_ARMOUR");
+  g_cfg.pop_on_disband = EnvFlag("MFMTW_POP_ON_DISBAND");
+  g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
+  g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
   {
     const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
     g_cfg.garrison_all = scope && std::strcmp(scope, "all") == 0;
@@ -134,14 +141,26 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s unlimited_men=%s\n",
+               g_cfg.campaign_rotate_camera ? "on" : "off",
+               g_cfg.universal_armour ? "on" : "off",
+               g_cfg.pop_on_disband ? "on" : "off",
+               g_cfg.no_event_cutscenes ? "on" : "off",
+               g_cfg.unlimited_men ? "on" : "off");
 }
 
 const Config& GetConfig() { return g_cfg; }
 
 void SetConfigForTest(const Config& cfg) { g_cfg = cfg; }
 
-void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active) {
-  if (!g_cfg.wasd || text_input_active) return;
+void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
+                               bool strat_camera_active) {
+  if (text_input_active) return;
+  if (g_cfg.campaign_rotate_camera && strat_camera_active) {
+    keys[kDikQ] = 0;
+    keys[kDikE] = 0;
+  }
+  if (!g_cfg.wasd) return;
   const bool ctrl = (keys[kDikLCtrl] & 0x80) != 0 || (keys[kDikRCtrl] & 0x80) != 0;
   const bool alt = (keys[kDikLAlt] & 0x80) != 0 || (keys[kDikRAlt] & 0x80) != 0;
   if (ctrl || alt) return;
@@ -160,11 +179,15 @@ void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active) {
 
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
-                         bool text_input_active) {
+                         bool campaign_rotate_enabled, bool text_input_active) {
   switch (ev.kind) {
-    case EventKind::FocusLost:
+    case EventKind::FocusLost: {
+      const bool cancel = (state.battle_drag_mode != FormationDragMode::None) ||
+                          state.battle_drag_cancel_pending;
       state = {};
+      state.battle_drag_cancel_pending = cancel;
       break;
+    }
     case EventKind::KeyDown:
     case EventKind::KeyUp: {
       const bool down = (ev.kind == EventKind::KeyDown);
@@ -174,13 +197,30 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       else if (ev.scancode == kScancodeRAlt) state.alt_right_down = down;
       else if (ev.scancode == kScancodeLGui) {
         state.cmd_left_down = down;
-        // Command reaches the game as Alt: Command + drag is then Alt + right
-        // drag, Medieval II's "move the group keeping its formation" drag (a
-        // plain right drag redraws the units as one line).
-        if (cmd_drag_enabled) ev.scancode = kScancodeLAlt;
+        if (cmd_drag_enabled) return true;
       } else if (ev.scancode == kScancodeRGui) {
         state.cmd_right_down = down;
-        if (cmd_drag_enabled) ev.scancode = kScancodeRAlt;
+        if (cmd_drag_enabled) return true;
+      } else if (down && ev.scancode == kScancodeEscape &&
+                 state.battle_drag_mode != FormationDragMode::None) {
+        state.battle_drag_mode = FormationDragMode::None;
+        state.battle_drag_release_pending = false;
+        state.battle_drag_cancel_pending = true;
+        return true;
+      } else if (ev.scancode == kScancodeQ &&
+                 ((campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) ||
+                  (!down && state.strat_q_down))) {
+        state.strat_q_down = down;
+        return true;
+      } else if (ev.scancode == kScancodeE &&
+                 ((campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) ||
+                  (!down && state.strat_e_down))) {
+        state.strat_e_down = down;
+        return true;
+      } else if (down && ev.scancode == kScancodeHome &&
+                 campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) {
+        state.strat_reset_yaw = true;
+        return true;
       } else {
         uint32_t arrow = 0;
         uint8_t bit = 0;
@@ -202,41 +242,61 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       break;
     }
     case EventKind::MouseButtonDown:
-      // Command + left drag moves the selected group: nothing reaches the game
-      // while dragging; on release the game gets Alt (Command) + right click
-      // at the release point, which moves the group there keeping its
-      // formation and facing.
       if (cmd_drag_enabled && ev.button == kMouseButtonLeft &&
-          (state.cmd_down() || ev.mod_cmd)) {
-        state.cmd_move_active = true;
+          !text_input_active && ev.can_start_battle_drag) {
+        if (state.cmd_down() || ev.mod_cmd) {
+          state.battle_drag_mode = FormationDragMode::Translate;
+          state.battle_drag_release_pending = false;
+          state.battle_drag_cancel_pending = false;
+          state.battle_drag_shift = ev.mod_shift;
+          state.battle_drag_rot_dx = 0.0f;
+          return true;
+        }
+        if (state.alt_down() || ev.mod_alt) {
+          state.battle_drag_mode = FormationDragMode::Rotate;
+          state.battle_drag_release_pending = false;
+          state.battle_drag_cancel_pending = false;
+          state.battle_drag_shift = ev.mod_shift;
+          state.battle_drag_rot_dx = 0.0f;
+          return true;
+        }
+      }
+      if (ev.button == kMouseButtonRight &&
+          state.battle_drag_mode != FormationDragMode::None) {
+        state.battle_drag_mode = FormationDragMode::None;
+        state.battle_drag_release_pending = false;
+        state.battle_drag_cancel_pending = true;
         return true;
       }
-      // Option + left button becomes the right button: Alt + right drag places
-      // the group at the press point keeping its formation and turns it.
-      // (Option + right button alone stays Alt + right button, force melee.)
-      if (cmd_drag_enabled && ev.button == kMouseButtonLeft &&
-          (state.alt_down() || ev.mod_alt)) {
-        state.left_as_right_active = true;
-        ev.button = kMouseButtonRight;
+      if (campaign_rotate_enabled && ev.button == kMouseButtonMiddle &&
+          ev.strat_camera_active && !text_input_active) {
+        state.strat_mmb_down = true;
+        return true;
       }
       break;
     case EventKind::MouseButtonUp:
-      if (state.cmd_move_active && ev.button == kMouseButtonLeft) {
-        state.cmd_move_active = false;
-        state.pending_right_up = true;
-        ev.kind = EventKind::MouseButtonDown;
-        ev.button = kMouseButtonRight;
-        break;
+      if (state.battle_drag_mode != FormationDragMode::None &&
+          ev.button == kMouseButtonLeft) {
+        state.battle_drag_release_pending = true;
+        state.battle_drag_shift = ev.mod_shift;
+        return true;
       }
-      if (state.left_as_right_active && ev.button == kMouseButtonLeft) {
-        state.left_as_right_active = false;
-        ev.button = kMouseButtonRight;
+      if (state.strat_mmb_down && ev.button == kMouseButtonMiddle) {
+        state.strat_mmb_down = false;
+        return true;
       }
       break;
     case EventKind::MouseMotion:
-      if (state.cmd_move_active) ev.state &= ~kMouseMaskLeft;
-      if (state.left_as_right_active) {
-        ev.state = (ev.state & ~kMouseMaskLeft) | kMouseMaskRight;
+      if (state.battle_drag_mode != FormationDragMode::None) {
+        ev.state &= ~kMouseMaskLeft;
+        if (state.battle_drag_mode == FormationDragMode::Translate &&
+            (state.alt_down() || ev.mod_alt)) {
+          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel);
+        }
+      }
+      if (state.strat_mmb_down) {
+        state.strat_mmb_dx += static_cast<float>(ev.motion_xrel);
+        return true;
       }
       break;
     case EventKind::TextInput:
@@ -245,6 +305,10 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
           (ev.text_char == 'w' || ev.text_char == 'a' || ev.text_char == 's' ||
            ev.text_char == 'd' || ev.text_char == 'W' || ev.text_char == 'A' ||
            ev.text_char == 'S' || ev.text_char == 'D'))
+        return true;
+      if (campaign_rotate_enabled && ev.strat_camera_active && !text_input_active &&
+          (ev.text_char == 'q' || ev.text_char == 'Q' ||
+           ev.text_char == 'e' || ev.text_char == 'E'))
         return true;
       break;
     case EventKind::Other:
