@@ -1,0 +1,205 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -1042,7 +1042,8 @@
+       c.stencil_ref = uint8_t(stencil);
+       c.scissor = {r.left, r.top, r.right - r.left, r.bottom - r.top};
+       AddVertices(c, q, 6, sizeof(V));
+-      cmds_.push_back(c);
++      c.pipeline = Pipeline(c.key);
++    cmds_.push_back(c);
+     }
+   }
+ 
+@@ -1109,6 +1110,7 @@
+       c.first = first_vertex;
+       c.count = std::min(n, nv);
+     }
++    c.pipeline = Pipeline(c.key);
+     cmds_.push_back(c);
+   }
+ 
+@@ -1572,9 +1574,10 @@
+ #endif
+       sc.smp[r] = Sampler(sk);
+     }
+-    ShaderPipeline(sc.key);
++    c.pipeline = ShaderPipeline(sc.key);
+     c.shader = int(shader_cmds_.size());
+     shader_cmds_.push_back(sc);
++    c.pipeline = Pipeline(c.key);
+     cmds_.push_back(c);
+   }
+ 
+@@ -1661,6 +1664,7 @@
+     uint32_t first = 0, count = 0;
+     int32_t base = 0;
+     int shader = -1;  // shader_cmds_ index for a DrawShader
++    SDL_GPUGraphicsPipeline* pipeline = nullptr;
+   };
+   // What a DrawShader adds to its Cmd: samplers (vertex 0-3, pixel 0-15)
+   // and the uniform blocks in ubytes_ (vertex then pixel: float
+@@ -2056,10 +2060,30 @@
+       std::fill(std::begin(pushed), std::end(pushed), ~0u);
+       bool have_constant = false;
+       SDL_FColor constant{};
+-      for (const Cmd& c : cmds_) {
++      SDL_GPUTextureSamplerBinding last_fs[16] = {};
++      uint32_t last_fs_n = 0;
++      SDL_GPUTextureSamplerBinding last_vs[4] = {};
++      uint32_t last_vs_n = 0;
++      bool have_vp = false;
++      SDL_GPUViewport last_vp{};
++      bool have_scissor = false;
++      SDL_Rect last_scissor{};
++      bool have_stencil = false;
++      uint8_t last_stencil = 0;
++
++      auto samplers_match = [](const SDL_GPUTextureSamplerBinding* a,
++                               const SDL_GPUTextureSamplerBinding* b, uint32_t n) {
++        for (uint32_t i = 0; i < n; i++) {
++          if (a[i].texture != b[i].texture || a[i].sampler != b[i].sampler) return false;
++        }
++        return true;
++      };
++
++      for (size_t idx = 0; idx < cmds_.size(); ) {
++        const Cmd& c = cmds_[idx];
+         if (c.shader >= 0) {
+           const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
+-          SDL_GPUGraphicsPipeline* p = ShaderPipeline(sc.key);
++          SDL_GPUGraphicsPipeline* p = c.pipeline ? c.pipeline : ShaderPipeline(sc.key);
+           if (p != bound) {
+             SDL_BindGPUGraphicsPipeline(rp, p);
+             bound = p;
+@@ -2072,17 +2096,31 @@
+             pushed[i] = sc.uoff[i];
+           }
+           vs = fs = -1;  // the fixed-function uniforms' slot 0 was overwritten
+-          SDL_GPUTextureSamplerBinding tb[20];
+-          for (uint32_t i = 0; i < 20; i++) tb[i] = {sc.tex[i], sc.smp[i]};
+-          if (sc.nvs) SDL_BindGPUVertexSamplers(rp, 0, tb + 16, sc.nvs);
+-          if (sc.nps) SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.nps);
++          if (sc.nvs > 0) {
++            SDL_GPUTextureSamplerBinding tb[4];
++            for (uint32_t i = 0; i < sc.nvs; i++) tb[i] = {sc.tex[16 + i], sc.smp[16 + i]};
++            if (sc.nvs != last_vs_n || !samplers_match(last_vs, tb, sc.nvs)) {
++              SDL_BindGPUVertexSamplers(rp, 0, tb, sc.nvs);
++              for (uint32_t i = 0; i < sc.nvs; i++) last_vs[i] = tb[i];
++              last_vs_n = sc.nvs;
++            }
++          }
++          if (sc.nps > 0) {
++            SDL_GPUTextureSamplerBinding tb[16];
++            for (uint32_t i = 0; i < sc.nps; i++) tb[i] = {sc.tex[i], sc.smp[i]};
++            if (sc.nps != last_fs_n || !samplers_match(last_fs, tb, sc.nps)) {
++              SDL_BindGPUFragmentSamplers(rp, 0, tb, sc.nps);
++              for (uint32_t i = 0; i < sc.nps; i++) last_fs[i] = tb[i];
++              last_fs_n = sc.nps;
++            }
++          }
+           if (!have_constant || std::memcmp(&constant, &sc.blend_constant, sizeof constant)) {
+             SDL_SetGPUBlendConstants(rp, sc.blend_constant);
+             constant = sc.blend_constant;
+             have_constant = true;
+           }
+         } else {
+-          SDL_GPUGraphicsPipeline* p = Pipeline(c.key);
++          SDL_GPUGraphicsPipeline* p = c.pipeline ? c.pipeline : Pipeline(c.key);
+           if (p != bound) {
+             SDL_BindGPUGraphicsPipeline(rp, p);
+             bound = p;
+@@ -2098,15 +2136,78 @@
+           }
+           SDL_GPUTextureSamplerBinding tb[8];
+           for (int i = 0; i < 8; i++) tb[i] = {c.tex[i] ? c.tex[i] : dummy_, c.smp[i]};
+-          SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
++          if (last_fs_n != 8 || !samplers_match(last_fs, tb, 8)) {
++            SDL_BindGPUFragmentSamplers(rp, 0, tb, 8);
++            for (int i = 0; i < 8; i++) last_fs[i] = tb[i];
++            last_fs_n = 8;
++          }
+         }
+-        SDL_SetGPUViewport(rp, &c.viewport);
+-        SDL_SetGPUScissor(rp, &c.scissor);
+-        SDL_SetGPUStencilReference(rp, c.stencil_ref);
+-        if (c.indexed)
+-          SDL_DrawGPUIndexedPrimitives(rp, c.count, 1, c.first, c.base, 0);
+-        else
++        if (!have_vp || std::memcmp(&last_vp, &c.viewport, sizeof last_vp) != 0) {
++          SDL_SetGPUViewport(rp, &c.viewport);
++          last_vp = c.viewport;
++          have_vp = true;
++        }
++        if (!have_scissor || std::memcmp(&last_scissor, &c.scissor, sizeof last_scissor) != 0) {
++          SDL_SetGPUScissor(rp, &c.scissor);
++          last_scissor = c.scissor;
++          have_scissor = true;
++        }
++        if (!have_stencil || last_stencil != c.stencil_ref) {
++          SDL_SetGPUStencilReference(rp, c.stencil_ref);
++          last_stencil = c.stencil_ref;
++          have_stencil = true;
++        }
++        const uint8_t prim =
++            c.shader >= 0 ? shader_cmds_[size_t(c.shader)].key.k.prim : c.key.prim;
++        if (c.indexed && prim == uint8_t(SDL_GPU_PRIMITIVETYPE_TRIANGLELIST)) {
++          uint32_t total_count = c.count;
++          while (idx + 1 < cmds_.size()) {
++            const Cmd& nxt = cmds_[idx + 1];
++            if (!nxt.indexed || nxt.base != c.base || nxt.first != c.first + total_count) break;
++            if ((nxt.shader >= 0) != (c.shader >= 0)) break;
++            if (nxt.stencil_ref != c.stencil_ref ||
++                std::memcmp(&nxt.viewport, &c.viewport, sizeof c.viewport) != 0 ||
++                std::memcmp(&nxt.scissor, &c.scissor, sizeof c.scissor) != 0) {
++              break;
++            }
++            if (c.shader >= 0) {
++              const ShaderCmd& sc = shader_cmds_[size_t(c.shader)];
++              const ShaderCmd& sc2 = shader_cmds_[size_t(nxt.shader)];
++              SDL_GPUGraphicsPipeline* p2 = nxt.pipeline ? nxt.pipeline : ShaderPipeline(sc2.key);
++              if (p2 != bound || sc.nvs != sc2.nvs || sc.nps != sc2.nps) break;
++              if (std::memcmp(sc.uoff, sc2.uoff, sizeof sc.uoff) != 0 ||
++                  std::memcmp(sc.ulen, sc2.ulen, sizeof sc.ulen) != 0 ||
++                  std::memcmp(&sc.blend_constant, &sc2.blend_constant, sizeof sc.blend_constant) != 0) {
++                break;
++              }
++              bool same = true;
++              for (uint32_t i = 0; i < sc.nps && same; i++) {
++                if (sc.tex[i] != sc2.tex[i] || sc.smp[i] != sc2.smp[i]) same = false;
++              }
++              for (uint32_t i = 0; i < sc.nvs && same; i++) {
++                if (sc.tex[16 + i] != sc2.tex[16 + i] || sc.smp[16 + i] != sc2.smp[16 + i]) {
++                  same = false;
++                }
++              }
++              if (!same) break;
++            } else {
++              SDL_GPUGraphicsPipeline* p2 = nxt.pipeline ? nxt.pipeline : Pipeline(nxt.key);
++              if (p2 != bound || c.vs != nxt.vs || c.fs != nxt.fs) break;
++              if (std::memcmp(c.tex, nxt.tex, sizeof c.tex) != 0 ||
++                  std::memcmp(c.smp, nxt.smp, sizeof c.smp) != 0) {
++                break;
++              }
++            }
++            total_count += nxt.count;
++            ++idx;
++          }
++          SDL_DrawGPUIndexedPrimitives(rp, total_count, 1, c.first, c.base, 0);
++        } else if (c.indexed) {
++          SDL_DrawGPUIndexedPrimitives(rp, c.count, 1, c.first, c.base, 0);
++        } else {
+           SDL_DrawGPUPrimitives(rp, c.count, 1, c.first, 0);
++        }
++        ++idx;
+       }
+       SDL_EndGPURenderPass(rp);
+     }
+@@ -2548,6 +2649,7 @@
+     V q[6] = {{x0, y0, 0, 1, 0, 0},   {x1, y0, 0, 1, u1, 0}, {x0, y1, 0, 1, 0, v1},
+               {x1, y0, 0, 1, u1, 0},  {x1, y1, 0, 1, u1, v1}, {x0, y1, 0, 1, 0, v1}};
+     AddVertices(c, q, 6, sizeof(V));
++    c.pipeline = Pipeline(c.key);
+     cmds_.push_back(c);
+   }
+ 

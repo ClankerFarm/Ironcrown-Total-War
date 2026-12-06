@@ -32,6 +32,13 @@ for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
 done
 if [[ "$patches_current" == "0" ]]; then
   git -C "$X86RECOMP_ROOT" checkout -q "$X86RECOMP_PIN" -- .
+  # Files the patches add are untracked at the pin: remove them so the
+  # patches apply again.
+  for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
+    [[ -e "$patch" ]] || continue
+    awk '/^--- \/dev\/null/ { getline; sub(/^\+\+\+ b\//, ""); print }' "$patch" |
+      while IFS= read -r added; do rm -f "$X86RECOMP_ROOT/$added"; done
+  done
   for patch in "$PORT_ROOT"/patches/x86recomp-*.patch; do
     [[ -e "$patch" ]] || continue
     git -C "$X86RECOMP_ROOT" apply "$patch"

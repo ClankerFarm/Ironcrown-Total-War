@@ -19,8 +19,22 @@ endif()
 recomp_add_lifted(mfmtw_lifted "${MFMTW_LIFTED_DIR}")
 # SDL3 for the host cursor (src/hle_compat.cpp); the same package x86recomp uses.
 find_package(SDL3 REQUIRED CONFIG)
-add_executable(mod_for_mac_tw src/main.cpp src/hle_compat.cpp src/shader_asm.cpp src/cursor_files.cpp $<TARGET_OBJECTS:mfmtw_lifted>)
+add_executable(mod_for_mac_tw
+  src/main.cpp
+  src/hle_compat.cpp
+  src/shader_asm.cpp
+  src/cursor_files.cpp
+  src/qol_features.cpp
+  src/qol_runtime_bridge.cpp
+  src/qol_console_hook.cpp
+  src/garrison.cpp
+  src/garrison_runtime.cpp
+  src/fps_overlay.mm
+  $<TARGET_OBJECTS:mfmtw_lifted>)
 target_compile_features(mod_for_mac_tw PRIVATE cxx_std_20)
+if(APPLE)
+  target_link_libraries(mod_for_mac_tw PRIVATE "-framework Cocoa" "-framework QuartzCore")
+endif()
 
 # Register the platform/media HLE modules used by this PE. Steamworks and
 # several legacy utility DLLs are not implemented here yet; the import audit

@@ -1,0 +1,251 @@
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index 36e5b91..2cbf141 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -338,6 +338,18 @@ struct SamplerKey {
+   bool operator<(const SamplerKey& o) const { return std::memcmp(this, &o, sizeof *this) < 0; }
+ };
+ 
++struct VertexSliceKey {
++  uint64_t buffer = 0;
++  uint64_t version = 0;
++  uint64_t start = 0;
++  uint64_t bytes = 0;
++  uint64_t alloc = 0;
++  bool operator==(const VertexSliceKey& o) const {
++    return std::memcmp(this, &o, sizeof *this) == 0;
++  }
++};
++static_assert(sizeof(VertexSliceKey) == 40, "no padding: compared and hashed as bytes");
++
+ class GpuDevice final : public Device {
+  public:
+   explicit GpuDevice(SDL_Window* w) : window_(w) {}
+@@ -1025,6 +1037,9 @@ class GpuDevice final : public Device {
+     Cmd c{};
+     c.key = DrawKey(type);
+     if (!SetupScissor(c, lay.pos_kind == 1)) return;
++    const size_t need_vbytes = size_t(nv) * stride + stride;
++    const size_t need_ibytes = (indices || prim == 6) ? size_t(prim == 6 ? count * 3 : n) * 4 : 0;
++    MakeRoomForDraw(need_vbytes, need_ibytes, 0);
+     BuildUniforms();
+     VsUniforms vu = vs_cur_;
+     PatchLayout(vu, lay);
+@@ -1348,10 +1363,76 @@ void r_color0(inout vec4 c) {
+     }
+     Argb(&sc.blend_constant.r, rs_[193]);
+ 
+-    // Vertices: each stream's range copied to the arena once.
++    // Vertices: tighten indexed draws to the range [used_min .. used_max]
++    // actually referenced by the indices, deduplicate static VB slices per
++    // batch, and flush before CPU staging arenas grow unbounded.
+     bool indexed = d.indices != nullptr;
+-    int64_t first = int64_t(d.base_vertex) + (indexed ? d.min_index : 0);
+-    uint32_t nverts = indexed ? d.vertex_count : n;
++    uint32_t lo = indexed ? d.min_index : 0;
++    uint32_t hi = indexed
++                      ? uint32_t(std::min<uint64_t>(
++                            uint64_t(lo) + uint64_t(std::max(d.vertex_count, 1u)) - 1, UINT32_MAX))
++                      : (n - 1);
++    auto raw_index = [&](uint32_t i) -> uint32_t {
++      uint32_t v = !indexed ? i
++                   : d.index_size == 4 ? static_cast<const uint32_t*>(d.indices)[i]
++                                       : static_cast<const uint16_t*>(d.indices)[i];
++      return std::clamp(v, lo, hi);
++    };
++    uint32_t used_min = 0, used_max = 0;
++    if (indexed) {
++      used_min = UINT32_MAX;
++      used_max = 0;
++      for (uint32_t i = 0; i < n; i++) {
++        uint32_t v = raw_index(i);
++        used_min = std::min(used_min, v);
++        used_max = std::max(used_max, v);
++      }
++    }
++    const uint32_t index_base = indexed ? used_min : 0;
++    const int64_t first = int64_t(d.base_vertex) + int64_t(index_base);
++    const uint64_t nverts64 = indexed ? (uint64_t(used_max) - uint64_t(used_min) + 1) : uint64_t(n);
++
++    struct StreamSlice {
++      int64_t start = 0;
++      uint64_t bytes = 0;
++      uint64_t alloc = 0;
++      VertexSliceKey key{};
++      bool cacheable = false;
++    };
++    auto slice_of = [&](const VertexStream& vsm) {
++      StreamSlice s{};
++      s.start = first * int64_t(vsm.stride);
++      uint64_t span = nverts64 * uint64_t(vsm.stride);
++      uint64_t avail = (s.start >= 0 && uint64_t(s.start) < uint64_t(vsm.size))
++                           ? (uint64_t(vsm.size) - uint64_t(s.start))
++                           : 0;
++      s.bytes = std::min(span, avail);
++      s.alloc = span + 8;
++      s.cacheable = vsm.buffer && vsm.version && s.start >= 0 && s.bytes > 0;
++      if (s.cacheable) {
++        s.key = {vsm.buffer, vsm.version, uint64_t(vsm.buffer_offset) + uint64_t(s.start),
++                 s.bytes, s.alloc};
++      }
++      return s;
++    };
++
++    size_t need_vbytes = 0;
++    bool counted[16] = {};
++    for (size_t i = 0; i < vs.inputs; i++) {
++      VertexInput in = i < d.input_count ? d.inputs[i] : VertexInput{};
++      if (in.type >= 17 || in.stream >= 16 || !d.streams[in.stream].data) continue;
++      if (counted[in.stream]) continue;
++      counted[in.stream] = true;
++      StreamSlice s = slice_of(d.streams[in.stream]);
++      if (!s.cacheable || vslice_cache_.find(s.key) == vslice_cache_.end()) {
++        need_vbytes += size_t(s.alloc) + 4;
++      }
++    }
++    const size_t need_ibytes = (indexed || d.prim == 6) ? size_t(d.prim == 6 ? count * 3 : n) * 4 : 0;
++    const size_t need_ubytes =
++        size_t(vs.float_regs + ps.float_regs) * 16 + 2 * 320 + sizeof(VsState) + sizeof(PsState);
++    MakeRoomForDraw(need_vbytes, need_ibytes, need_ubytes);
++
+     VsState st{};
+     int32_t stream_base[16];
+     bool copied[16] = {};
+@@ -1363,14 +1444,26 @@ void r_color0(inout vec4 c) {
+       }
+       const VertexStream& vsm = d.streams[in.stream];
+       if (!copied[in.stream]) {
+-        int64_t start = first * vsm.stride;
+-        int64_t end = std::min<int64_t>(start + int64_t(nverts) * vsm.stride, vsm.size);
+-        size_t pos = (verts_.size() + 3) & ~size_t(3);
+-        size_t bytes = start >= 0 && end > start ? size_t(end - start) : 0;
+-        // Room for a whole last vertex and the shader's unaligned reads.
+-        verts_.resize(pos + size_t(nverts) * vsm.stride + 8, 0);
+-        if (bytes) std::memcpy(verts_.data() + pos, vsm.data + start, bytes);
+-        stream_base[in.stream] = int32_t(pos) - int32_t(indexed ? d.min_index : 0) * int32_t(vsm.stride);
++        StreamSlice s = slice_of(vsm);
++        size_t pos = 0;
++        if (s.cacheable) {
++          auto it = vslice_cache_.find(s.key);
++          if (it != vslice_cache_.end()) {
++            pos = it->second;
++          } else {
++            pos = (verts_.size() + 3) & ~size_t(3);
++            // Room for a whole last vertex and the shader's unaligned reads.
++            verts_.resize(pos + size_t(s.alloc), 0);
++            std::memcpy(verts_.data() + pos, vsm.data + s.start, size_t(s.bytes));
++            vslice_cache_.emplace(s.key, pos);
++          }
++        } else {
++          pos = (verts_.size() + 3) & ~size_t(3);
++          // Room for a whole last vertex and the shader's unaligned reads.
++          verts_.resize(pos + size_t(s.alloc), 0);
++          if (s.bytes) std::memcpy(verts_.data() + pos, vsm.data + s.start, size_t(s.bytes));
++        }
++        stream_base[in.stream] = int32_t(pos);
+         copied[in.stream] = true;
+       }
+       st.in[i][0] = stream_base[in.stream] + int32_t(in.offset);
+@@ -1383,13 +1476,7 @@ void r_color0(inout vec4 c) {
+     if (indexed || d.prim == 6) {
+       c.indexed = true;
+       c.first = uint32_t(indices_.size());
+-      uint32_t lo = indexed ? d.min_index : 0, hi = lo + std::max(nverts, 1u) - 1;
+-      auto at = [&](uint32_t i) -> uint32_t {
+-        uint32_t v = !indexed ? i
+-                     : d.index_size == 4 ? static_cast<const uint32_t*>(d.indices)[i]
+-                                         : static_cast<const uint16_t*>(d.indices)[i];
+-        return std::clamp(v, lo, hi);
+-      };
++      auto at = [&](uint32_t i) -> uint32_t { return raw_index(i) - index_base; };
+       if (d.prim == 6) {
+         for (uint32_t t = 0; t < count; t++) {
+           indices_.push_back(at(0));
+@@ -1496,6 +1583,8 @@ void r_color0(inout vec4 c) {
+     std::fprintf(stderr, "gfx: post-process anti-aliasing %s\n", on ? "SMAA 1x" : "off");
+   }
+ 
++  bool TracksBufferContents() const override { return true; }
++
+  private:
+   struct Tex {
+     SDL_GPUTexture* tex = nullptr;
+@@ -1781,8 +1870,10 @@ void r_color0(inout vec4 c) {
+                               SDL_GPUBufferUsageFlags usage) {
+     if (b && cap >= need) return b;
+     if (b) SDL_ReleaseGPUBuffer(dev_, b);
+-    cap = std::max<uint32_t>(cap ? cap : 1u << 20, 1u << 20);
+-    while (cap < need) cap *= 2;
++    uint64_t next = std::max<uint64_t>(cap ? cap : (1u << 20), 1u << 20);
++    while (next < need) next *= 2;
++    if (next > UINT32_MAX) FatalF("gfx: buffer size overflow (%zu bytes)", need);
++    cap = uint32_t(next);
+     SDL_GPUBufferCreateInfo bi{};
+     bi.usage = usage;
+     bi.size = cap;
+@@ -1797,7 +1888,18 @@ void r_color0(inout vec4 c) {
+   // several hundred MB (on unified memory, the app's own): uploads go in
+   // batches of at most kUploadBatch instead, flushed early.
+   void MakeRoomForUpload(size_t bytes) {
+-    if (!uploads_.empty() && upload_bytes_.size() + bytes > kUploadBatch) Flush();
++    if ((!uploads_.empty() && upload_bytes_.size() + bytes > kUploadBatch) ||
++        ((!uploads_.empty() || !cmds_.empty()) &&
++         upload_bytes_.size() + verts_.size() + indices_.size() * 4 + bytes > kDrawBatch))
++      Flush();
++  }
++
++  void MakeRoomForDraw(size_t vbytes, size_t ibytes, size_t ubytes) {
++    if (cmds_.empty() && uploads_.empty()) return;
++    const size_t pending_gpu = upload_bytes_.size() + verts_.size() + indices_.size() * 4;
++    if (pending_gpu + vbytes + ibytes > kDrawBatch ||
++        ubytes_.size() + ubytes > kMaxUniformBatch)
++      Flush();
+   }
+ 
+   // ---- flush: one copy pass, then one render pass for the target
+@@ -1832,8 +1934,10 @@ void r_color0(inout vec4 c) {
+     if (total) {
+       if (!upload_tb_ || upload_tb_cap_ < total) {
+         if (upload_tb_) SDL_ReleaseGPUTransferBuffer(dev_, upload_tb_);
+-        upload_tb_cap_ = std::max<uint32_t>(upload_tb_cap_ ? upload_tb_cap_ : 4u << 20, 4u << 20);
+-        while (upload_tb_cap_ < total) upload_tb_cap_ *= 2;
++        uint64_t next = std::max<uint64_t>(upload_tb_cap_ ? upload_tb_cap_ : (4u << 20), 4u << 20);
++        while (next < total) next *= 2;
++        if (next > UINT32_MAX) FatalF("gfx: transfer buffer overflow (%zu bytes)", total);
++        upload_tb_cap_ = uint32_t(next);
+         SDL_GPUTransferBufferCreateInfo tbi{};
+         tbi.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+         tbi.size = upload_tb_cap_;
+@@ -1972,11 +2076,15 @@ void r_color0(inout vec4 c) {
+     cmds_.clear();
+     shader_cmds_.clear();
+     ubytes_.clear();
++    if (ubytes_.capacity() > 2 * kMaxUniformBatch) std::vector<uint8_t>().swap(ubytes_);
+     uploads_.clear();
+     upload_bytes_.clear();
+     if (upload_bytes_.capacity() > 2 * kUploadBatch) std::vector<uint8_t>().swap(upload_bytes_);
+     verts_.clear();
++    if (verts_.capacity() > 2 * kDrawBatch) std::vector<uint8_t>().swap(verts_);
+     indices_.clear();
++    if (indices_.capacity() * 4 > 2 * kDrawBatch) std::vector<uint32_t>().swap(indices_);
++    vslice_cache_.clear();
+     vs_list_.clear();
+     fs_list_.clear();
+     blit_used_ = 0;
+@@ -2955,6 +3063,7 @@ void main() {
+   std::vector<FsUniforms> fs_list_;
+   std::vector<uint8_t> verts_;
+   std::vector<uint32_t> indices_;
++  std::unordered_map<VertexSliceKey, size_t, BytesHash<VertexSliceKey>> vslice_cache_;
+   std::vector<Upload> uploads_;
+   bool bc_ = true;  // the GPU samples BC1-3 (else DXT is decoded on upload)
+   std::vector<uint8_t> upload_bytes_;
+@@ -2972,6 +3081,8 @@ void main() {
+   SDL_GPUTransferBuffer* upload_tb_ = nullptr;
+   static constexpr size_t kMaxInFlight = 4;
+   static constexpr size_t kUploadBatch = 8u << 20;
++  static constexpr size_t kDrawBatch = 32u << 20;
++  static constexpr size_t kMaxUniformBatch = 16u << 20;
+   std::deque<SDL_GPUFence*> in_flight_;  // submitted, not known finished
+   SDL_GPUTransferBuffer* download_tb_ = nullptr;
+   std::map<uint32_t, Read> reads_;  // StartReadBack tickets

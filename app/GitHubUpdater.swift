@@ -1,0 +1,279 @@
+import CryptoKit
+import Foundation
+
+struct GitHubReleaseInfo: Equatable, Identifiable {
+    let id: Int
+    let tagName: String
+    let name: String
+    let body: String
+    let prerelease: Bool
+    let publishedAt: String
+    let htmlURL: URL
+    let assetZipURL: URL
+    let assetZipName: String
+    let sha256SumsURL: URL?
+    let version: SemVer
+}
+
+enum UpdateStatus: Equatable {
+    case idle
+    case checking
+    case upToDate
+    case noReleasesYet
+    case updateAvailable(GitHubReleaseInfo)
+    case downloading(String)
+    case installing(String)
+    case error(String)
+}
+
+private struct GHAssetDTO: Decodable {
+    let name: String
+    let browser_download_url: String
+}
+
+private struct GHReleaseDTO: Decodable {
+    let id: Int
+    let tag_name: String
+    let name: String?
+    let body: String?
+    let draft: Bool
+    let prerelease: Bool
+    let published_at: String?
+    let html_url: String
+    let assets: [GHAssetDTO]
+}
+
+@MainActor
+final class GitHubUpdater: ObservableObject {
+    @Published var status: UpdateStatus = .idle
+    @Published var currentVersion: String
+    @Published var latestRelease: GitHubReleaseInfo?
+    @Published var logLines: [String] = []
+
+    init(currentVersion: String? = nil) {
+        if let v = currentVersion {
+            self.currentVersion = v
+        } else if let plistVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
+            self.currentVersion = plistVer
+        } else {
+            self.currentVersion = AppConstants.defaultVersion
+        }
+    }
+
+    private func appendLog(_ line: String) {
+        logLines.append(line)
+    }
+
+    func checkForUpdates() async {
+        status = .checking
+        let apiURL = URL(string: "https://api.github.com/repos/\(AppConstants.repoSlug)/releases?per_page=20")!
+        var req = URLRequest(url: apiURL)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 15
+
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 404 {
+                status = .noReleasesYet
+                return
+            }
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                status = .error("GitHub API returned HTTP \(http.statusCode)")
+                return
+            }
+
+            let releases = try JSONDecoder().decode([GHReleaseDTO].self, from: data)
+            let candidates: [GitHubReleaseInfo] = releases.compactMap { dto in
+                guard !dto.draft,
+                      let ver = SemVer(dto.tag_name),
+                      let html = URL(string: dto.html_url) else {
+                    return nil
+                }
+                let zipAsset = dto.assets.first(where: {
+                    $0.name.hasSuffix(".zip") && $0.name.localizedCaseInsensitiveContains(AppConstants.appName)
+                }) ?? dto.assets.first(where: { $0.name.hasSuffix(".zip") })
+
+                guard let zipAsset, let zipURL = URL(string: zipAsset.browser_download_url) else {
+                    return nil
+                }
+                let sumsURL = dto.assets
+                    .first(where: { $0.name == "SHA256SUMS.txt" })
+                    .flatMap { URL(string: $0.browser_download_url) }
+
+                return GitHubReleaseInfo(
+                    id: dto.id,
+                    tagName: dto.tag_name,
+                    name: dto.name ?? dto.tag_name,
+                    body: dto.body ?? "",
+                    prerelease: dto.prerelease,
+                    publishedAt: dto.published_at ?? "",
+                    htmlURL: html,
+                    assetZipURL: zipURL,
+                    assetZipName: zipAsset.name,
+                    sha256SumsURL: sumsURL,
+                    version: ver
+                )
+            }
+
+            guard let best = candidates.max(by: { $0.version < $1.version }) else {
+                latestRelease = nil
+                status = .noReleasesYet
+                return
+            }
+            latestRelease = best
+
+            if let cur = SemVer(currentVersion), cur < best.version {
+                status = .updateAvailable(best)
+            } else {
+                status = .upToDate
+            }
+        } catch {
+            status = .error("Update check failed: \(error.localizedDescription)")
+        }
+    }
+
+    func installAppUpdate(release: GitHubReleaseInfo) async {
+        do {
+            let newApp = try await downloadAndExtractApp(release: release)
+            let targetApp = Bundle.main.bundleURL
+            status = .installing("Installing \(AppConstants.appName) \(release.tagName) and relaunching…")
+            try spawnSelfSwapAndExit(newApp: newApp, targetApp: targetApp)
+        } catch {
+            status = .error(error.localizedDescription)
+        }
+    }
+
+    private func downloadAndExtractApp(release: GitHubReleaseInfo) async throws -> URL {
+        status = .downloading("Downloading \(release.assetZipName)…")
+        appendLog("Downloading \(release.assetZipURL.absoluteString)")
+
+        let fm = FileManager.default
+        let workDir = fm.temporaryDirectory.appendingPathComponent("ironcrown-update-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+
+        var req = URLRequest(url: release.assetZipURL)
+        req.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let (zipTmpURL, zipResp) = try await URLSession.shared.download(for: req)
+        if let http = zipResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "GitHubUpdater", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"
+            ])
+        }
+
+        let localZip = workDir.appendingPathComponent(release.assetZipName)
+        try fm.moveItem(at: zipTmpURL, to: localZip)
+
+        if let sumsURL = release.sha256SumsURL {
+            status = .downloading("Verifying SHA-256 checksum…")
+            var sreq = URLRequest(url: sumsURL)
+            sreq.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            let (sumsData, sumsResp) = try await URLSession.shared.data(for: sreq)
+            if let http = sumsResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let sumsText = String(data: sumsData, encoding: .utf8) {
+                let actual = try sha256Hex(of: localZip)
+                if let expected = expectedSha256(in: sumsText, fileName: release.assetZipName) {
+                    guard actual.lowercased() == expected.lowercased() else {
+                        throw NSError(domain: "GitHubUpdater", code: 2, userInfo: [
+                            NSLocalizedDescriptionKey: "SHA-256 mismatch for \(release.assetZipName)"
+                        ])
+                    }
+                    appendLog("SHA-256 verified: \(actual)")
+                }
+            }
+        }
+
+        status = .installing("Extracting \(release.assetZipName)…")
+        let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        try await runProcess("/usr/bin/ditto", ["-xk", localZip.path, extractDir.path])
+
+        let expectedApp = extractDir.appendingPathComponent("\(AppConstants.appName).app")
+        if fm.fileExists(atPath: expectedApp.path) {
+            return expectedApp
+        }
+        if let found = try fm.contentsOfDirectory(at: extractDir, includingPropertiesForKeys: nil)
+            .first(where: { $0.pathExtension == "app" }) {
+            return found
+        }
+        throw NSError(domain: "GitHubUpdater", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "Extracted archive did not contain \(AppConstants.appName).app"
+        ])
+    }
+
+    private func sha256Hex(of fileURL: URL) throws -> String {
+        let data = try Data(contentsOf: fileURL)
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func expectedSha256(in sumsText: String, fileName: String) -> String? {
+        for line in sumsText.split(separator: "\n") {
+            let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            if cols.count >= 2 && cols[1].hasSuffix(fileName) {
+                return String(cols[0])
+            }
+        }
+        return nil
+    }
+
+    private func runProcess(_ executable: String, _ args: [String]) async throws {
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: executable)
+                proc.arguments = args
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                pipe.fileHandleForReading.readabilityHandler = { handle in
+                    let d = handle.availableData
+                    if !d.isEmpty, let s = String(data: d, encoding: .utf8) {
+                        Task { @MainActor [weak self] in
+                            for line in s.split(separator: "\n") {
+                                self?.appendLog(String(line))
+                            }
+                        }
+                    }
+                }
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    if proc.terminationStatus == 0 {
+                        cont.resume()
+                    } else {
+                        cont.resume(throwing: NSError(
+                            domain: "GitHubUpdater",
+                            code: Int(proc.terminationStatus),
+                            userInfo: [NSLocalizedDescriptionKey: "Process \(executable) exited with code \(proc.terminationStatus)"]
+                        ))
+                    }
+                } catch {
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    cont.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func spawnSelfSwapAndExit(newApp: URL, targetApp: URL) throws {
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ironcrown-swap-\(UUID().uuidString).sh")
+        let script = """
+        #!/bin/bash
+        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
+        rm -rf "\(targetApp.path)"
+        mv "\(newApp.path)" "\(targetApp.path)"
+        open "\(targetApp.path)"
+        rm -f "\(scriptURL.path)"
+        """
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+        proc.arguments = [scriptURL.path]
+        try proc.run()
+        exit(0)
+    }
+}

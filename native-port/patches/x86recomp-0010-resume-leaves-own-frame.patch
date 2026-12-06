@@ -1,0 +1,34 @@
+diff --git a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+index f608267..68a9ac1 100644
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -2858,6 +2858,7 @@ void InsnEmitter::Emit() {
+     // stack to the lifted function owning the frame instead of calling.
+     if (!PrepareMem()) return Unimpl();
+     L("const uint32_t t = " + Read(0) + ";");
++    if (t_in_try) L("leaving_frame = true;");
+     L(Fmt("LIFT_SPILL; throw ::recomp::GuestResume{t, ebp, %s};",
+           Hex(in_.va).c_str()));
+     return;
+@@ -3268,7 +3269,13 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+       resumable = true;
+   }
+   t_in_try = resumable;
++  const bool emits_resume = resumable && !p_.x64 &&
++      std::any_of(p_.resume_sites.begin(), p_.resume_sites.end(),
++                  [&](uint64_t va) { return f.insns.count(va); });
+   if (eh != p_.eh_frames.end()) o += "  uint64_t EF = 0;\n";
++  // A helper may write FS:[0] while unwinding and restore its caller's
++  // EBP before throwing. That helper must not catch its own transfer.
++  if (emits_resume) o += "  bool leaving_frame = false;\n";
+   if (resumable) o += "  try {\n";
+   // Instructions are emitted in address order, so if the function also
+   // reaches code below its entry (shared tails, e.g. strstr jumping into
+@@ -3407,6 +3414,7 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+   }
+   if (resumable)
+     o += std::string("  } catch (const ::recomp::GuestResume& r) {\n") +
++         (emits_resume ? "    if (leaving_frame) throw;\n" : "") +
+          (p_.x64 ? "    if (r.ebp != EF) throw;  // another activation's frame\n"
+                  : "    if (r.ebp != ebp) throw;  // another activation's frame\n") +
+          "    ::recomp::Resume(c, r);\n"

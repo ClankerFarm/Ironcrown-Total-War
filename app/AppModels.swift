@@ -1,0 +1,360 @@
+import Foundation
+
+enum AppConstants {
+    static let appName = "Ironcrown"
+    static let repoOwner = "ClankerFarm"
+    static let repoName = "Mod-for-Mac-TW"
+    static let repoSlug = "\(repoOwner)/\(repoName)"
+    static let defaultVersion = "0.2.1"
+
+    static var appSupportDir: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return base.appendingPathComponent("mod-for-mac-tw", isDirectory: true)
+    }
+
+    static var engineDir: URL {
+        appSupportDir.appendingPathComponent("engine", isDirectory: true)
+    }
+
+    static var engineBinaryURL: URL {
+        engineDir
+            .appendingPathComponent("bin", isDirectory: true)
+            .appendingPathComponent("mod_for_mac_tw")
+    }
+
+    static var engineManifestURL: URL {
+        engineDir.appendingPathComponent("build-manifest.json")
+    }
+
+    static var launcherSettingsURL: URL {
+        appSupportDir.appendingPathComponent("launcher-settings.json")
+    }
+
+    static var defaultBuilderCacheDir: URL {
+        appSupportDir.appendingPathComponent("builder-cache", isDirectory: true)
+    }
+}
+
+struct SemVer: Comparable, Equatable, Hashable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let prerelease: [String]
+
+    init?(_ raw: String) {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        if let plusIdx = s.firstIndex(of: "+") {
+            s = String(s[..<plusIdx])
+        }
+        let parts = s.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let nums = parts[0].split(separator: ".")
+        guard nums.count >= 2 && nums.count <= 3,
+              let maj = Int(nums[0]),
+              let min = Int(nums[1]) else {
+            return nil
+        }
+        let pat = nums.count == 3 ? Int(nums[2]) : 0
+        guard let pat else { return nil }
+        self.major = maj
+        self.minor = min
+        self.patch = pat
+        if parts.count == 2 && !parts[1].isEmpty {
+            self.prerelease = parts[1].split(separator: ".").map(String.init)
+        } else {
+            self.prerelease = []
+        }
+    }
+
+    static func < (lhs: SemVer, rhs: SemVer) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+
+        // Stable release > any prerelease of same x.y.z
+        if lhs.prerelease.isEmpty && rhs.prerelease.isEmpty { return false }
+        if lhs.prerelease.isEmpty { return false }
+        if rhs.prerelease.isEmpty { return true }
+
+        let count = max(lhs.prerelease.count, rhs.prerelease.count)
+        for i in 0..<count {
+            if i >= lhs.prerelease.count { return true }
+            if i >= rhs.prerelease.count { return false }
+            let a = lhs.prerelease[i]
+            let b = rhs.prerelease[i]
+            if a == b { continue }
+            switch (Int(a), Int(b)) {
+            case let (ai?, bi?): return ai < bi
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return a < b
+            }
+        }
+        return false
+    }
+}
+
+struct BuildManifest: Codable, Equatable {
+    var version: String
+    var repo: String
+    var gameDir: String
+    var modDir: String
+    var modName: String
+    var modCfg: String
+    var exeSha256: String
+    var builtAt: String
+
+    static func load() -> BuildManifest? {
+        guard let data = try? Data(contentsOf: AppConstants.engineManifestURL) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(BuildManifest.self, from: data)
+    }
+}
+
+enum FrameLimitOption: String, Codable, CaseIterable, Identifiable {
+    case fps30 = "30"
+    case fps60 = "60"
+    case fps120 = "120"
+    case off = "off"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .fps30: return "30 FPS"
+        case .fps60: return "60 FPS"
+        case .fps120: return "120 FPS"
+        case .off: return "Off"
+        }
+    }
+}
+
+enum DisplayModeOption: String, Codable, CaseIterable, Identifiable {
+    case window = "window"
+    case desktop = "desktop"
+    case exclusive = "exclusive"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .window: return "Windowed"
+        case .desktop: return "Borderless Fullscreen"
+        case .exclusive: return "Exclusive Fullscreen"
+        }
+    }
+}
+
+enum TextureQualityOption: String, Codable, CaseIterable, Identifiable {
+    case original = "original"
+    case sharp = "sharp"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .original: return "Original"
+        case .sharp: return "Sharper (LOD bias)"
+        }
+    }
+}
+
+enum GraphicsBackendOption: String, Codable, CaseIterable, Identifiable {
+    case sdlGpu = "gpu"
+    case metal = "metal"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .sdlGpu: return "SDL GPU on Metal (stable)"
+        case .metal: return "Native Metal (experimental)"
+        }
+    }
+}
+
+enum GarrisonScopeOption: String, Codable, CaseIterable, Identifiable {
+    case player = "player"
+    case all = "all"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .player: return "Your settlements"
+        case .all: return "All factions"
+        }
+    }
+}
+
+enum ReplenishOption: Int, Codable, CaseIterable, Identifiable {
+    case slow = 1, normal = 2, fast = 3
+
+    var id: Int { rawValue }
+    var label: String {
+        switch self {
+        case .slow: return "Slow"
+        case .normal: return "Normal"
+        case .fast: return "Fast"
+        }
+    }
+}
+
+struct LauncherSettings: Codable, Equatable {
+    // General
+    var wasdCamera: Bool = false
+    var improvedCamera: Bool = false
+    var improvedCampaignAI: Bool = false
+    var improvedBattleAI: Bool = false
+    var easyNightFight: Bool = false
+    var frameLimit: FrameLimitOption = .fps60
+    var vsync: Bool = true
+    var displayMode: DisplayModeOption = .window
+    var showFpsOverlay: Bool = false
+
+    // Extra
+    var cmdDragFormation: Bool = false
+    var expandedConsole: Bool = false
+    var unitHealthBars: Bool = true
+    var fastCampaignTurns: Bool = false
+    var ownedTerritoryVision: Bool = false
+    var autoGarrisons: Bool = false
+    var garrisonScope: GarrisonScopeOption = .player
+    var replenishEnabled: Bool = false
+    var replenish: ReplenishOption = .normal
+    var replenishScope: GarrisonScopeOption = .player
+
+    // Advanced
+    var postAA: Bool = false
+    var anisotropy: Int = 0
+    var textureQuality: TextureQualityOption = .original
+    var graphicsBackend: GraphicsBackendOption = .sdlGpu
+    var fpsLogReport: Bool = false
+    var runtimeTrace: Bool = false
+    var inputTrace: Bool = false
+    var extraArgs: String = ""
+
+    // Optional mod override without rebuilding
+    var customModDir: String?
+    var customModCfg: String?
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        wasdCamera = try c.decodeIfPresent(Bool.self, forKey: .wasdCamera) ?? false
+        improvedCamera = try c.decodeIfPresent(Bool.self, forKey: .improvedCamera) ?? false
+        improvedCampaignAI = try c.decodeIfPresent(Bool.self, forKey: .improvedCampaignAI) ?? false
+        improvedBattleAI = try c.decodeIfPresent(Bool.self, forKey: .improvedBattleAI) ?? false
+        easyNightFight = try c.decodeIfPresent(Bool.self, forKey: .easyNightFight) ?? false
+        frameLimit = try c.decodeIfPresent(FrameLimitOption.self, forKey: .frameLimit) ?? .fps60
+        vsync = try c.decodeIfPresent(Bool.self, forKey: .vsync) ?? true
+        displayMode = try c.decodeIfPresent(DisplayModeOption.self, forKey: .displayMode) ?? .window
+        showFpsOverlay = try c.decodeIfPresent(Bool.self, forKey: .showFpsOverlay) ?? false
+        cmdDragFormation = try c.decodeIfPresent(Bool.self, forKey: .cmdDragFormation) ?? false
+        expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
+        unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? true
+        fastCampaignTurns = try c.decodeIfPresent(Bool.self, forKey: .fastCampaignTurns) ?? false
+        ownedTerritoryVision = try c.decodeIfPresent(Bool.self, forKey: .ownedTerritoryVision) ?? false
+        autoGarrisons = try c.decodeIfPresent(Bool.self, forKey: .autoGarrisons) ?? false
+        garrisonScope = try c.decodeIfPresent(GarrisonScopeOption.self, forKey: .garrisonScope) ?? .player
+        replenishEnabled = try c.decodeIfPresent(Bool.self, forKey: .replenishEnabled) ?? false
+        replenish = (try? c.decodeIfPresent(ReplenishOption.self, forKey: .replenish)) ?? .normal
+        replenishScope = try c.decodeIfPresent(GarrisonScopeOption.self, forKey: .replenishScope) ?? .player
+        postAA = try c.decodeIfPresent(Bool.self, forKey: .postAA) ?? false
+        anisotropy = try c.decodeIfPresent(Int.self, forKey: .anisotropy) ?? 0
+        if let rawTex = try c.decodeIfPresent(String.self, forKey: .textureQuality) {
+            if rawTex == "extreme" {
+                textureQuality = .sharp
+            } else {
+                textureQuality = TextureQualityOption(rawValue: rawTex) ?? .original
+            }
+        } else {
+            textureQuality = .original
+        }
+        graphicsBackend = try c.decodeIfPresent(GraphicsBackendOption.self, forKey: .graphicsBackend) ?? .sdlGpu
+        fpsLogReport = try c.decodeIfPresent(Bool.self, forKey: .fpsLogReport) ?? false
+        runtimeTrace = try c.decodeIfPresent(Bool.self, forKey: .runtimeTrace) ?? false
+        inputTrace = try c.decodeIfPresent(Bool.self, forKey: .inputTrace) ?? false
+        extraArgs = try c.decodeIfPresent(String.self, forKey: .extraArgs) ?? ""
+        customModDir = try c.decodeIfPresent(String.self, forKey: .customModDir)
+        customModCfg = try c.decodeIfPresent(String.self, forKey: .customModCfg)
+    }
+
+    static func load() -> LauncherSettings {
+        let url = AppConstants.launcherSettingsURL
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(LauncherSettings.self, from: data) else {
+            return LauncherSettings()
+        }
+        return decoded
+    }
+
+    func save() {
+        let url = AppConstants.launcherSettingsURL
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(self) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+struct GameInstallValidation: Equatable {
+    var resolvedGameDir: String
+    var hasExe: Bool
+    var hasMsvcp71: Bool
+    var hasMsvcr71: Bool
+    var hasGranny2: Bool
+
+    var isValid: Bool {
+        hasExe && hasMsvcp71 && hasMsvcr71 && hasGranny2
+    }
+
+    static func validate(selectedPath: String) -> GameInstallValidation {
+        let trimmed = selectedPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return GameInstallValidation(resolvedGameDir: "", hasExe: false, hasMsvcp71: false, hasMsvcr71: false, hasGranny2: false)
+        }
+        var url = URL(fileURLWithPath: trimmed)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+            url = url.deletingLastPathComponent()
+        }
+        let fm = FileManager.default
+        let exe = fm.fileExists(atPath: url.appendingPathComponent("medieval2.exe").path)
+        let msvcp = fm.fileExists(atPath: url.appendingPathComponent("msvcp71.dll").path)
+        let msvcr = fm.fileExists(atPath: url.appendingPathComponent("msvcr71.dll").path)
+        let granny = fm.fileExists(atPath: url.appendingPathComponent("granny2.dll").path)
+        return GameInstallValidation(
+            resolvedGameDir: url.path,
+            hasExe: exe,
+            hasMsvcp71: msvcp,
+            hasMsvcr71: msvcr,
+            hasGranny2: granny
+        )
+    }
+}
+
+enum ModDiscovery {
+    static func discoverConfigs(in modDir: String) -> [String] {
+        let trimmed = modDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let url = URL(fileURLWithPath: trimmed)
+        guard let items = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        let cfgs = items
+            .filter { $0.pathExtension.lowercased() == "cfg" }
+            .map { $0.lastPathComponent }
+            .sorted()
+        let preferred = "\(url.lastPathComponent).cfg"
+        if let idx = cfgs.firstIndex(of: preferred), idx != 0 {
+            var reordered = cfgs
+            let item = reordered.remove(at: idx)
+            reordered.insert(item, at: 0)
+            return reordered
+        }
+        return cfgs
+    }
+}

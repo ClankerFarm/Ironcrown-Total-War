@@ -1,0 +1,148 @@
+diff --git a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+index 68a9ac1..780fb11 100644
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -3259,6 +3259,10 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+   // known once its prologue has run.
+   auto eh = p_.x64 ? p_.eh_frames.find(f.entry) : p_.eh_frames.end();
+   if (eh != p_.eh_frames.end()) resumable = true;
++  if (!p_.x64) {
++    for (uint64_t t : f.direct_calls)
++      if (p_.seh_prologs.count(t)) resumable = true;
++  }
+   for (const auto& [va, in] : f.insns) {
+     if (!in.ok || in.d.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+     const auto& o0 = in.ops[0];
+@@ -3276,6 +3280,11 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+   // A helper may write FS:[0] while unwinding and restore its caller's
+   // EBP before throwing. That helper must not catch its own transfer.
+   if (emits_resume) o += "  bool leaving_frame = false;\n";
++  // In 32-bit x86, an FPO function that writes fs:[0] keeps its caller's
++  // EBP, so r.ebp == ebp alone would steal resumes meant for the caller.
++  // An owning SEH/EH frame sets EBP below entry_esp; only a setjmp caller
++  // without an EBP frame can resume with r.ebp >= entry_esp.
++  if (resumable && !p_.x64) o += "  const uint32_t entry_esp = esp;\n";
+   if (resumable) o += "  try {\n";
+   // Instructions are emitted in address order, so if the function also
+   // reaches code below its entry (shared tails, e.g. strstr jumping into
+@@ -3412,14 +3421,26 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+       }
+     }
+   }
+-  if (resumable)
++  if (resumable) {
++    std::string sj;
++    if (!p_.x64 && !f.setjmp_returns.empty()) {
++      for (uint64_t va : f.setjmp_returns) {
++        if (!sj.empty()) sj += " || ";
++        sj += Fmt("r.target == %s", Hex(va).c_str());
++      }
++    }
+     o += std::string("  } catch (const ::recomp::GuestResume& r) {\n") +
+          (emits_resume ? "    if (leaving_frame) throw;\n" : "") +
+-         (p_.x64 ? "    if (r.ebp != EF) throw;  // another activation's frame\n"
+-                 : "    if (r.ebp != ebp) throw;  // another activation's frame\n") +
++         (p_.x64
++              ? "    if (r.ebp != EF) throw;  // another activation's frame\n"
++              : sj.empty()
++                    ? "    if (r.ebp != ebp || r.ebp >= entry_esp) throw;  // another activation's frame\n"
++                    : "    if (r.ebp != ebp || (r.ebp >= entry_esp && !(c.esp < entry_esp && (" +
++                          sj + ")))) throw;  // another activation's frame\n") +
+          "    ::recomp::Resume(c, r);\n"
+          "    return;\n"
+          "  }\n";
++  }
+   o += "}\n\n";
+   if (!p_.x64) {
+     // The XMM registers the body names: only those are loaded and spilled.
+diff --git a/tools/lifter/flags.cpp b/tools/lifter/flags.cpp
+index b4d54d3..c36f0dc 100644
+--- a/tools/lifter/flags.cpp
++++ b/tools/lifter/flags.cpp
+@@ -22,8 +22,12 @@ bool IsShiftOrRotate(ZydisMnemonic m) {
+ // The function writes fs:[0] (registers an SEH frame) or calls setjmp: it
+ // can be resumed into, and its activation returns whatever the
+ // continuation's return left in Ctx (see GuestResume).
+-bool Resumable(const Function& f) {
++bool Resumable(const Program& p, const Function& f) {
+   if (!f.setjmp_returns.empty()) return true;
++  if (!p.x64) {
++    for (uint64_t t : f.direct_calls)
++      if (p.seh_prologs.count(t)) return true;
++  }
+   for (const auto& [va, in] : f.insns) {
+     if (!in.ok || in.d.mnemonic != ZYDIS_MNEMONIC_MOV) continue;
+     const auto& o0 = in.ops[0];
+@@ -177,7 +181,7 @@ void FlagLiveness::Run(const Program& p, const Decoder& dec, std::string* report
+     BuildFunction(p, dec, entries[fi], &f);
+     Graph& g = gs[fi];
+     g.entry = f.entry;
+-    g.resumable = Resumable(f);
++    g.resumable = Resumable(p, f);
+     std::map<uint64_t, int32_t> at;
+     for (const auto& [va, in] : f.insns) at.emplace(va, int32_t(at.size()));
+     g.nodes.resize(at.size());
+diff --git a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+index 04a08db..c06f766 100644
+--- a/tools/lifter/main.cpp
++++ b/tools/lifter/main.cpp
+@@ -94,6 +94,37 @@ const char* kFilePrologue =
+     "using namespace ::recomp::lift;\n"
+     "namespace x87 = ::recomp::x87;\n";
+ 
++bool IsFsZeroMem(const ZydisDecodedOperand& o) {
++  return o.type == ZYDIS_OPERAND_TYPE_MEMORY && o.mem.segment == ZYDIS_REGISTER_FS &&
++         o.mem.base == ZYDIS_REGISTER_NONE && o.mem.index == ZYDIS_REGISTER_NONE &&
++         o.mem.disp.value == 0;
++}
++
++bool IsSehProlog(const lifter::Function& f) {
++  if (!f.direct_calls.empty() || !f.tail_calls.empty()) return false;
++  int fs_writes = 0, fs_reads = 0;
++  bool has_lea_ebp = false, has_ret = false;
++  for (const auto& [va, in] : f.insns) {
++    (void)va;
++    if (!in.ok) continue;
++    const auto m = in.d.mnemonic;
++    if (m == ZYDIS_MNEMONIC_MOV) {
++      if (IsFsZeroMem(in.ops[0])) ++fs_writes;
++      if (IsFsZeroMem(in.ops[1])) ++fs_reads;
++    } else if (m == ZYDIS_MNEMONIC_LEA) {
++      if (in.ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
++          in.ops[0].reg.value == ZYDIS_REGISTER_EBP &&
++          in.ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY &&
++          in.ops[1].mem.base == ZYDIS_REGISTER_ESP &&
++          in.ops[1].mem.index == ZYDIS_REGISTER_NONE)
++        has_lea_ebp = true;
++    } else if (m == ZYDIS_MNEMONIC_RET) {
++      has_ret = true;
++    }
++  }
++  return fs_writes == 1 && fs_reads >= 1 && has_lea_ebp && has_ret;
++}
++
+ }  // namespace
+ 
+ struct ModuleArgs {
+@@ -309,6 +340,7 @@ int main(int argc, char** argv) {
+           lifter::BuildFunction(p, dec, e, &f);
+         }
+       }
++      if (!p.x64 && IsSehProlog(f)) p.seh_prologs.insert(e);
+       for (const auto* s : {&f.direct_calls, &f.tail_calls, &f.setjmp_returns})
+         for (uint64_t t : *s) {
+           if (!p.InText(t)) continue;
+diff --git a/tools/lifter/program.h b/tools/lifter/program.h
+index ef1ee19..aa57de5 100644
+--- a/tools/lifter/program.h
++++ b/tools/lifter/program.h
+@@ -62,6 +62,9 @@ struct Program {
+   std::set<uint64_t> setjmps;                 // manifest: setjmp functions
+                                               // (their callers can be
+                                               // resumed by longjmp)
++  std::set<uint64_t> seh_prologs;             // 32-bit helpers (__SEH_prolog,
++                                              // __EH_prolog) that install fs:[0]
++                                              // and set the caller's EBP
+   // x64 functions with a language handler (their exceptions' unwinds end
+   // in them): where the prologue ends and the frame register (0: rsp) and
+   // its offset, which give the establisher frame there.
