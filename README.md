@@ -2,7 +2,7 @@
 
 **Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
-> **Pre-release (`0.2.5`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Pre-release (`0.2.6`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## Why Ironcrown?
 
@@ -16,7 +16,7 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.2.5-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.2.6-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
    - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
@@ -58,14 +58,10 @@ Open **Ironcrown.app → Updates → Check for Updates** to download and install
 
 | Path | Purpose |
 | --- | --- |
-| `app/` | Unified SwiftUI app (`Ironcrown.app`) for setup, settings, launching, and GitHub updates |
-| `native-port/src/` | Engine entry point, compatibility shims, input/console/QoL hooks, garrison & replenishment systems |
-| `native-port/patches/` | Ordered patches applied to the pinned runtime |
-| `native-port/data/` | Optional AI and pathfinding overrides loaded at runtime |
-| `native-port/scripts/` | Binary lifting and callback root discovery scripts |
-| `native-port/tests/` | C++ unit tests run by `./ci.sh` |
-| `scripts/` | App bundle, SDK build, engine build, dylib bundling, and icon generation scripts |
-| `docs/` | Console command reference, garrison documentation, and release notes |
+| [`app/`](app/) | Unified SwiftUI launcher (`Ironcrown.app`) for setup, settings, launching, and GitHub updates |
+| [`native-port/`](native-port/) | Native macOS port sources, runtime patches, data overrides, lifting scripts, and C++ unit tests |
+| [`scripts/`](scripts/) | App bundle, SDK, engine, and DMG build scripts plus CI checks (`scripts/ci.sh`) |
+| [`docs/`](docs/) | Console command reference, garrison documentation, and release notes |
 
 ## License
 

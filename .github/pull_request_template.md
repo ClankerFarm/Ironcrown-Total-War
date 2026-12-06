@@ -1,4 +1,4 @@
-<!-- Første setning: hva endringen gjør, forståelig uten kontekst. -->
+<!-- First sentence: what the change does, understandable without prior context. -->
 
 
-<!-- Åpne spørsmål, hvis noen. Ikke beskriv hvordan endringen ble gjennomgått. -->
+<!-- Open questions, if any. Do not describe how the change was reviewed. -->

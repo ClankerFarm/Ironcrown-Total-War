@@ -809,6 +809,14 @@ bool IsDefenderArmy(uint32_t army) {
   return true;
 }
 
+bool HasGarrisonUnit(uint32_t army) {
+  const uint32_t units = SafeRd32(army + kArmyUnits);
+  const uint32_t n = ArmyUnitCount(army);
+  for (uint32_t i = 0; units && i < n; ++i)
+    if (IsGarrisonUnit(SafeRd32(units + 4u * i))) return true;
+  return false;
+}
+
 uint32_t DetachedGarrison(uint32_t sett) {
   const uint32_t faction = SafeRd32(sett + kSettlementOwner);
   if (!faction) return 0;
@@ -873,6 +881,25 @@ void SeparateExistingDefenders(::recomp::Ctx& c, uint32_t sett, uint32_t faction
       RegisterDetachedGarrison(c, faction, sett, reserve);
     }
   }
+}
+
+void DetachMixedGarrisonIfResident(::recomp::Ctx& c, uint32_t army) {
+  if (!mfmtw::qol::GetConfig().garrisons || !army) return;
+  if (!HasGarrisonUnit(army) || IsDefenderArmy(army)) return;
+  const uint32_t residence = SafeRd32(army + kArmyResidence);
+  if (!residence) return;
+  const auto saved = c;
+  const uint32_t get_sett = SafeRd32(SafeRd32(residence) + 0x20u);
+  c.ecx = residence;
+  const uint32_t sett = get_sett
+      ? static_cast<uint32_t>(recomp::CallGuest(c, get_sett, {}))
+      : 0;
+  if (sett && SafeRd32(sett + kSettlementArmy) == army) {
+    const uint32_t owner = SafeRd32(sett + kSettlementOwner);
+    if (owner && owner == SafeRd32(army + kArmyFaction))
+      SeparateExistingDefenders(c, sett, owner);
+  }
+  c = saved;
 }
 
 uint32_t RaiseDefender(::recomp::Ctx& c, uint32_t sett, uint32_t faction,
@@ -1419,10 +1446,82 @@ uint32_t SelectedHudSettlement(::recomp::Ctx& c, uint32_t hud) {
   return SettlementFromRef(c, hud + kHudSettlementRef);
 }
 
+// Pooled campaign unit cards (00B518B0) retain their +0xC9 interactive flag
+// across reuse. Track every card we lock on the Garrison tab so its +0x28
+// bit 0 and +0xC9 byte are restored before the card is recycled for a
+// regular Army or field-army unit.
+struct SavedCardFlags {
+  uint8_t bit0_28 = 1;
+  uint8_t byte_c9 = 1;
+};
+std::map<uint32_t, SavedCardFlags> g_locked_garrison_cards;
+
+void LockGarrisonCard(uint32_t card) {
+  if (!Mapped(card, 0xCAu) || SafeRd32(card + 4u) != 0x16u) return;
+  if (!g_locked_garrison_cards.contains(card)) {
+    const uint8_t curC9 = recomp::Rd8(card + 0xC9u);
+    g_locked_garrison_cards[card] = {1u, curC9 ? curC9 : uint8_t{1}};
+  }
+  recomp::Wr8(card + 0x28u, recomp::Rd8(card + 0x28u) & ~0x1u);
+  recomp::Wr8(card + 0xC8u, 0);
+  recomp::Wr8(card + 0xC9u, 0);
+}
+
+void UnlockGarrisonCard(uint32_t card) {
+  const auto it = g_locked_garrison_cards.find(card);
+  if (it == g_locked_garrison_cards.end()) return;
+  if (Mapped(card, 0xCAu) && SafeRd32(card + 4u) == 0x16u) {
+    if (it->second.bit0_28)
+      recomp::Wr8(card + 0x28u, recomp::Rd8(card + 0x28u) | 0x1u);
+    recomp::Wr8(card + 0xC9u, it->second.byte_c9);
+  }
+  g_locked_garrison_cards.erase(it);
+}
+
+void UnlockAllGarrisonCards() {
+  for (const auto& [card, saved] : g_locked_garrison_cards) {
+    if (Mapped(card, 0xCAu) && SafeRd32(card + 4u) == 0x16u) {
+      if (saved.bit0_28)
+        recomp::Wr8(card + 0x28u, recomp::Rd8(card + 0x28u) | 0x1u);
+      recomp::Wr8(card + 0xC9u, saved.byte_c9);
+    }
+  }
+  g_locked_garrison_cards.clear();
+}
+
+void LockCardsInList(uint32_t list) {
+  if (!list) return;
+  const uint32_t children = SafeRd32(list + 0x4Cu);
+  const uint32_t count = std::min(SafeRd32(list + 0x54u), 256u);
+  for (uint32_t i = 0; children && i < count; ++i) {
+    const uint32_t card = SafeRd32(children + i * 4u);
+    if (card) LockGarrisonCard(card);
+  }
+}
+
+void SyncGarrisonCardLock(::recomp::Ctx& c, uint32_t card) {
+  const bool tracked = g_locked_garrison_cards.contains(card);
+  const bool garrisons_on = mfmtw::qol::GetConfig().garrisons;
+  if (!tracked && !garrisons_on) return;
+  if (!Mapped(card, 0x390u) || SafeRd32(card + 4u) != 0x16u) return;
+  const auto saved = c;
+  c.ecx = card + kCardUnitRef;
+  const bool valid = (recomp::CallGuest(c, kFnUnitRefValid, {}) & 0xFFu) != 0;
+  c = saved;
+  const uint32_t unit = valid ? SafeRd32(card + kCardUnitRef) : 0;
+  if (garrisons_on && unit && IsGarrisonUnit(unit)) {
+    LockGarrisonCard(card);
+  } else if (tracked) {
+    UnlockGarrisonCard(card);
+  }
+}
+
 void ShowGarrisonRoster(::recomp::Ctx& c, uint32_t hud, uint32_t settlement) {
   const uint32_t owner = SafeRd32(settlement + kSettlementOwner);
+  if (owner) SeparateExistingDefenders(c, settlement, owner);
   if (owner == PlayerFaction(c)) MusterGarrison(c, settlement, owner, true);
   const auto defenders = GarrisonUnits(settlement);
+  UnlockAllGarrisonCards();
   c.ecx = hud;
   recomp::CallGuest(c, 0x00C35CB0u, {});
   const uint32_t ui = SafeRd32(0x02C2BFCCu);
@@ -1449,11 +1548,11 @@ void ShowGarrisonRoster(::recomp::Ctx& c, uint32_t hud, uint32_t settlement) {
     c.ecx = card;
     recomp::CallGuest(c, SafeRd32(vtable + 0x68u), {1});
     EnableWidget(c, card, true);
-    // Keep garrison cards strictly read-only: clearing bit 0 of +0x28 disables
-    // input on this tab (00B518B0 restores it when the card returns to the
-    // pool), and +0xC8 clears any stale selected highlight.
-    recomp::Wr8(card + 0x28u, recomp::Rd8(card + 0x28u) & ~0x1u);
-    recomp::Wr8(card + 0xC8u, 0);
+    // Keep garrison cards strictly read-only: cannot be marked, dragged,
+    // disbanded, or moved out of the settlement (matching foreign unit cards).
+    // Tracked cards are restored before reuse so regular pooled cards keep
+    // hover tooltips and selection highlights.
+    LockGarrisonCard(card);
     c.ecx = list;
     recomp::CallGuest(c, SafeRd32(SafeRd32(list) + 0x50u), {card});
   }
@@ -1461,6 +1560,7 @@ void ShowGarrisonRoster(::recomp::Ctx& c, uint32_t hud, uint32_t settlement) {
   recomp::Wr32(hud + kHudCurrentTab, 3);
   c.ecx = hud;
   recomp::CallGuest(c, kFnHudLayout, {});
+  LockCardsInList(list);
   std::fprintf(stderr, "garrison: settlement roster %zu defenders, %u cards\n",
                defenders.size(), SafeRd32(list + 0x54u));
 }
@@ -1494,10 +1594,42 @@ void RemoveCard(::recomp::Ctx& c, uint32_t list, uint32_t card) {
   }
 }
 
+void StripGarrisonCardsFromHud(::recomp::Ctx& c, uint32_t hud) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.garrisons) return;
+  const uint32_t list = SafeRd32(hud + kHudCardList);
+  if (!list) return;
+  const uint32_t player = cfg.garrison_all ? 0u : PlayerFaction(c);
+  bool removed = false;
+  for (uint32_t i = std::min(SafeRd32(list + 0x54u), 256u); i > 0; --i) {
+    const uint32_t card = SafeRd32(SafeRd32(list + 0x4Cu) + (i - 1u) * 4u);
+    if (!card || SafeRd32(card + 4u) != 0x16u) continue;
+    c.ecx = card + kCardUnitRef;
+    if (!(recomp::CallGuest(c, kFnUnitRefValid, {}) & 0xFFu)) continue;
+    const uint32_t unit = SafeRd32(card + kCardUnitRef);
+    if (!unit || !IsGarrisonUnit(unit)) continue;
+    if (!cfg.garrison_all) {
+      const uint32_t army = SafeRd32(unit + kUnitArmy);
+      if (!army || SafeRd32(army + kArmyFaction) != player) continue;
+    }
+    RemoveCard(c, list, card);
+    removed = true;
+  }
+  if (removed) {
+    c.ecx = hud;
+    recomp::CallGuest(c, kFnHudLayout, {});
+  }
+}
+
 }  // namespace
 
 void f_00B56E70(::recomp::Ctx& c) {
   const uint32_t card = c.ecx;
+  {
+    const auto saved = c;
+    SyncGarrisonCardLock(c, card);
+    c = saved;
+  }
   f_00B56E70_lifted(c);
   if (!mfmtw::qol::GetConfig().health_bars) return;
   const auto saved = c;
@@ -1520,6 +1652,8 @@ void f_00C3A850(::recomp::Ctx& c) {
       const auto defenders = GarrisonUnits(settlement);
       if (force || defenders.size() != shown) {
         ShowGarrisonRoster(c, hud, settlement);
+      } else {
+        LockCardsInList(list);
       }
       c = entry;
       c.esp += 44u;
@@ -1527,21 +1661,41 @@ void f_00C3A850(::recomp::Ctx& c) {
     }
     c = entry;
   }
+  UnlockAllGarrisonCards();
   f_00C3A850_lifted(c);
 }
 
 // The native click can dispatch via a character, settlement, or army
 // depending on which selection takes precedence.
 void f_00C3AC70(::recomp::Ctx& c) {
-  if (!BuildSelectedGarrison(c, 0x14u, 0x14u)) f_00C3AC70_lifted(c);
+  if (BuildSelectedGarrison(c, 0x14u, 0x14u)) return;
+  const uint32_t hud = c.ecx;
+  const uint32_t tab = SafeRd32(c.esp + 0x14u);
+  UnlockAllGarrisonCards();
+  f_00C3AC70_lifted(c);
+  if (mfmtw::qol::GetConfig().garrisons && tab == 0u) {
+    const auto saved = c;
+    StripGarrisonCardsFromHud(c, hud);
+    c = saved;
+  }
 }
 
 void f_00C3D290(::recomp::Ctx& c) {
-  if (!BuildSelectedGarrison(c, 0x8u, 0x8u)) f_00C3D290_lifted(c);
+  if (BuildSelectedGarrison(c, 0x8u, 0x8u)) return;
+  const uint32_t hud = c.ecx;
+  const uint32_t tab = SafeRd32(c.esp + 0x8u);
+  UnlockAllGarrisonCards();
+  f_00C3D290_lifted(c);
+  if (mfmtw::qol::GetConfig().garrisons && tab == 0u) {
+    const auto saved = c;
+    StripGarrisonCardsFromHud(c, hud);
+    c = saved;
+  }
 }
 
 void f_00C3CE50(::recomp::Ctx& c) {
   if (BuildSelectedGarrison(c, 0x14u, 0x14u)) return;
+  UnlockAllGarrisonCards();
   const uint32_t hud = c.ecx;
   const uint32_t tab = recomp::Rd32(c.esp + 0x14u);
   if (!mfmtw::qol::GetConfig().garrisons || tab != 0) {
@@ -1550,8 +1704,12 @@ void f_00C3CE50(::recomp::Ctx& c) {
   }
   const auto entry = c;
   const uint32_t settlement = SettlementFromRef(c, c.esp + 4u);
-  const auto defenders = UsesGarrison(c, settlement) ? GarrisonUnits(settlement)
-                                                     : std::set<uint32_t>{};
+  std::set<uint32_t> defenders;
+  if (UsesGarrison(c, settlement)) {
+    const uint32_t owner = SafeRd32(settlement + kSettlementOwner);
+    if (owner) SeparateExistingDefenders(c, settlement, owner);
+    defenders = GarrisonUnits(settlement);
+  }
   c = entry;
   f_00C3CE50_lifted(c);
   if (defenders.empty()) return;
@@ -1569,6 +1727,7 @@ void f_00C3CE50(::recomp::Ctx& c) {
 
 void f_00C35210(::recomp::Ctx& c) {
   const uint32_t hud = c.ecx;
+  if (SafeRd32(hud + kHudCurrentTab) != 3u) UnlockAllGarrisonCards();
   f_00C35210_lifted(c);
   if (!mfmtw::qol::GetConfig().garrisons) return;
   const auto saved = c;
@@ -1744,6 +1903,7 @@ void f_00C357C0(::recomp::Ctx& c) {
   const bool garrison_click = mfmtw::qol::GetConfig().garrisons && button &&
       SafeRd32(c.esp + 8u) == 1u && button == SafeRd32(hud + kHudTab3);
   if (!garrison_click) {
+    UnlockAllGarrisonCards();
     f_00C357C0_lifted(c);
     return;
   }
@@ -1751,6 +1911,7 @@ void f_00C357C0(::recomp::Ctx& c) {
   const uint32_t settlement = SelectedHudSettlement(c, hud);
   if (!UsesGarrison(c, settlement)) {
     c = entry;
+    UnlockAllGarrisonCards();
     f_00C357C0_lifted(c);
     return;
   }
@@ -1798,10 +1959,12 @@ void f_00614840(::recomp::Ctx& c) {
 
 void f_00718380(::recomp::Ctx& c) {
   const uint32_t target = c.ecx;
+  const uint32_t source = SafeRd32(c.esp + 4u);
+  DetachMixedGarrisonIfResident(c, source);
   const uint32_t residence = SafeRd32(target + kArmyResidence);
   const bool target_is_reserve = residence && SafeRd32(residence + kSettlementArmy) != target &&
                                  IsDefenderArmy(target);
-  if (IsDefenderArmy(SafeRd32(c.esp + 4u)) || target_is_reserve) {
+  if (IsDefenderArmy(source) || target_is_reserve) {
     c.eax &= ~0xFFu;
     c.esp += 12u;
     return;
@@ -1810,6 +1973,7 @@ void f_00718380(::recomp::Ctx& c) {
 }
 
 void f_00717E00(::recomp::Ctx& c) {
+  DetachMixedGarrisonIfResident(c, c.ecx);
   if (IsDefenderArmy(c.ecx)) {
     c.eax &= ~0xFFu;
     c.esp += 12u;
@@ -1819,6 +1983,7 @@ void f_00717E00(::recomp::Ctx& c) {
 }
 
 void f_00717F70(::recomp::Ctx& c) {
+  DetachMixedGarrisonIfResident(c, c.ecx);
   if (IsDefenderArmy(c.ecx)) {
     c.eax &= ~0xFFu;
     c.esp += 12u;
