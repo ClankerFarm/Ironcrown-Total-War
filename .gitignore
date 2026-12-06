@@ -23,6 +23,8 @@ data/
 !native-port/data/
 *.log
 logs/
+diagnostics/
+ironcrown-diagnostic-*.log
 
 # Claude Code local settings
 .claude/settings.local.json
