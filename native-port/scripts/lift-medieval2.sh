@@ -4,7 +4,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GAME_DIR="${MEDIEVAL2_DIR:-"$REPO_ROOT/../Medieval II Total War"}"
 GAME_EXE="$GAME_DIR/medieval2.exe"
-X86RECOMP_ROOT="${X86RECOMP_ROOT:?Set X86RECOMP_ROOT to x86recomp commit 94d677cb5347886ca95f2a0b63f505468d90b2ab}"
+SDK_DIR="${IRONCROWN_SDK_DIR:-}"
+if [[ -n "$SDK_DIR" && -x "$SDK_DIR/bin/recomp_lift" ]]; then
+  PE_SYMBOLS_PY="$SDK_DIR/tools/pe_symbols.py"
+  RECOMP_LIFT_BIN="$SDK_DIR/bin/recomp_lift"
+  [[ -f "$PE_SYMBOLS_PY" ]] || { echo "Missing SDK pe_symbols.py: $PE_SYMBOLS_PY" >&2; exit 2; }
+else
+  X86RECOMP_ROOT="${X86RECOMP_ROOT:?Set X86RECOMP_ROOT to x86recomp commit 94d677cb5347886ca95f2a0b63f505468d90b2ab}"
+  PE_SYMBOLS_PY="$X86RECOMP_ROOT/tools/pe_symbols.py"
+  RECOMP_LIFT_BIN=""
+fi
 OUT="${MFMTW_LIFT_OUT:-"$REPO_ROOT/native-port/out"}"
 CMAKE_BIN="${CMAKE_BIN:-cmake}"
 NINJA_BIN="${NINJA_BIN:-ninja}"
@@ -17,11 +26,13 @@ ACTUAL_SHA256="$(shasum -a 256 "$GAME_EXE" | awk '{print $1}')"
   echo "Unexpected medieval2.exe SHA-256: $ACTUAL_SHA256" >&2
   exit 2
 }
-ACTUAL_PIN="$(git -C "$X86RECOMP_ROOT" rev-parse HEAD)"
-[[ "$ACTUAL_PIN" == "$PIN" ]] || {
-  echo "x86recomp must be pinned at $PIN (got $ACTUAL_PIN)" >&2
-  exit 2
-}
+if [[ -z "$RECOMP_LIFT_BIN" ]]; then
+  ACTUAL_PIN="$(git -C "$X86RECOMP_ROOT" rev-parse HEAD)"
+  [[ "$ACTUAL_PIN" == "$PIN" ]] || {
+    echo "x86recomp must be pinned at $PIN (got $ACTUAL_PIN)" >&2
+    exit 2
+  }
+fi
 
 SYMBOLS="$OUT/symbols"
 GENERATED="$OUT/generated"
@@ -71,7 +82,7 @@ append_rtti_vtable_roots() {
   done < <(python3 -I "$REPO_ROOT/native-port/scripts/crt-trandisp-roots.py" "$1" --stats)
 }
 
-python3 -I "$X86RECOMP_ROOT/tools/pe_symbols.py" "$GAME_EXE" --out "$SYMBOLS"
+python3 -I "$PE_SYMBOLS_PY" "$GAME_EXE" --out "$SYMBOLS"
 [[ -f "$SYMBOLS/functions.tsv" ]] || printf 'entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n' > "$SYMBOLS/functions.tsv"
 [[ -f "$SYMBOLS/jumptables.tsv" ]] || printf 'va\ttargets\n' > "$SYMBOLS/jumptables.tsv"
 printf '%s\n' 'replace 00D279B0' 'replace 008969B0' 'replace 00B56E70' 'replace 00C3CE50' 'replace 00C35210' 'replace 005E46C0' > "$OUT/lifter.manifest"
@@ -98,7 +109,7 @@ for module in ${LIFT_MODULES:-}; do
   [[ -f "$module_path" ]] || { echo "Missing lifted module: $module_path" >&2; exit 2; }
   module_symbols="$SYMBOLS/$module"
   mkdir -p "$module_symbols"
-  python3 -I "$X86RECOMP_ROOT/tools/pe_symbols.py" "$module_path" --out "$module_symbols"
+  python3 -I "$PE_SYMBOLS_PY" "$module_path" --out "$module_symbols"
   [[ -f "$module_symbols/functions.tsv" ]] || printf 'entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n' > "$module_symbols/functions.tsv"
   [[ -f "$module_symbols/jumptables.tsv" ]] || printf 'va\ttargets\n' > "$module_symbols/jumptables.tsv"
   MODULE_ARGS+=(--module "$module_path" --symbols "$module_symbols" --manifest "$OUT/$module.manifest")
@@ -161,11 +172,14 @@ if [[ -n "$ONLY_ROOTS" ]]; then
   LIFT_ARGS+=(--only "$ONLY_ROOTS")
 fi
 
-"$CMAKE_BIN" -S "$REPO_ROOT/native-port/lifter" -B "$OUT/build" -G Ninja \
-  -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
-  -DX86RECOMP_ROOT="$X86RECOMP_ROOT" -DCMAKE_BUILD_TYPE=Release
-"$CMAKE_BIN" --build "$OUT/build" --target recomp_lift --parallel
-"$OUT/build/x86recomp-lifter/recomp_lift" --exe "$GAME_EXE" \
+if [[ -z "$RECOMP_LIFT_BIN" ]]; then
+  "$CMAKE_BIN" -S "$REPO_ROOT/native-port/lifter" -B "$OUT/build" -G Ninja \
+    -DCMAKE_MAKE_PROGRAM="$NINJA_BIN" \
+    -DX86RECOMP_ROOT="$X86RECOMP_ROOT" -DCMAKE_BUILD_TYPE=Release
+  "$CMAKE_BIN" --build "$OUT/build" --target recomp_lift --parallel
+  RECOMP_LIFT_BIN="$OUT/build/x86recomp-lifter/recomp_lift"
+fi
+"$RECOMP_LIFT_BIN" --exe "$GAME_EXE" \
   --symbols "$SYMBOLS" --manifest "$OUT/lifter.manifest" --out "$GENERATED" \
   "${MODULE_ARGS[@]}" "${LIFT_ARGS[@]}" "$@"
 

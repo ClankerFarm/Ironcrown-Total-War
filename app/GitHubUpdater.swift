@@ -144,6 +144,114 @@ final class GitHubUpdater: ObservableObject {
         }
     }
 
+    func downloadAndInstallSDK(
+        forVersion version: String,
+        onProgress: @escaping @MainActor (String, Double) -> Void
+    ) async throws -> URL {
+        onProgress("Checking GitHub Releases for Ironcrown SDK v\(version)…", 0.02)
+
+        let apiURL = URL(string: "https://api.github.com/repos/\(AppConstants.repoSlug)/releases?per_page=20")!
+        var req = URLRequest(url: apiURL)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 20
+
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "GitHubUpdater", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "GitHub Releases returned HTTP \(http.statusCode) while looking for the SDK."
+            ])
+        }
+
+        let releases = try JSONDecoder().decode([GHReleaseDTO].self, from: data)
+        struct SDKCandidate {
+            let version: SemVer
+            let tagName: String
+            let sdkAsset: GHAssetDTO
+            let sumsAsset: GHAssetDTO?
+        }
+
+        let candidates: [SDKCandidate] = releases.compactMap { dto in
+            guard !dto.draft,
+                  let ver = SemVer(dto.tag_name),
+                  let sdkAsset = dto.assets.first(where: {
+                      $0.name.hasPrefix("Ironcrown-SDK-") && $0.name.hasSuffix(".tar.gz")
+                  }) else {
+                return nil
+            }
+            let sumsAsset = dto.assets.first(where: { $0.name == "SHA256SUMS.txt" })
+            return SDKCandidate(version: ver, tagName: dto.tag_name, sdkAsset: sdkAsset, sumsAsset: sumsAsset)
+        }
+
+        let targetVer = SemVer(version)
+        let chosen = candidates.first(where: {
+            $0.tagName == "v\(version)" || $0.tagName == version || (targetVer != nil && $0.version == targetVer)
+        }) ?? candidates.max(by: { $0.version < $1.version })
+
+        guard let chosen, let sdkURL = URL(string: chosen.sdkAsset.browser_download_url) else {
+            throw NSError(domain: "GitHubUpdater", code: 404, userInfo: [
+                NSLocalizedDescriptionKey: "No Ironcrown-SDK-*.tar.gz asset was found on GitHub Releases for v\(version)."
+            ])
+        }
+
+        onProgress("Downloading \(chosen.sdkAsset.name)…", 0.05)
+
+        let fm = FileManager.default
+        let workDir = fm.temporaryDirectory.appendingPathComponent("ironcrown-sdk-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: workDir) }
+
+        var dlReq = URLRequest(url: sdkURL)
+        dlReq.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+        let (tmpTarURL, dlResp) = try await URLSession.shared.download(for: dlReq)
+        if let http = dlResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw NSError(domain: "GitHubUpdater", code: http.statusCode, userInfo: [
+                NSLocalizedDescriptionKey: "SDK download failed (HTTP \(http.statusCode))."
+            ])
+        }
+
+        let localTar = workDir.appendingPathComponent(chosen.sdkAsset.name)
+        try fm.moveItem(at: tmpTarURL, to: localTar)
+
+        if let sumsAsset = chosen.sumsAsset, let sumsURL = URL(string: sumsAsset.browser_download_url) {
+            onProgress("Verifying SDK SHA-256 checksum…", 0.08)
+            var sreq = URLRequest(url: sumsURL)
+            sreq.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+            let (sumsData, sumsResp) = try await URLSession.shared.data(for: sreq)
+            if let http = sumsResp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let sumsText = String(data: sumsData, encoding: .utf8),
+               let expected = expectedSha256(in: sumsText, fileName: chosen.sdkAsset.name) {
+                let actual = try sha256Hex(of: localTar)
+                guard actual.lowercased() == expected.lowercased() else {
+                    throw NSError(domain: "GitHubUpdater", code: 2, userInfo: [
+                        NSLocalizedDescriptionKey: "SHA-256 mismatch for \(chosen.sdkAsset.name)."
+                    ])
+                }
+            }
+        }
+
+        onProgress("Extracting \(chosen.sdkAsset.name)…", 0.10)
+        let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        try await runProcess("/usr/bin/tar", ["-xzf", localTar.path, "-C", extractDir.path])
+
+        let extractedSDK = extractDir.appendingPathComponent("sdk", isDirectory: true)
+        guard fm.fileExists(atPath: extractedSDK.appendingPathComponent("sdk-manifest.json").path) else {
+            throw NSError(domain: "GitHubUpdater", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Extracted SDK archive is missing sdk/sdk-manifest.json."
+            ])
+        }
+
+        let destSDK = AppConstants.sdkDir(for: version)
+        try fm.createDirectory(at: destSDK.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destSDK.path) {
+            try fm.removeItem(at: destSDK)
+        }
+        try fm.moveItem(at: extractedSDK, to: destSDK)
+        onProgress("Ironcrown SDK v\(version) ready.", 0.12)
+        return destSDK
+    }
+
     private func downloadAndExtractApp(release: GitHubReleaseInfo) async throws -> URL {
         status = .downloading("Downloading \(release.assetZipName)…")
         appendLog("Downloading \(release.assetZipURL.absoluteString)")

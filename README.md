@@ -2,7 +2,7 @@
 
 Native Apple silicon engine and launcher for **Medieval II: Total War** and large total-conversion mods, running directly on macOS without Windows, Wine, or virtual machines.
 
-> **Pre-release (`0.2.1`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Pre-release (`0.2.2`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## How it works
 
@@ -13,13 +13,13 @@ No game assets or mod files are distributed in this repository. You supply your 
 ## Install
 
 1. Download `Ironcrown-v…-arm64.zip` from [Releases](https://github.com/ClankerFarm/Mod-for-Mac-TW/releases) and extract `Ironcrown.app` (for example into `/Applications`).
-2. Install the required build tools once with Homebrew:
-   ```bash
-   brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf
-   ```
-3. Open **Ironcrown.app**, go to the **Setup** tab, choose your `Medieval II Total War` folder and optional mod folder (such as `The_Elder_Scrolls`), and click **Build Native Engine**. Once built, click **Play**.
+2. Open **Ironcrown.app** and go to the **Setup** tab:
+   - If prompted, click **Install Apple Developer Tools** to install Apple's Command Line Tools via the standard macOS prompt (no Terminal or Homebrew required).
+   - Choose your `Medieval II Total War` folder (and optionally a default mod folder).
+   - Click **Build Native Engine** — Ironcrown automatically downloads the pre-built runtime SDK from GitHub Releases and compiles your local game executable.
+3. In the **General** tab, choose **Base Game (Vanilla)** or **Mod**, configure your options, and click **Play**.
 
-The native engine and your settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
+The native engine, SDK cache, and your settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
 
 ## Updates
 
@@ -47,10 +47,17 @@ Open **Ironcrown.app → Updates → Check for Updates** to download and install
 - **SMAA**, **Anisotropic Filtering** (up to 16x), and **Sharper Texture LOD Bias**.
 - Full native macOS keyboard layout support, hardware game cursors, Apple silicon performance-core QoS scheduling, and non-blocking loads.
 
-## For developers
+## Building from source (developers)
+
+For local development without downloading a release SDK:
+
+```bash
+brew install cmake ninja sdl3 ffmpeg llvm glslang spirv-cross pkgconf
+```
 
 - `./ci.sh` — runs script syntax checks, patch format checks, C++ unit tests, and compiles `Ironcrown.app`'s Swift sources.
 - `./scripts/build-app.sh` — builds `dist/Ironcrown.app`.
+- `./scripts/build-sdk.sh` — builds the pre-compiled runtime SDK tarball (`dist/Ironcrown-SDK-v…-arm64.tar.gz`).
 - `./scripts/build-engine.sh --game-dir <path> [--mod-dir <path>]` — builds the native engine into `~/Library/Application Support/mod-for-mac-tw/engine`.
 
 ### Repository layout

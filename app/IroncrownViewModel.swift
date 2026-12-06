@@ -27,10 +27,10 @@ final class IroncrownViewModel: ObservableObject {
     @Published var selectedCfg: String {
         didSet { UserDefaults.standard.set(selectedCfg, forKey: "ironcrown.selectedCfg") }
     }
-    @Published var useMod: Bool = true
+    @Published var useMod: Bool = false
     @Published var cleanRebuild: Bool = false
     @Published var validation: GameInstallValidation
-    @Published var missingTools: [String] = []
+    @Published var hasCommandLineTools: Bool = true
     @Published var isBuilding: Bool = false
     @Published var progress: Double = 0
     @Published var stageText: String = "Ready to build"
@@ -39,11 +39,17 @@ final class IroncrownViewModel: ObservableObject {
 
     private var gameProcess: Process?
     private var buildProcess: Process?
+    private var buildTask: Task<Void, Never>?
 
     init() {
         let loadedManifest = BuildManifest.load()
         self.manifest = loadedManifest
-        self.settings = LauncherSettings.load()
+        let hasSavedSettings = FileManager.default.fileExists(atPath: AppConstants.launcherSettingsURL.path)
+        var loadedSettings = LauncherSettings.load()
+        if !hasSavedSettings, let loadedManifest, !loadedManifest.modDir.isEmpty {
+            loadedSettings.launchMode = .mod
+        }
+        self.settings = loadedSettings
 
         let fm = FileManager.default
         let savedGame = UserDefaults.standard.string(forKey: "ironcrown.gameInputPath")
@@ -97,6 +103,10 @@ final class IroncrownViewModel: ObservableObject {
         return manifest.version != bundledVersion
     }
 
+    var isSDKReady: Bool {
+        FileManager.default.fileExists(atPath: AppConstants.sdkManifestURL(for: bundledVersion).path)
+    }
+
     var portSourceRootURL: URL? {
         let fm = FileManager.default
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("port", isDirectory: true),
@@ -118,25 +128,33 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     var activeModDir: String {
+        guard settings.launchMode == .mod else { return "" }
         if let custom = settings.customModDir, !custom.isEmpty {
             return custom
         }
-        return manifest?.modDir ?? (useMod ? modDirPath : "")
+        if let builtMod = manifest?.modDir, !builtMod.isEmpty {
+            return builtMod
+        }
+        return modDirPath
     }
 
     var activeModCfg: String {
+        guard settings.launchMode == .mod else { return "" }
         if let custom = settings.customModCfg, !custom.isEmpty {
             return custom
         }
         if !activeModDir.isEmpty && settings.customModDir != nil {
             return ModDiscovery.discoverConfigs(in: activeModDir).first ?? ""
         }
-        return manifest?.modCfg ?? selectedCfg
+        if let builtCfg = manifest?.modCfg, !builtCfg.isEmpty {
+            return builtCfg
+        }
+        return selectedCfg
     }
 
     var activeModDisplayName: String {
-        if activeModDir.isEmpty {
-            return "Medieval II: Total War (Vanilla)"
+        if settings.launchMode == .vanilla || activeModDir.isEmpty {
+            return "Medieval II: Total War (Base Game)"
         }
         let folder = URL(fileURLWithPath: activeModDir).lastPathComponent
         if folder == "The_Elder_Scrolls" {
@@ -159,22 +177,38 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     func checkToolchain() {
-        let fm = FileManager.default
-        let searchBins = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        func hasBin(_ name: String) -> Bool {
-            searchBins.contains { fm.isExecutableFile(atPath: "\($0)/\(name)") }
-        }
-        var missing: [String] = []
-        for tool in ["cmake", "ninja", "git", "python3", "swiftc"] {
-            if !hasBin(tool) { missing.append(tool) }
-        }
-        for brewPkg in ["sdl3", "ffmpeg", "llvm", "glslang", "spirv-cross"] {
-            if !fm.fileExists(atPath: "/opt/homebrew/opt/\(brewPkg)") &&
-               !fm.fileExists(atPath: "/usr/local/opt/\(brewPkg)") {
-                missing.append(brewPkg)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        proc.arguments = ["-p"]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else {
+                hasCommandLineTools = false
+                return
             }
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let devDir = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let fm = FileManager.default
+            let clangOK = fm.isExecutableFile(atPath: "/usr/bin/clang++")
+                || (!devDir.isEmpty && fm.isExecutableFile(atPath: "\(devDir)/usr/bin/clang++"))
+            let pyOK = fm.isExecutableFile(atPath: "/usr/bin/python3")
+                || (!devDir.isEmpty && fm.isExecutableFile(atPath: "\(devDir)/usr/bin/python3"))
+            hasCommandLineTools = !devDir.isEmpty && clangOK && pyOK
+        } catch {
+            hasCommandLineTools = false
         }
-        missingTools = missing
+    }
+
+    func installCommandLineTools() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
+        proc.arguments = ["--install"]
+        try? proc.run()
     }
 
     func pickGameSource() {
@@ -200,16 +234,21 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    func switchModFolder() {
+    func chooseModFolder() {
         let panel = NSOpenPanel()
         panel.title = "Select Mod Folder"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
+            settings.launchMode = .mod
             settings.customModDir = url.path
             settings.customModCfg = ModDiscovery.discoverConfigs(in: url.path).first ?? ""
         }
+    }
+
+    func switchModFolder() {
+        chooseModFolder()
     }
 
     func resetModToBuiltDefault() {
@@ -223,6 +262,10 @@ final class IroncrownViewModel: ObservableObject {
             buildError = "Please select a valid Medieval II: Total War install containing medieval2.exe and its DLLs."
             return
         }
+        guard hasCommandLineTools else {
+            buildError = "Apple Developer Tools are required to compile the lifted game executable. Click \"Install Apple Developer Tools\" above."
+            return
+        }
         guard let sourceRoot = portSourceRootURL else {
             buildError = "Engine build scripts (scripts/build-engine.sh) were not found."
             return
@@ -230,73 +273,133 @@ final class IroncrownViewModel: ObservableObject {
 
         let buildScript = sourceRoot.appendingPathComponent("scripts/build-engine.sh")
         let engineDir = AppConstants.engineDir
+        let gameDir = validation.resolvedGameDir
+        let includeMod = useMod && !modDirPath.isEmpty
+        let modDir = modDirPath
+        let modCfg = selectedCfg
+        let isClean = cleanRebuild
+        let version = bundledVersion
 
         isBuilding = true
         buildError = nil
-        progress = 0.05
-        stageText = "Starting native engine build…"
+        progress = 0.02
+        stageText = "Preparing native engine build…"
         logText = ""
 
-        var args = [
-            buildScript.path,
-            "--game-dir", validation.resolvedGameDir,
-            "--engine-dir", engineDir.path,
-            "--source-root", sourceRoot.path,
-            cleanRebuild ? "--clean" : "--incremental"
-        ]
-        if useMod && !modDirPath.isEmpty {
-            args.append(contentsOf: ["--mod-dir", modDirPath])
-            if !selectedCfg.isEmpty {
-                args.append(contentsOf: ["--mod-cfg", selectedCfg])
-            }
-        }
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-        proc.arguments = args
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = pipe
-        buildProcess = proc
-
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-            Task { @MainActor [weak self] in
-                self?.consumeLogChunk(chunk)
-            }
-        }
-
-        proc.terminationHandler = { [weak self] process in
-            pipe.fileHandleForReading.readabilityHandler = nil
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.buildProcess = nil
+        buildTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.buildTask = nil
                 self.isBuilding = false
-                if process.terminationStatus == 0 {
-                    self.progress = 1.0
-                    self.stageText = "Engine ready"
-                    self.manifest = BuildManifest.load()
-                } else if process.terminationReason == .uncaughtSignal {
+            }
+
+            let sdkDir: URL
+            if self.isSDKReady {
+                sdkDir = AppConstants.sdkDir(for: version)
+                self.logText.append("Using cached Ironcrown SDK v\(version) at \(sdkDir.path)\n")
+            } else {
+                do {
+                    let sdkFetcher = GitHubUpdater(currentVersion: version)
+                    sdkDir = try await sdkFetcher.downloadAndInstallSDK(forVersion: version) { [weak self] msg, pct in
+                        self?.stageText = msg
+                        self?.progress = pct
+                        self?.logText.append("\(msg)\n")
+                    }
+                } catch is CancellationError {
                     self.stageText = "Build cancelled"
-                } else {
-                    self.stageText = "Build failed (exit code \(process.terminationStatus))"
-                    self.buildError = "Build failed with exit code \(process.terminationStatus). Check the build log below."
+                    return
+                } catch {
+                    self.stageText = "SDK download failed"
+                    self.buildError = "Could not download Ironcrown SDK from GitHub Releases: \(error.localizedDescription)"
+                    self.logText.append("ERROR: \(error.localizedDescription)\n")
+                    return
                 }
             }
-        }
 
-        do {
-            try proc.run()
-        } catch {
-            pipe.fileHandleForReading.readabilityHandler = nil
-            buildProcess = nil
-            isBuilding = false
-            buildError = "Failed to launch build script: \(error.localizedDescription)"
+            if Task.isCancelled {
+                self.stageText = "Build cancelled"
+                return
+            }
+
+            var args = [
+                buildScript.path,
+                "--game-dir", gameDir,
+                "--engine-dir", engineDir.path,
+                "--source-root", sourceRoot.path,
+                "--sdk-dir", sdkDir.path,
+                isClean ? "--clean" : "--incremental"
+            ]
+            if includeMod {
+                args.append(contentsOf: ["--mod-dir", modDir])
+                if !modCfg.isEmpty {
+                    args.append(contentsOf: ["--mod-cfg", modCfg])
+                }
+            }
+
+            let exitCode = await self.runBuildProcess(args: args)
+            if Task.isCancelled {
+                self.stageText = "Build cancelled"
+                return
+            }
+            if exitCode == 0 {
+                self.progress = 1.0
+                self.stageText = "Engine ready"
+                self.manifest = BuildManifest.load()
+                if includeMod {
+                    self.settings.launchMode = .mod
+                }
+            } else if exitCode < 0 {
+                self.stageText = "Build cancelled"
+            } else {
+                self.stageText = "Build failed (exit code \(exitCode))"
+                self.buildError = "Build failed with exit code \(exitCode). Check the build log below."
+            }
+        }
+    }
+
+    private func runBuildProcess(args: [String]) async -> Int32 {
+        await withCheckedContinuation { continuation in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
+            proc.arguments = args
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            self.buildProcess = proc
+
+            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                let data = handle.availableData
+                guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
+                Task { @MainActor [weak self] in
+                    self?.consumeLogChunk(chunk)
+                }
+            }
+
+            proc.terminationHandler = { [weak self] process in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                Task { @MainActor [weak self] in
+                    self?.buildProcess = nil
+                    if process.terminationReason == .uncaughtSignal {
+                        continuation.resume(returning: -1)
+                    } else {
+                        continuation.resume(returning: process.terminationStatus)
+                    }
+                }
+            }
+
+            do {
+                try proc.run()
+            } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                self.buildProcess = nil
+                self.buildError = "Failed to launch build script: \(error.localizedDescription)"
+                continuation.resume(returning: 1)
+            }
         }
     }
 
     func cancelBuild() {
+        buildTask?.cancel()
         buildProcess?.terminate()
     }
 
@@ -349,6 +452,11 @@ final class IroncrownViewModel: ObservableObject {
             return
         }
 
+        if settings.launchMode == .mod && activeModDir.isEmpty {
+            launchError = "Choose a mod folder or switch Launch Target to Base Game (Vanilla)."
+            return
+        }
+
         var args: [String] = [gameDir]
         let modDir = activeModDir
         if !modDir.isEmpty {
@@ -398,7 +506,11 @@ final class IroncrownViewModel: ObservableObject {
             env.removeValue(forKey: "MFMTW_PATHFINDING_TXT")
         }
         env["MFMTW_EASY_NIGHTFIGHT"] = settings.easyNightFight ? "1" : "0"
-        env["MFMTW_MOD_DIR"] = modDir
+        if !modDir.isEmpty {
+            env["MFMTW_MOD_DIR"] = modDir
+        } else {
+            env.removeValue(forKey: "MFMTW_MOD_DIR")
+        }
         env["MFMTW_GARRISONS"] = settings.autoGarrisons ? "1" : "0"
         env["MFMTW_GARRISON_SCOPE"] = settings.garrisonScope.rawValue
         env["MFMTW_REPLENISH"] = settings.replenishEnabled ? String(settings.replenish.rawValue) : "0"
