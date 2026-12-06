@@ -2,7 +2,7 @@
 
 **Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
-> **Pre-release (`0.2.3`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Pre-release (`0.2.4`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## Why Ironcrown?
 
@@ -16,14 +16,14 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.2.3-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.2.4-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
    - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
    - Click *Build Native Engine* — the runtime SDK is bundled inside `Ironcrown.app` and compiles the native engine for your install.
 3. Open the General tab, choose Base Game (Vanilla) or Mod under Launch Target, adjust your settings, and click **Play**.
 
-Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-for-mac-tw/`. Your original game and mod directories are never modified.
+Your engine, SDK cache, and settings live in `~/Library/Application Support/ironcrown-tw/`. Your original game and mod directories are never modified.
 
 ## Performance & Graphics
 
@@ -35,7 +35,7 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/mod-
 ## Features
 
 ### General & Gameplay
-- **Base Game & Mod Switcher:** Switch freely between **Base Game (Vanilla)** and any mod folder (`.cfg` auto-discovered) from the **General** tab without rebuilding.
+- **Base Game & Mod Switcher:** Switch freely between **Base Game (Vanilla)** and any mod folder (`.cfg` auto-discovered) — or select an Inno Setup `.exe` mod installer pack to unpack and configure it automatically — from the **General** tab without rebuilding.
 - **WASD Camera** with automatic pause in console/text input and conflict suppression for letter shortcuts.
 - **Improved Camera Control (Uncapped Zoom):** Allows closer soldier-level zoom-in and raises battle and campaign map zoom-out limits.
 - **Improved Campaign AI** and **Improved Battle Formations & Pathfinding** toggles applied at runtime without modifying mod files.
