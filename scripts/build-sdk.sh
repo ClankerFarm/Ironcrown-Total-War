@@ -5,9 +5,9 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PAT
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PORT_ROOT="$SOURCE_ROOT/native-port"
-VERSION="$(tr -d '[:space:]' < "$SOURCE_ROOT/VERSION")"
+VERSION="${IRONCROWN_VERSION:-}"
 
-OUTPUT_TAR="$SOURCE_ROOT/dist/Ironcrown-SDK-v${VERSION}-arm64.tar.gz"
+OUTPUT_TAR=""
 OUTPUT_DIR=""
 CACHE_DIR="$PORT_ROOT/out/sdk-build-cache"
 
@@ -16,9 +16,20 @@ while [[ $# -gt 0 ]]; do
     --output) OUTPUT_TAR="$2"; shift 2 ;;
     --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
     --cache-dir) CACHE_DIR="$2"; shift 2 ;;
+    --version) VERSION="$2"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
+
+extract_app_version() {
+  sed -nE 's/.*defaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$1" | head -n 1
+}
+
+if [[ -z "$VERSION" ]]; then
+  VERSION="$(extract_app_version "$SOURCE_ROOT/app/AppModels.swift")"
+fi
+[[ -n "$VERSION" ]] || { echo "Unable to determine Ironcrown version" >&2; exit 2; }
+OUTPUT_TAR="${OUTPUT_TAR:-$SOURCE_ROOT/dist/Ironcrown-SDK-v${VERSION}-arm64.tar.gz}"
 
 mkdir -p "$CACHE_DIR"
 CACHE_DIR="$(cd "$CACHE_DIR" && pwd)"
@@ -91,7 +102,6 @@ trap 'rm -rf "$STAGING"' EXIT
 STAGE_SDK="$STAGING/sdk"
 mkdir -p "$STAGE_SDK/bin" "$STAGE_SDK/tools" "$STAGE_SDK/src" "$STAGE_SDK/include/runtime" "$STAGE_SDK/lib" "$STAGE_SDK/Frameworks"
 
-cp "$SOURCE_ROOT/VERSION" "$STAGE_SDK/VERSION"
 cp "$BUILD_LIFTER/x86recomp-lifter/recomp_lift" "$STAGE_SDK/bin/recomp_lift"
 chmod 755 "$STAGE_SDK/bin/recomp_lift"
 codesign --force --sign - "$STAGE_SDK/bin/recomp_lift"

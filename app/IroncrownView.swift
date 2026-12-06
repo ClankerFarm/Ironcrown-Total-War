@@ -59,20 +59,15 @@ struct IroncrownView: View {
             Image(systemName: "crown.fill")
                 .font(.system(size: 26))
                 .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(AppConstants.appName)
-                        .font(.title2.bold())
-                    Text("v\(updater.currentVersion)")
-                        .font(.caption.monospaced().weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18), in: Capsule())
-                        .foregroundStyle(.orange)
-                }
-                Text("Native Apple Silicon")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Text(AppConstants.appName)
+                    .font(.title2.bold())
+                Text("v\(updater.currentVersion)")
+                    .font(.caption.monospaced().weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.18), in: Capsule())
+                    .foregroundStyle(.orange)
             }
             Spacer()
             if case .updateAvailable(let rel) = updater.status {

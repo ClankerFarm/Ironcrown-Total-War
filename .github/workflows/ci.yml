@@ -1,4 +1,4 @@
-# Runs ./ci.sh on every pull request and push to main.
+# Runs ./scripts/ci.sh on every pull request and push to main.
 name: ci
 on:
   pull_request:
@@ -14,4 +14,4 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: ./ci.sh
+      - run: ./scripts/ci.sh

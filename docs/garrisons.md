@@ -71,7 +71,7 @@ the lifter manifest) acts on FactionTurnStart (garrisons) and
 FactionTurnEnd (replenishment). It reads the mod's own files
 (`MFMTW_MOD_DIR`): the `core_building` / `core_castle_building` levels from
 `export_descr_buildings.txt`, unit roles, cost and upkeep from
-`export_descr_unit.txt`. Engine offsets are in `PORT-CONTINUITY.md`; every
+`export_descr_unit.txt`. Engine offsets are in `native-port/src/qol_console_hook.cpp`; every
 read of game memory is checked, so an unexpected layout skips the feature
 rather than crashing.
 
@@ -81,6 +81,9 @@ The health bar shows current soldiers as a share of full strength.
 Green starts at two-thirds, yellow starts at one-third, and red covers
 lower strength. Set `MFMTW_HEALTH_BARS=0` to turn the bars off.
 
-The Garrison tab displays read-only cards. Native retraining, army movement,
-and merge checks reject garrison orders. The battle setup registers the
-garrison alongside the settlement's regular army.
+The Garrison tab displays read-only cards (cannot be marked, dragged, or moved
+out of the settlement), while pooled unit cards restore their interactive flags
+before being reused on the Army tab. Native retraining, army movement, and merge
+checks reject garrison orders. When no regular units remain in a settlement, the
+garrison is promoted to the settlement's primary defender slot (`004BFF50`) and
+registers alongside any stationed army when battles start (`00614840`).
