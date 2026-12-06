@@ -101,7 +101,7 @@ struct IroncrownView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!vm.isEngineReady || vm.isRunning || vm.isBuilding)
+            .disabled(!vm.isEngineReady || vm.isRunning || vm.isBuilding || vm.isExtractingMod)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -222,11 +222,43 @@ struct IroncrownView: View {
                                 Spacer()
                                 Button("Choose Mod…") { vm.chooseModFolder() }
                                     .controlSize(.small)
+                                    .disabled(vm.isExtractingMod)
                                 if vm.settings.customModDir != nil {
                                     Button("Reset") { vm.resetModToBuiltDefault() }
                                         .controlSize(.small)
+                                        .disabled(vm.isExtractingMod)
                                 }
                             }
+                            if vm.activeModIsUnextractedInstaller && !vm.isExtractingMod {
+                                HStack(spacing: 8) {
+                                    Label("Installer pack detected — will unpack automatically on Play.", systemImage: "shippingbox.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                    Spacer()
+                                    Button("Extract Now") { vm.extractActiveModInstaller() }
+                                        .controlSize(.small)
+                                }
+                            }
+                            if vm.isExtractingMod {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        ProgressView(value: vm.modExtractProgress)
+                                        Button("Cancel", role: .destructive) { vm.cancelModExtraction() }
+                                            .controlSize(.small)
+                                    }
+                                    Text(vm.modExtractStatus)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let extractErr = vm.modExtractError {
+                                Label(extractErr, systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                    .font(.caption)
+                            }
+                            Text("Supports extracted mod folders as well as Inno Setup .exe installers (e.g. DaC v5).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             if !vm.availableConfigsForActiveMod.isEmpty {
                                 HStack {
                                     Text("Mod Config:")
@@ -515,9 +547,37 @@ struct IroncrownView: View {
                         Toggle("Set a default mod (optional)", isOn: $vm.useMod)
                         if vm.useMod {
                             HStack {
-                                TextField("Select mod folder (e.g. The_Elder_Scrolls)…", text: $vm.modDirPath)
+                                TextField("Select mod folder or .exe installer (e.g. The_Elder_Scrolls, DaC v5.exe)…", text: $vm.modDirPath)
                                     .textFieldStyle(.roundedBorder)
                                 Button("Choose…") { vm.pickModFolder() }
+                                    .disabled(vm.isExtractingMod)
+                            }
+                            if vm.activeModIsUnextractedInstaller && !vm.isExtractingMod {
+                                HStack(spacing: 8) {
+                                    Label("Installer pack detected — will unpack automatically on Play.", systemImage: "shippingbox.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.orange)
+                                    Spacer()
+                                    Button("Extract Now") { vm.extractActiveModInstaller() }
+                                        .controlSize(.small)
+                                }
+                            }
+                            if vm.isExtractingMod {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack {
+                                        ProgressView(value: vm.modExtractProgress)
+                                        Button("Cancel", role: .destructive) { vm.cancelModExtraction() }
+                                            .controlSize(.small)
+                                    }
+                                    Text(vm.modExtractStatus)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            if let extractErr = vm.modExtractError {
+                                Label(extractErr, systemImage: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                    .font(.caption)
                             }
                             if !vm.availableConfigs.isEmpty {
                                 HStack {
