@@ -1,1 +1,2 @@
+# Keep Windows CRLF line endings for Medieval II runtime data files
 native-port/data/*.txt text eol=crlf
