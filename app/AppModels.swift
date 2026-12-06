@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.4"
+    static let defaultVersion = "0.2.5"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -34,6 +34,22 @@ enum AppConstants {
             )
             if updated != raw {
                 try? updated.write(to: launcherSettingsURL, atomically: true, encoding: .utf8)
+            }
+        }
+        if let entries = try? fm.contentsOfDirectory(
+            at: installedModsDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) {
+            for entry in entries where entry.path.hasSuffix(".receipt.json") {
+                guard let raw = try? String(contentsOf: entry, encoding: .utf8) else { continue }
+                let updated = raw.replacingOccurrences(
+                    of: "/Library/Application Support/mod-for-mac-tw/",
+                    with: "/Library/Application Support/ironcrown-tw/"
+                )
+                if updated != raw {
+                    try? updated.write(to: entry, atomically: true, encoding: .utf8)
+                }
             }
         }
     }
