@@ -90,7 +90,9 @@ std::map<std::string, UnitInfo> ParseUnits(const std::string& edu) {
       }
     } else if (key == "attributes") {
       const std::string a = Lower(rest);
-      if (a.find("general_unit") != std::string::npos) info.role = Role::Skip;
+      if (a.find("general_unit") != std::string::npos ||
+          a.find("mercenary_unit") != std::string::npos)
+        info.role = Role::Skip;
     }
   }
   flush();
@@ -113,6 +115,71 @@ std::vector<std::string> ParseBuildingLevels(const std::string& edb, const std::
     }
   }
   return {};
+}
+
+std::map<std::string, std::vector<BuildingRecruit>> ParseBuildingRecruits(const std::string& edb) {
+  std::map<std::string, std::vector<BuildingRecruit>> out;
+  int depth = 0;
+  bool in_building = false;
+  bool in_levels = false;
+  std::string current_level;
+
+  for (const std::string& raw : Lines(edb)) {
+    const std::string line = Trim(StripComment(raw));
+    if (line.empty()) continue;
+
+    const int d0 = depth;
+    std::string key, rest;
+    if (SplitKey(line, &key, &rest)) {
+      const std::string lkey = Lower(key);
+      if (d0 == 0 && lkey == "building") {
+        in_building = true;
+        in_levels = false;
+        current_level.clear();
+      } else if (d0 == 1 && in_building && lkey == "levels") {
+        in_levels = true;
+        current_level.clear();
+      } else if (d0 == 2 && in_levels && lkey != "{" && lkey != "}") {
+        const size_t brace = lkey.find('{');
+        current_level = brace == std::string::npos ? lkey : lkey.substr(0, brace);
+      } else if (d0 >= 3 && in_levels && !current_level.empty() && lkey == "recruit_pool") {
+        const size_t q1 = rest.find('"');
+        const size_t q2 = q1 == std::string::npos ? std::string::npos : rest.find('"', q1 + 1);
+        if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
+          BuildingRecruit rec;
+          rec.unit = Lower(rest.substr(q1 + 1, q2 - q1 - 1));
+          const std::string lrest = Lower(rest);
+          const size_t fpos = lrest.find("factions", q2 + 1);
+          if (fpos != std::string::npos) {
+            const size_t ob = lrest.find('{', fpos);
+            const size_t cb = ob == std::string::npos ? std::string::npos : lrest.find('}', ob + 1);
+            if (ob != std::string::npos && cb != std::string::npos && cb > ob + 1) {
+              std::string fac_list = lrest.substr(ob + 1, cb - ob - 1);
+              for (char& ch : fac_list)
+                if (ch == ',') ch = ' ';
+              std::istringstream fs(fac_list);
+              std::string f;
+              while (fs >> f) rec.factions.push_back(f);
+            }
+          }
+          out[current_level].push_back(std::move(rec));
+        }
+      }
+    }
+
+    for (char ch : line) {
+      if (ch == '{')
+        depth++;
+      else if (ch == '}')
+        depth = std::max(0, depth - 1);
+    }
+    if (d0 >= 2 && depth < 2) {
+      in_levels = false;
+      current_level.clear();
+    }
+    if (d0 >= 1 && depth == 0) in_building = false;
+  }
+  return out;
 }
 
 int GarrisonSize(int tier, bool castle) {

@@ -69,7 +69,7 @@ done
   -DFETCHCONTENT_SOURCE_DIR_X86RECOMP="$X86RECOMP_ROOT" \
   -DMFMTW_LIFTED_DIR="$PORT_ROOT/out/entrypoint" \
   -DCMAKE_BUILD_TYPE=Release
-"$CMAKE_BIN" --build "$PORT_ROOT/out/build/port" --target mod_for_mac_tw --parallel
+"$CMAKE_BIN" --build "$PORT_ROOT/out/build/port" --target ironcrown_tw --parallel
 
-echo "Native executable: $PORT_ROOT/out/build/port/mod_for_mac_tw"
+echo "Native executable: $PORT_ROOT/out/build/port/ironcrown_tw"
 echo "Game install: $GAME_DIR"

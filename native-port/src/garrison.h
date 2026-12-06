@@ -33,6 +33,12 @@ std::map<std::string, UnitInfo> ParseUnits(const std::string& edu);
 // The `levels ...` of a building chain in export_descr_buildings.txt.
 std::vector<std::string> ParseBuildingLevels(const std::string& edb, const std::string& chain);
 
+struct BuildingRecruit {
+  std::string unit;                  // lower-case EDU type name
+  std::vector<std::string> factions; // lower-case faction names from `requires factions { ... }` (empty = any)
+};
+std::map<std::string, std::vector<BuildingRecruit>> ParseBuildingRecruits(const std::string& edb);
+
 // Defenders for a settlement of this core building tier (0: none yet,
 // 1-5: the chain's levels).
 int GarrisonSize(int tier, bool castle);
