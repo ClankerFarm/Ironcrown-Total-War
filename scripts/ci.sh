@@ -43,6 +43,11 @@ echo "== cursor file decoder unit test"
   native-port/src/cursor_files.cpp native-port/tests/cursor_files_test.cpp -o "$out/cursor_files_test"
 "$out/cursor_files_test"
 
+echo "== Campaign mesh weld parity test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
+  native-port/tests/mesh_weld_test.cpp -o "$out/mesh_weld_test"
+"$out/mesh_weld_test"
+
 echo "== QoL features unit test"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
   native-port/src/qol_features.cpp native-port/src/garrison.cpp native-port/tests/qol_features_test.cpp -o "$out/qol_features_test"
