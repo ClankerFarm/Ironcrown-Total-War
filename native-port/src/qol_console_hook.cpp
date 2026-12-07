@@ -1,5 +1,6 @@
 #include "qol_features.h"
 #include "garrison_runtime.h"
+#include "mesh_weld.h"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -24,6 +26,7 @@
 
 namespace recomp::gen {
 
+void f_00D42360_lifted(::recomp::Ctx& c);
 void f_00D279B0_lifted(::recomp::Ctx& c);
 void f_008969B0_lifted(::recomp::Ctx& c);
 void f_00B56E70_lifted(::recomp::Ctx& c);
@@ -1319,6 +1322,59 @@ void f_008969B0(::recomp::Ctx& c) {
   }
   c.eax = eax; c.ebx = ebx; c.ecx = ecx; c.edx = edx;
   c.esi = esi; c.edi = edi; c.ebp = ebp; c.esp = esp;
+}
+
+// Medieval II's campaign mesh loader welds vertices using three strict
+// coordinate comparisons. The original also shifts the remaining vertices
+// and rewrites every triangle each time it removes a vertex.
+void f_00D42360(::recomp::Ctx& c) {
+  constexpr uint32_t vertex_size = 36;
+  constexpr uint32_t triangle_size = 6;
+  const uint32_t mesh = c.ecx;
+  const uint32_t count = SafeRd32(mesh + 8);
+  const uint32_t triangles = SafeRd32(mesh + 12);
+  const uint32_t vertices_va = SafeRd32(mesh);
+  const uint32_t triangles_va = SafeRd32(mesh + 4);
+  auto mapped_range = [](uint32_t start, uint64_t size) {
+    if (!size) return true;
+    if (uint64_t(start) + size > (1ull << 32) || !Mapped(start, uint32_t(size))) return false;
+    const uint64_t page_size = recomp::GuestMemory::kPageSize;
+    for (uint64_t p = (uint64_t(start) & ~(page_size - 1)) + page_size;
+         p < uint64_t(start) + size; p += page_size)
+      if (!recomp::g_proc->mem.IsCommitted(p)) return false;
+    return true;
+  };
+  if (count < 64 || count > 65536 || !Mapped(mesh, 17) ||
+      !mapped_range(vertices_va, uint64_t(count) * vertex_size) ||
+      !mapped_range(triangles_va, uint64_t(triangles) * triangle_size)) {
+    f_00D42360_lifted(c);
+    return;
+  }
+
+  auto* vertices = recomp::GPtr(vertices_va);
+  std::vector<mfmtw::MeshPosition> positions(count);
+  for (uint32_t i = 0; i < count; ++i)
+    std::memcpy(positions[i].data(), vertices + i * vertex_size, 3 * sizeof(float));
+
+  std::vector<uint32_t> remap, kept;
+  if (!mfmtw::BuildMeshWeldRemap(positions, RdF32(c.esp + 4), remap, kept)) {
+    f_00D42360_lifted(c);
+    return;
+  }
+
+  const uint32_t removed = count - uint32_t(kept.size());
+  if (removed) {
+    for (uint32_t i = 0; i < kept.size(); ++i)
+      if (kept[i] != i)
+        std::memcpy(vertices + i * vertex_size, vertices + kept[i] * vertex_size, vertex_size);
+    for (uint64_t offset = 0; offset < uint64_t(triangles) * triangle_size; offset += 2) {
+      const uint32_t index = recomp::Rd16(triangles_va + offset);
+      recomp::Wr16(triangles_va + offset, index < count ? remap[index] : index - removed);
+    }
+    recomp::Wr32(mesh + 8, uint32_t(kept.size()));
+  }
+  recomp::Wr8(mesh + 16, 1);
+  c.esp += 8;  // thiscall ret 4
 }
 
 // ---- Campaign UI: unit card health bars, settlement Garrison tab -------------
