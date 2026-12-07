@@ -93,7 +93,7 @@ printf '%s\n' 'replace 00614840' 'replace 00718380' 'replace 00717E00' \
   'replace 00C3AC70' 'replace 00C3D290' 'replace 00C1DD20' 'replace 00C3A850' \
   'replace 00B6BA50' 'replace 00B77D70' 'replace 00B77A40' \
   'replace 0097E890' 'replace 0097FA90' 'replace 0098E0B0' \
-  'replace 008EFD50' 'replace 00ABF760' >> "$OUT/lifter.manifest"
+  'replace 008EFD50' 'replace 00ABF760' 'replace 00D42360' >> "$OUT/lifter.manifest"
 if [[ -n "$ONLY_ROOTS" ]]; then
   append_configured_roots "$GAME_EXE"
   append_rtti_vtable_roots "$GAME_EXE"
