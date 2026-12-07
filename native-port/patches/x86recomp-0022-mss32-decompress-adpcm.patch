@@ -1,0 +1,101 @@
+diff --git a/src/runtime/hle/mss32.cpp b/src/runtime/hle/mss32.cpp
+index e0bacdf..0f973f1 100644
+--- a/src/runtime/hle/mss32.cpp
++++ b/src/runtime/hle/mss32.cpp
+@@ -37,6 +37,7 @@
+ #include <cstddef>
+ #include <cstdio>
+ #include <cstring>
++#include <limits>
+ #include <map>
+ #include <memory>
+ #include <mutex>
+@@ -1960,8 +1961,7 @@ HLE_NAMED("mss32.dll", "_AIL_digital_CPU_percent@4", AIL_digital_CPU_percent, 1)
+ 
+ // ---- format conversion ---------------------------------------------------------------
+ 
+-// AILMIXINFO starts with the source's AILSOUNDINFO; the rest is Miles'
+-// own decoder state.
++// AILMIXINFO starts with an AILSOUNDINFO, followed by Miles' decoder state.
+ bool ReadSoundInfo(uint32_t info, audio::RawFormat* f, uint32_t* data, uint32_t* len) {
+   uint32_t format = Rd32(info);
+   if (format != 1 && format != 0x11) return false;
+@@ -1975,6 +1975,78 @@ bool ReadSoundInfo(uint32_t info, audio::RawFormat* f, uint32_t* data, uint32_t*
+   return f->rate > 0;
+ }
+ 
++// AIL_decompress_ADPCM returns a complete 16-bit PCM WAV image. Callers
++// pass it to the sample-file APIs and release it with AIL_mem_free_lock.
++HLE_NAMED("mss32.dll", "_AIL_decompress_ADPCM@12", AIL_decompress_ADPCM, 3) {
++  const uint32_t info = Arg(c, 0), out_data = Arg(c, 1), out_size = Arg(c, 2);
++  if (out_data) Wr32(out_data, 0);
++  if (out_size) Wr32(out_size, 0);
++
++  audio::RawFormat format;
++  uint32_t data, len;
++  if (!info || !EnsureReadable(c, info, 36) ||
++      !ReadSoundInfo(info, &format, &data, &len) || !format.adpcm || format.bits != 4 ||
++      format.channels < 1 || format.channels > 2 || !data) {
++    SetError("Invalid IMA ADPCM sound info");
++    return 0;
++  }
++
++  // The WAV decoder reads groups of four bytes per channel. Ignore an
++  // incomplete group at the very end so it cannot read past guest data.
++  const uint32_t group_size = 4u * format.channels;
++  const uint32_t frame_size = 2u * format.channels;
++  constexpr uint32_t header_size = 44;
++  constexpr uint32_t max_size = std::numeric_limits<uint32_t>::max();
++  const uint32_t frames = Rd32(info + 24);
++  if (!frames || format.block_size < group_size || format.block_size % group_size ||
++      frames > (max_size - header_size) / frame_size ||
++      uint32_t(format.rate) > max_size / frame_size) {
++    SetError("Invalid IMA ADPCM block layout");
++    return 0;
++  }
++  len -= len % group_size;
++  if (len < group_size || !EnsureReadable(c, data, len)) {
++    SetError("Unreadable IMA ADPCM data");
++    return 0;
++  }
++
++  std::vector<float> samples;
++  std::string error;
++  const size_t sample_count = size_t(frames) * format.channels;
++  if (!audio::DecodeRaw(GPtr(data), len, format, &samples, &error) ||
++      samples.size() < sample_count) {
++    SetError("Truncated or invalid IMA ADPCM data");
++    return 0;
++  }
++
++  const uint32_t pcm_size = frames * frame_size;
++  const uint32_t wav_size = header_size + pcm_size;
++  if (out_data) {
++    const uint32_t wav = HeapAllocProcess(wav_size, false);
++    if (!wav) {
++      SetError("Unable to allocate decoded ADPCM audio");
++      return 0;
++    }
++    std::memcpy(GPtr(wav), "RIFF", 4);
++    Wr32(wav + 4, wav_size - 8);
++    std::memcpy(GPtr(wav + 8), "WAVEfmt ", 8);
++    Wr32(wav + 16, 16);
++    Wr16(wav + 20, 1);  // PCM
++    Wr16(wav + 22, format.channels);
++    Wr32(wav + 24, format.rate);
++    Wr32(wav + 28, format.rate * frame_size);
++    Wr16(wav + 32, frame_size);
++    Wr16(wav + 34, 16);
++    std::memcpy(GPtr(wav + 36), "data", 4);
++    Wr32(wav + 40, pcm_size);
++    for (size_t i = 0; i < sample_count; ++i)
++      Wr16(wav + header_size + 2 * i, uint16_t(int16_t(samples[i] * 32768.0f)));
++    Wr32(out_data, wav);
++  }
++  if (out_size) Wr32(out_size, wav_size);
++  return 1;
++}
++
+ // Frames out of a source of `in_frames` frames at `in_rate`, at `out_rate`.
+ int64_t ConvertedFrames(int64_t in_frames, int in_rate, uint32_t out_rate) {
+   return (in_frames * int64_t(out_rate) + in_rate - 1) / in_rate;
