@@ -1,0 +1,142 @@
+diff --git a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
+index 6bd0c4f..0471487 100644
+--- a/src/runtime/gfx/d3d9_device.cpp
++++ b/src/runtime/gfx/d3d9_device.cpp
+@@ -45,6 +45,7 @@ D3DFORMAT ToD3D(Format f) {
+     case Format::A8: return D3DFMT_A8;
+     case Format::L8: return D3DFMT_L8;
+     case Format::A8L8: return D3DFMT_A8L8;
++    case Format::V8U8: return D3DFMT_V8U8;
+     case Format::P8: return D3DFMT_P8;
+     case Format::D16: return D3DFMT_D16;
+     case Format::D24X8: return D3DFMT_D24X8;
+diff --git a/src/runtime/gfx/device.h b/src/runtime/gfx/device.h
+index ea07697..bc159a5 100644
+--- a/src/runtime/gfx/device.h
++++ b/src/runtime/gfx/device.h
+@@ -42,6 +42,7 @@ enum class Format : uint32_t {
+   // Floating point, in D3D9's memory layout (red first): uploaded and
+   // stored as is.
+   R16F, G16R16F, A16B16G16R16F, R32F, G32R32F, A32B32G32R32F,
++  V8U8,  // two signed normalized 8-bit channels (U, V)
+ };
+ uint32_t BitsPerPixel(Format f);
+ bool IsCompressed(Format f);
+diff --git a/src/runtime/gfx/format.cpp b/src/runtime/gfx/format.cpp
+index c3a6034..87ff397 100644
+--- a/src/runtime/gfx/format.cpp
++++ b/src/runtime/gfx/format.cpp
+@@ -14,7 +14,7 @@ uint32_t BitsPerPixel(Format f) {
+       return 24;
+     case Format::R5G6B5: case Format::X1R5G5B5: case Format::A1R5G5B5:
+     case Format::A4R4G4B4: case Format::X4R4G4B4: case Format::A8L8:
+-    case Format::D16: case Format::D15S1:
++    case Format::D16: case Format::D15S1: case Format::V8U8:
+       return 16;
+     case Format::R3G3B2: case Format::A8: case Format::L8: case Format::P8:
+       return 8;
+diff --git a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+index ee12cca..f5a88df 100644
+--- a/src/runtime/gfx/gpu_device.cpp
++++ b/src/runtime/gfx/gpu_device.cpp
+@@ -643,7 +643,7 @@ class GpuDevice final : public Device {
+       QueueUpload(t.tex, level, c.left, c.top, w, h, s, pitch, rows, row, false, true, layer);
+       return;
+     }
+-    if (IsFloat(t.fmt)) {  // same layout as the GPU format
++    if (IsFloat(t.fmt) || t.fmt == Format::V8U8) {  // native pixel layout
+       QueueUpload(t.tex, level, c.left, c.top, w, h, s, pitch, uint32_t(h),
+                   RowPitch(t.fmt, uint32_t(w)), false, false, layer);
+       return;
+@@ -1438,7 +1438,9 @@ void r_color0(inout vec4 c) {
+     auto slice_of = [&](const VertexStream& vsm) {
+       StreamSlice s{};
+       s.start = first * int64_t(vsm.stride);
+-      uint64_t span = nverts64 * uint64_t(vsm.stride);
++      // D3D9 presents per-instance attributes as a constant stream (stride zero).
++      // Match Metal and copy one element's attribute data even for that stream.
++      uint64_t span = vsm.stride ? nverts64 * vsm.stride : std::min<uint32_t>(vsm.size, 256);
+       uint64_t avail = (s.start >= 0 && uint64_t(s.start) < uint64_t(vsm.size))
+                            ? (uint64_t(vsm.size) - uint64_t(s.start))
+                            : 0;
+@@ -1632,7 +1634,6 @@ void r_color0(inout vec4 c) {
+     c.pipeline = ShaderPipeline(sc.key);
+     c.shader = int(shader_cmds_.size());
+     shader_cmds_.push_back(sc);
+-    c.pipeline = Pipeline(c.key);
+     cmds_.push_back(c);
+   }
+ 
+@@ -1846,6 +1847,7 @@ void r_color0(inout vec4 c) {
+       case Format::DXT1: return SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM;
+       case Format::DXT2: case Format::DXT3: return SDL_GPU_TEXTUREFORMAT_BC2_RGBA_UNORM;
+       case Format::DXT4: case Format::DXT5: return SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM;
++      case Format::V8U8: return SDL_GPU_TEXTUREFORMAT_R8G8_SNORM;
+       case Format::R16F: return SDL_GPU_TEXTUREFORMAT_R16_FLOAT;
+       case Format::G16R16F: return SDL_GPU_TEXTUREFORMAT_R16G16_FLOAT;
+       case Format::A16B16G16R16F: return SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+diff --git a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+index 7412eb2..df2ffe6 100644
+--- a/src/runtime/gfx/metal_device.mm
++++ b/src/runtime/gfx/metal_device.mm
+@@ -225,6 +225,7 @@ MTLPixelFormat PixelFormat(Format f) {
+     case Format::DXT1: return MTLPixelFormatBC1_RGBA;
+     case Format::DXT2: case Format::DXT3: return MTLPixelFormatBC2_RGBA;
+     case Format::DXT4: case Format::DXT5: return MTLPixelFormatBC3_RGBA;
++    case Format::V8U8: return MTLPixelFormatRG8Snorm;
+     case Format::R16F: return MTLPixelFormatR16Float;
+     case Format::G16R16F: return MTLPixelFormatRG16Float;
+     case Format::A16B16G16R16F: return MTLPixelFormatRGBA16Float;
+@@ -8713,7 +8714,8 @@ void Upload(Tex& t, int slice, int level, const Rect& c, const void* src, uint32
+       // Data in shared memory, in the texture's own layout: copied by the
+       // GPU from there (the front end keeps it until this frame is done).
+       const bool decode = IsCompressed(fmt) && !bc_;
+-      const bool raw = (IsCompressed(fmt) && !decode) || IsFloat(fmt) || fmt == Format::A8R8G8B8 ||
++      const bool native_layout = IsFloat(fmt) || fmt == Format::V8U8;
++      const bool raw = (IsCompressed(fmt) && !decode) || native_layout || fmt == Format::A8R8G8B8 ||
+                        (fmt == Format::X8R8G8B8 && t.opaque);
+       const uint32_t unit = IsCompressed(fmt) ? RowPitch(fmt, 4) : BitsPerPixel(fmt) / 8;
+       if (raw && shared_buf_ && s >= shared_lo_ && unit && size_t(s - shared_lo_) % unit == 0 &&
+@@ -8753,7 +8755,7 @@ void Upload(Tex& t, int slice, int level, const Rect& c, const void* src, uint32
+         }
+       }
+       uint32_t row, rows;
+-      if ((IsCompressed(fmt) && !decode) || IsFloat(fmt)) {  // as the GPU format stores it
++      if ((IsCompressed(fmt) && !decode) || native_layout) {  // as the GPU format stores it
+         row = RowPitch(fmt, uint32_t(w));
+         rows = RowCount(fmt, uint32_t(h));
+       } else {
+@@ -8765,7 +8767,7 @@ void Upload(Tex& t, int slice, int level, const Rect& c, const void* src, uint32
+       if (perf_ && in_order) pc_.in_order_bytes += size_t(row) * rows;
+       if (decode) {
+         DecodeDxt(s, pitch, fmt, w, h, reinterpret_cast<uint32_t*>(dst.cpu));
+-      } else if (IsCompressed(fmt) || IsFloat(fmt)) {
++      } else if (IsCompressed(fmt) || native_layout) {
+         for (uint32_t y = 0; y < rows; y++)
+           std::memcpy(dst.cpu + size_t(y) * row, s + size_t(y) * pitch, row);
+       } else {
+diff --git a/src/runtime/hle/d3d9.cpp b/src/runtime/hle/d3d9.cpp
+index a29dc55..272feaa 100644
+--- a/src/runtime/hle/d3d9.cpp
++++ b/src/runtime/hle/d3d9.cpp
+@@ -46,6 +46,7 @@ gfx::Format FormatFromD3D(uint32_t f) {
+     case D3DFMT_A8: return F::A8;
+     case D3DFMT_L8: return F::L8;
+     case D3DFMT_A8L8: return F::A8L8;
++    case D3DFMT_V8U8: return F::V8U8;
+     case D3DFMT_P8: return F::P8;
+     case D3DFMT_D16: case D3DFMT_D16_LOCKABLE: return F::D16;
+     case D3DFMT_D24X8: return F::D24X8;
+diff --git a/src/runtime/hle/d3d9_impl.h b/src/runtime/hle/d3d9_impl.h
+index 774fd69..51acb6a 100644
+--- a/src/runtime/hle/d3d9_impl.h
++++ b/src/runtime/hle/d3d9_impl.h
+@@ -36,7 +36,7 @@ enum : uint32_t {
+   D3DFMT_X8R8G8B8 = 22, D3DFMT_R5G6B5 = 23, D3DFMT_X1R5G5B5 = 24,
+   D3DFMT_A1R5G5B5 = 25, D3DFMT_A4R4G4B4 = 26, D3DFMT_R3G3B2 = 27,
+   D3DFMT_A8 = 28, D3DFMT_X4R4G4B4 = 30, D3DFMT_P8 = 41, D3DFMT_L8 = 50,
+-  D3DFMT_A8L8 = 51, D3DFMT_D16_LOCKABLE = 70, D3DFMT_D32 = 71,
++  D3DFMT_A8L8 = 51, D3DFMT_V8U8 = 60, D3DFMT_D16_LOCKABLE = 70, D3DFMT_D32 = 71,
+   D3DFMT_D15S1 = 73, D3DFMT_D24S8 = 75, D3DFMT_D24X8 = 77, D3DFMT_D16 = 80,
+   D3DFMT_INDEX16 = 101, D3DFMT_INDEX32 = 102, D3DFMT_R16F = 111,
+   D3DFMT_G16R16F = 112, D3DFMT_A16B16G16R16F = 113, D3DFMT_R32F = 114,

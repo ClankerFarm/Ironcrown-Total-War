@@ -1,0 +1,72 @@
+diff --git a/src/runtime/guest_alloc.cpp b/src/runtime/guest_alloc.cpp
+index 52b35a0..f34c8f9 100644
+--- a/src/runtime/guest_alloc.cpp
++++ b/src/runtime/guest_alloc.cpp
+@@ -204,18 +204,12 @@ bool GuestHeap::IsSegmentStart(uint64_t addr) const {
+ }
+ 
+ void GuestHeap::InsertFree(uint64_t addr, uint64_t size) {
+-  free_[addr] = size;
+-  free_by_size_.emplace(size, addr);
++  free_.emplace(addr, free_by_size_.emplace(size, addr));
+ }
+ 
+ void GuestHeap::EraseFree(uint64_t addr) {
+   auto it = free_.find(addr);
+-  auto range = free_by_size_.equal_range(it->second);
+-  for (auto r = range.first; r != range.second; ++r)
+-    if (r->second == addr) {
+-      free_by_size_.erase(r);
+-      break;
+-    }
++  free_by_size_.erase(it->second);
+   free_.erase(it);
+ }
+ 
+@@ -250,7 +244,7 @@ bool GuestHeap::Free(uint64_t p) {
+   // Coalesce with the following free block, unless it starts a segment.
+   auto nx = free_.find(addr + size);
+   if (nx != free_.end() && !IsSegmentStart(nx->first)) {
+-    uint64_t s = nx->second;
++    uint64_t s = nx->second->first;
+     EraseFree(nx->first);
+     size += s;
+   }
+@@ -258,8 +252,8 @@ bool GuestHeap::Free(uint64_t p) {
+   auto pv = free_.lower_bound(addr);
+   if (pv != free_.begin()) {
+     --pv;
+-    if (pv->first + pv->second == addr && !IsSegmentStart(addr)) {
+-      uint64_t a = pv->first, s = pv->second;
++    if (pv->first + pv->second->first == addr && !IsSegmentStart(addr)) {
++      uint64_t a = pv->first, s = pv->second->first;
+       EraseFree(a);
+       addr = a;
+       size += s;
+@@ -286,8 +280,8 @@ uint64_t GuestHeap::ReAlloc(uint64_t p, uint64_t size, bool zero,
+     // Try to grow into a following free block.
+     auto nx = free_.find(p + old_size);
+     if (nx != free_.end() && !IsSegmentStart(nx->first) &&
+-        old_size + nx->second >= want) {
+-      uint64_t total = old_size + nx->second;
++        old_size + nx->second->first >= want) {
++      uint64_t total = old_size + nx->second->first;
+       EraseFree(nx->first);
+       if (total - want >= kAlign) {
+         InsertFree(p + want, total - want);
+diff --git a/src/runtime/guest_alloc.h b/src/runtime/guest_alloc.h
+index 0d40cfd..82c5ba5 100644
+--- a/src/runtime/guest_alloc.h
++++ b/src/runtime/guest_alloc.h
+@@ -107,8 +107,9 @@ class GuestHeap {
+   std::map<uint64_t, uint64_t> segments_;  // base -> size
+   uint64_t used_bytes_ = 0;  // of used_
+   std::map<uint64_t, Block> used_;
+-  std::map<uint64_t, uint64_t> free_;                // addr -> size
+-  std::multimap<uint64_t, uint64_t> free_by_size_;   // size -> addr
++  using FreeBySize = std::multimap<uint64_t, uint64_t>;
++  std::map<uint64_t, FreeBySize::iterator> free_;  // address -> size index entry
++  FreeBySize free_by_size_;                       // size -> address
+   mutable std::mutex mu_;
+ };
+ 
