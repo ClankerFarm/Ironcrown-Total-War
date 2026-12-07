@@ -1,0 +1,93 @@
+diff --git a/src/runtime/hle/d3d9_draw.cpp b/src/runtime/hle/d3d9_draw.cpp
+--- a/src/runtime/hle/d3d9_draw.cpp
++++ b/src/runtime/hle/d3d9_draw.cpp
+@@ -600,6 +600,8 @@
+ // when paired with FfVertexSource (`from_ff_vs`) or TEXCOORD[TEXCOORDINDEX]
+ // after a vertex shader; c0 is TEXTUREFACTOR, c1 is FOGCOLOR, c2 is fog
+ // start/end/density.
++bool IsBumpEnvOp(uint32_t op) { return op == 22 || op == 23; }
++
+ std::string FfPixelSource(const Device& d, bool from_ff_vs) {
+   const bool fog_enable = d.rs[28] != 0;
+   const uint32_t fog_table = d.rs[35];
+@@ -661,6 +663,8 @@
+     if (t[1] == 1) break;  // COLOROP DISABLE: this and the later stages are off
+     const Texture* tx = d.textures[s].obj;
+     const uint32_t set = from_ff_vs ? s : (t[11] & 0xFFFF);
++    const std::string previous = std::to_string(s == 0 ? 0 : s - 1);
++    const bool offset_uv = s != 0 && IsBumpEnvOp(d.tss[s - 1][1]);
+     if (tx) {
+       const std::string n = std::to_string(s), tc = "i.t" + std::to_string(set);
+       decl += std::string(tx->cube ? "samplerCUBE" : "sampler2D") + " s" + n + " : register(s" + n + ");\n";
+@@ -673,11 +677,29 @@
+         uv = count == 2 ? "float2(" + tc + ".x / " + tc + ".y, 0.0)"
+            : count == 3 ? tc + ".xy / " + tc + ".z"
+                         : tc + ".xy / " + tc + ".w";
++      if (offset_uv && !tx->cube) uv = "(" + uv + ") + bump_uv" + previous;
+       body += "  tex = " + std::string(tx->cube ? "texCUBE(s" + n + ", " + tc + ".xyz)"
+                                                 : "tex2D(s" + n + ", " + uv + ")") + ";\n";
++      if (offset_uv && d.tss[s - 1][1] == 23)
++        body += "  tex.rgb *= bump_light" + previous + ";\n";
+     } else {
+       body += "  tex = float4(0.0, 0.0, 0.0, 1.0);\n";
+     }
++    // Bump-map stages perturb the next stage's sampler coordinates. The
++    // perturbation comes from the signed red and green texture channels.
++    if (IsBumpEnvOp(t[1])) {
++      const std::string n = std::to_string(s);
++      const std::string matrix = "bump_matrix" + n;
++      decl += "float4 " + matrix + " : register(c" + std::to_string(3 + 2 * s) + ");\n";
++      body += "  float2 bump_uv" + n + " = tex.x * " + matrix +
++              ".xy + tex.y * " + matrix + ".zw;\n";
++      if (t[1] == 23) {
++        const std::string light = "bump_scale_offset" + n;
++        decl += "float4 " + light + " : register(c" + std::to_string(4 + 2 * s) + ");\n";
++        body += "  float bump_light" + n + " = tex.z * " + light + ".x + " + light + ".y;\n";
++      }
++      continue;
++    }
+     std::string color = op(t[1], arg(t[2], true), arg(t[3], true), arg(t[26], true));
+     // ALPHAOP DISABLE with colour on: the alpha passes through.
+     std::string alpha = t[4] == 1 ? "cur" : op(t[4], arg(t[5], false), arg(t[6], false), arg(t[27], false));
+@@ -754,6 +776,19 @@
+   c[2][1] = FfAsFloat(d.rs[37]);
+   c[2][2] = FfAsFloat(d.rs[38]);
+   c[2][3] = 0.0f;
++  for (uint32_t s = 0; s < 8; ++s) {
++    const uint32_t* t = d.tss[s];
++    if (t[1] == 1) break;
++    if (!IsBumpEnvOp(t[1])) continue;
++    float* matrix = c[3 + 2 * s];
++    for (int i = 0; i < 4; ++i) matrix[i] = FfAsFloat(t[7 + i]);
++    if (t[1] == 23) {
++      float* light = c[4 + 2 * s];
++      light[0] = FfAsFloat(t[22]);
++      light[1] = FfAsFloat(t[23]);
++      light[2] = light[3] = 0.0f;
++    }
++  }
+   return *found;
+ }
+ 
+@@ -838,8 +873,19 @@
+   // Without the backend's fixed-function pipeline, stand-in shaders for
+   // both stages.
+   if (!vs && !ps && d.gfx->HasFixedFunction()) {
+-    DrawFixed(d, sd, what);
+-    return;
++    bool bump_env = false;
++    if (!d.decl.obj && d.fvf)
++      for (const auto& t : d.tss) {
++        if (t[1] == 1) break;
++        if (IsBumpEnvOp(t[1])) {
++          bump_env = true;
++          break;
++        }
++      }
++    if (!bump_env) {
++      DrawFixed(d, sd, what);
++      return;
++    }
+   }
+   // The fixed-function pixel stage after a vertex shader: a pixel shader in
+   // its place.
