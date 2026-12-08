@@ -749,3 +749,5 @@ medieval2.exe	01424EE4	01424EEC
 medieval2.exe	012EC04C	012EC054
 medieval2.exe	0141C2E4	0141C2EC
 medieval2.exe	013EAAD4	013EAADC
+# Top-level crash reporter filter reached indirectly from SEH scope 013F09C0.
+medieval2.exe	00F0E520

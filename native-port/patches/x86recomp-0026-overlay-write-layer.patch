@@ -1,0 +1,111 @@
+diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
+--- a/src/runtime/hle/kernel32_file.cpp
++++ b/src/runtime/hle/kernel32_file.cpp
+@@ -11,6 +11,9 @@
+ #include <fnmatch.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
++#ifdef __APPLE__
++#include <sys/clonefile.h>
++#endif
+ 
+ #include <cstdlib>
+ #include <cstring>
+@@ -194,6 +197,11 @@
+ 
+ std::string OverlayRoot() { return DataDir() + "/install"; }
+ 
++// Writes that would pass through a symbolic link in the overlay land here
++// instead. A launcher may link folders it must not change (a mod folder) into
++// the overlay; following such a link on a write would change the original.
++std::string WriteLayerRoot() { return DataDir() + "/install-writes"; }
++
+ // Components below the guest install directory, or false if g (absolute)
+ // is not inside it.
+ bool InstallComponents(const std::string& g, std::vector<std::string>* comps) {
+@@ -226,8 +234,42 @@
+   close(in);
+   close(out);
+   return ok && n == 0;
++}
++
++// Copies `from` to `to`, as an APFS clone where the volume allows it.
++bool CloneOrCopyHostFile(const std::string& from, const std::string& to) {
++#ifdef __APPLE__
++  unlink(to.c_str());
++  if (clonefile(from.c_str(), to.c_str(), 0) == 0) return true;
++#endif
++  return CopyHostFile(from, to);
++}
++
++// True when some existing component of `over` below the overlay root is a
++// symbolic link, so a write there would leave the overlay.
++bool LeavesOverlay(const std::string& over) {
++  const std::string root = OverlayRoot();
++  if (over.size() <= root.size() || over.compare(0, root.size(), root) != 0 ||
++      over[root.size()] != '/') {
++    return false;
++  }
++  size_t pos = root.size();
++  while (pos != std::string::npos) {
++    const size_t next = over.find('/', pos + 1);
++    const std::string prefix = over.substr(0, next);
++    struct stat lst;
++    if (lstat(prefix.c_str(), &lst) != 0) return false;
++    if (S_ISLNK(lst.st_mode)) return true;
++    pos = next;
++  }
++  return false;
+ }
+ 
++bool IsDir(const std::string& host) {
++  struct stat st;
++  return stat(host.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
++}
++
+ }  // namespace
+ 
+ std::string HostPath(const std::string& guest_path, PathAccess access) {
+@@ -239,9 +281,32 @@
+   std::vector<std::string> comps;
+   if (InstallComponents(g, &comps)) {
+     std::string over = Resolve(OverlayRoot(), comps);
++    std::string wl = Resolve(WriteLayerRoot(), comps);
+     if (access == PathAccess::kRead) {
++      if (Exists(wl)) return wl;
+       return Exists(over) ? over : Resolve(g_proc->game_dir, comps);
+     }
++    if (Exists(wl) || LeavesOverlay(over)) {
++      // Never write through a link: use the write layer, seeded from what
++      // the guest currently sees.
++      std::string parent = wl.substr(0, wl.find_last_of('/'));
++      std::vector<std::string> pcomps(comps.begin(), comps.end() - (comps.empty() ? 0 : 1));
++      if (!Exists(parent) && (IsDir(Resolve(OverlayRoot(), pcomps)) ||
++                              IsDir(Resolve(g_proc->game_dir, pcomps)))) {
++        MakeDirs(parent);
++        InvalidateAllDirCache();
++        wl = Resolve(WriteLayerRoot(), comps);
++      }
++      struct stat st;
++      if (access == PathAccess::kUpdate && !Exists(wl)) {
++        const std::string seen = Exists(over) ? over : Resolve(g_proc->game_dir, comps);
++        if (Exists(seen, &st) && S_ISREG(st.st_mode)) {
++          CloneOrCopyHostFile(seen, wl);
++          InvalidateDirCache(wl);
++        }
++      }
++      return wl;
++    }
+     // Mirror the parent directory into the overlay if the guest sees it.
+     std::string parent = over.substr(0, over.find_last_of('/'));
+     std::vector<std::string> pcomps(comps.begin(), comps.end() - (comps.empty() ? 0 : 1));
+@@ -269,7 +334,8 @@
+   std::string g = AbsGuest(guest_dir);
+   std::vector<std::string> comps;
+   if (!InstallComponents(g, &comps)) return {HostPath(g)};
+-  return {Resolve(OverlayRoot(), comps), Resolve(g_proc->game_dir, comps)};
++  return {Resolve(WriteLayerRoot(), comps), Resolve(OverlayRoot(), comps),
++          Resolve(g_proc->game_dir, comps)};
+ }
+ 
+ std::string NarrowPath(const std::u16string& path) {

@@ -5,6 +5,7 @@
 #include "runtime/runtime.h"
 #include "cursor_files.h"
 #include "shader_asm.h"
+#include "te_accept_cancel_icons.h"
 
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
@@ -681,7 +682,168 @@ HLE("d3dx9_30.dll", D3DXAssembleShader, 7) {
   return 0;
 }
 
+extern bool g_is_tamriel_enhanced;
+
+// Tamriel Enhanced accept / cancel buttons. Each culture's
+// ui/<culture>/interface/sharedpage_01.tga holds them at (121,441) and
+// (121,477). When the game opens one, a copy with the user's icons painted in
+// is written under Ironcrown's own data folder (C:\ironcrown_ui\...) and the
+// game reads that instead; the mod folder is never touched.
+namespace mfmtw::te_ui {
+namespace {
+thread_local bool g_in_redirect = false;
+std::map<std::string, std::string> g_done;  // lowercased guest path -> redirect ("" = leave alone)
+
+// Accept/decline sprites per TE sheet (rects from TE's shared.sd.xml and
+// strategy.sd.xml: left, top, right, bottom). kind 0 = accept, 1 = decline;
+// disabled variants get a greyed copy.
+struct IconSlot { uint16_t l, t, r, b; uint8_t kind; bool disabled; };
+struct SheetIcons { const char* file; std::vector<IconSlot> slots; };
+const std::vector<SheetIcons>& TeSheets() {
+  static const std::vector<SheetIcons> k = {
+      {"sharedpage_01.tga", {{121, 441, 151, 472, 0, false}, {121, 477, 152, 508, 1, false}}},
+      {"sharedpage_00.tga", {{259, 237, 290, 268, 0, true}, {291, 237, 322, 268, 1, true}}},
+      // DIPLOMACY_BUTTON_ACCEPT / TICK, DIPLOMACY_BUTTON_DECLINE
+      {"stratpage_01.tga", {{317, 72, 348, 103, 0, false}, {284, 39, 315, 70, 1, false}}},
+      // WHITE_BG_TICK, WHITE_BG_X, WHITE_BG_TICK_DISABLED (event prompts)
+      {"stratpage_02.tga", {{282, 423, 313, 454, 0, false}, {315, 423, 346, 454, 1, false},
+                            {248, 423, 279, 454, 0, true}}},
+  };
+  return k;
+}
+
+// RLE (type 10) 32-bit TGA -> uncompressed (type 2), same orientation.
+bool DecodeRleTga(std::vector<uint8_t>& f) {
+  if (f.size() < 18u || f[2] != 10u || f[16] != 32u) return false;
+  const size_t w = size_t(f[12] | (f[13] << 8)), h = size_t(f[14] | (f[15] << 8));
+  size_t pos = 18u + f[0] + size_t(f[1] ? (f[5] | (f[6] << 8)) * ((f[7] + 7u) / 8u) : 0u);
+  std::vector<uint8_t> out(18u + w * h * 4u);
+  std::memcpy(out.data(), f.data(), 18u);
+  out[0] = 0; out[1] = 0; out[2] = 2;
+  std::memset(&out[3], 0, 5);
+  size_t px = 0;
+  while (px < w * h) {
+    if (pos >= f.size()) return false;
+    const uint8_t hdr = f[pos++];
+    const size_t n = (hdr & 0x7Fu) + 1u;
+    if (px + n > w * h) return false;
+    if (hdr & 0x80u) {
+      if (pos + 4u > f.size()) return false;
+      for (size_t i = 0; i < n; ++i) std::memcpy(&out[18u + (px + i) * 4u], &f[pos], 4u);
+      pos += 4u;
+    } else {
+      if (pos + n * 4u > f.size()) return false;
+      std::memcpy(&out[18u + px * 4u], &f[pos], n * 4u);
+      pos += n * 4u;
+    }
+    px += n;
+  }
+  f.swap(out);
+  return true;
+}
+
+bool PaintButtons(std::vector<uint8_t>& f, const SheetIcons& sheet) {
+  if (f.size() >= 18u && f[2] == 10u) DecodeRleTga(f);
+  if (f.size() < 18u) return false;
+  const uint8_t idlen = f[0];
+  const uint16_t w = uint16_t(f[12] | (f[13] << 8));
+  const uint16_t h = uint16_t(f[14] | (f[15] << 8));
+  if (f[2] != 2u || f[16] != 32u || w != 512u || h != 512u) return false;
+  const size_t pix = 18u + idlen;
+  if (f.size() < pix + 512u * 512u * 4u) return false;
+  const bool top = (f[17] & 0x20u) != 0u;
+  auto at = [&](uint32_t x, uint32_t y) -> uint8_t* {
+    const uint32_t sy = top ? y : 511u - y;
+    return &f[pix + (size_t(sy) * 512u + x) * 4u];
+  };
+  bool any = false;
+  for (const IconSlot& s : sheet.slots) {
+    if (s.r > 512u || s.b > 512u || s.r <= s.l || s.b <= s.t) continue;
+    const uint32_t rw = s.r - s.l, rh = s.b - s.t;
+    // Only where the sheet actually has a button drawn.
+    uint32_t opaque = 0;
+    for (uint32_t y = 0; y < rh; ++y)
+      for (uint32_t x = 0; x < rw; ++x) opaque += at(s.l + x, s.t + y)[3] >= 128u;
+    if (opaque < rw * rh / 8u) continue;
+    const uint8_t* src = s.kind == 0 ? mfmtw::te_icons::kAcceptBgra : mfmtw::te_icons::kCancelBgra;
+    const uint32_t sw = s.kind == 0 ? mfmtw::te_icons::kAcceptW : mfmtw::te_icons::kCancelW;
+    const uint32_t sh = s.kind == 0 ? mfmtw::te_icons::kAcceptH : mfmtw::te_icons::kCancelH;
+    for (uint32_t y = 0; y < rh; ++y)
+      for (uint32_t x = 0; x < rw; ++x) {
+        const uint8_t* p = src + ((y * sh / rh) * sw + (x * sw / rw)) * 4u;
+        uint8_t* d = at(s.l + x, s.t + y);
+        std::memcpy(d, p, 4u);
+        if (s.disabled) {
+          const uint8_t g = uint8_t((uint32_t(p[0]) * 29u + uint32_t(p[1]) * 150u + uint32_t(p[2]) * 77u) >> 9);
+          d[0] = d[1] = d[2] = uint8_t(g + 40u);
+        }
+      }
+    any = true;
+  }
+  return any;
+}
+}  // namespace
+
+std::string RedirectSharedPage(const std::string& guest_path) {
+  if (!g_is_tamriel_enhanced || g_in_redirect) return {};
+  std::string lower = guest_path;
+  for (char& ch : lower) {
+    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (ch == '/') ch = '\\';
+  }
+  const SheetIcons* sheet = nullptr;
+  std::string tail;
+  for (const SheetIcons& sh : TeSheets()) {
+    const std::string t = std::string("\\interface\\") + sh.file;
+    if (lower.size() >= t.size() && lower.compare(lower.size() - t.size(), t.size(), t) == 0) {
+      sheet = &sh;
+      tail = t;
+      break;
+    }
+  }
+  if (!sheet) return {};
+  if (auto it = g_done.find(lower); it != g_done.end()) return it->second;
+  g_done[lower] = std::string();
+  g_in_redirect = true;
+  const std::string src = recomp::HostPath(guest_path, recomp::PathAccess::kRead);
+  g_in_redirect = false;
+  std::ifstream in(src, std::ios::binary);
+  std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (!PaintButtons(data, *sheet)) {
+    std::fprintf(stderr, "[te-ui] icons NOT applied to %s (format %u, %zu bytes)\n", guest_path.c_str(),
+                 data.size() > 2 ? unsigned(data[2]) : 0u, data.size());
+    return {};
+  }
+  // A file name from the culture folder: ...\ui\<culture>\interface\<sheet>
+  std::string key = lower.substr(0, lower.size() - tail.size());
+  key = key.substr(key.find_last_of('\\') + 1);
+  for (char& ch : key)
+    if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') ch = '_';
+  // Keep the sheet's own file name (the game matches UI pages by name); one
+  // folder per culture keeps cultures apart.
+  const std::string name = sheet->file;
+  const std::string dir = recomp::DataDir() + "/drive_c/ironcrown_ui/" + key + "/interface";
+  ::mkdir((recomp::DataDir() + "/drive_c").c_str(), 0755);
+  ::mkdir((recomp::DataDir() + "/drive_c/ironcrown_ui").c_str(), 0755);
+  ::mkdir((recomp::DataDir() + "/drive_c/ironcrown_ui/" + key).c_str(), 0755);
+  ::mkdir(dir.c_str(), 0755);
+  std::ofstream out(dir + "/" + name, std::ios::binary | std::ios::trunc);
+  out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+  if (!out) return {};
+  const std::string redirect = "C:\\ironcrown_ui\\" + key + "\\interface\\" + name;
+  g_done[lower] = redirect;
+  std::fprintf(stderr, "[te-ui] accept/cancel icons applied to %s\n", guest_path.c_str());
+  return redirect;
+}
+}  // namespace mfmtw::te_ui
+
 // The 9.30 texture loaders take the same arguments as upstream's 9.35 ones.
+HLE("d3dx9_30.dll", D3DXCreateTextureFromFileInMemory, 4) {
+  using recomp::hle::Arg;
+  return CallD3dx35(c, "D3DXCreateTextureFromFileInMemory",
+                    {Arg(c, 0), Arg(c, 1), Arg(c, 2), Arg(c, 3)});
+}
+
 HLE("d3dx9_30.dll", D3DXCreateTextureFromFileInMemoryEx, 15) {
   using recomp::hle::Arg;
   return CallD3dx35(c, "D3DXCreateTextureFromFileInMemoryEx",

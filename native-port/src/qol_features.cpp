@@ -69,6 +69,8 @@ constexpr uint8_t kDikA = 0x1E;
 constexpr uint8_t kDikS = 0x1F;
 constexpr uint8_t kDikD = 0x20;
 constexpr uint8_t kDikLAlt = 0x38;
+constexpr uint8_t kDikNumpad1 = 0x4F;
+constexpr uint8_t kDikNumpad3 = 0x51;
 constexpr uint8_t kDikRCtrl = 0x9D;
 constexpr uint8_t kDikRAlt = 0xB8;
 constexpr uint8_t kDikUp = 0xC8;
@@ -76,12 +78,29 @@ constexpr uint8_t kDikLeft = 0xCB;
 constexpr uint8_t kDikRight = 0xCD;
 constexpr uint8_t kDikDown = 0xD0;
 
-bool MapWasdScancode(uint32_t scancode, uint32_t* out_arrow, uint8_t* out_bit) {
+// Battle camera (default keyset). In play, the keys the default keyset gives
+// to Left / Right move the camera sideways and Numpad 1 / 3 turn it, so Q / E
+// (turn) go out as Numpad 1 / 3 and A / D (move sideways) as Left / Right.
+constexpr uint32_t kBattleRotateLeft = kScancodeKp1;
+constexpr uint32_t kBattleRotateRight = kScancodeKp3;
+constexpr uint32_t kBattleStrafeLeft = kScancodeLeft;
+constexpr uint32_t kBattleStrafeRight = kScancodeRight;
+constexpr uint8_t kDikBattleRotateLeft = kDikNumpad1;
+constexpr uint8_t kDikBattleRotateRight = kDikNumpad3;
+constexpr uint8_t kDikBattleStrafeLeft = kDikLeft;
+constexpr uint8_t kDikBattleStrafeRight = kDikRight;
+
+bool MapWasdScancode(uint32_t scancode, bool battle_strafe,
+                     uint32_t* out_scancode, uint8_t* out_bit, uint8_t* out_idx) {
   switch (scancode) {
-    case kScancodeW: *out_arrow = kScancodeUp; *out_bit = 1u << 0; return true;
-    case kScancodeA: *out_arrow = kScancodeLeft; *out_bit = 1u << 1; return true;
-    case kScancodeS: *out_arrow = kScancodeDown; *out_bit = 1u << 2; return true;
-    case kScancodeD: *out_arrow = kScancodeRight; *out_bit = 1u << 3; return true;
+    case kScancodeW: *out_scancode = kScancodeUp; *out_bit = 1u << 0; *out_idx = 0; return true;
+    case kScancodeA:
+      *out_scancode = battle_strafe ? kBattleStrafeLeft : kScancodeLeft;
+      *out_bit = 1u << 1; *out_idx = 1; return true;
+    case kScancodeS: *out_scancode = kScancodeDown; *out_bit = 1u << 2; *out_idx = 2; return true;
+    case kScancodeD:
+      *out_scancode = battle_strafe ? kBattleStrafeRight : kScancodeRight;
+      *out_bit = 1u << 3; *out_idx = 3; return true;
     default: return false;
   }
 }
@@ -121,6 +140,8 @@ void InitFromEnv() {
   g_cfg.pop_on_disband = EnvFlag("MFMTW_POP_ON_DISBAND");
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
+  g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
+  g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
   g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
   {
     const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
@@ -153,6 +174,9 @@ void InitFromEnv() {
                g_cfg.pop_on_disband ? "on" : "off",
                g_cfg.no_event_cutscenes ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off");
+  std::fprintf(stderr, "qol: battle_speed_12x=%s run_by_default=%s\n",
+               g_cfg.battle_speed_12x ? "on" : "off",
+               g_cfg.run_by_default ? "on" : "off");
 }
 
 const Config& GetConfig() { return g_cfg; }
@@ -177,16 +201,19 @@ void DiagLog(const char* category, const char* fmt, ...) {
 }
 
 void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
-                               bool strat_camera_active) {
+                               bool strat_camera_active, bool battle_camera_active,
+                               bool battle_fps_keyset) {
   if (text_input_active) return;
   if (g_cfg.campaign_rotate_camera && strat_camera_active) {
     keys[kDikQ] = 0;
     keys[kDikE] = 0;
   }
-  if (!g_cfg.wasd) return;
   const bool ctrl = (keys[kDikLCtrl] & 0x80) != 0 || (keys[kDikRCtrl] & 0x80) != 0;
   const bool alt = (keys[kDikLAlt] & 0x80) != 0 || (keys[kDikRAlt] & 0x80) != 0;
   if (ctrl || alt) return;
+
+  const bool in_battle = battle_camera_active && !strat_camera_active;
+  if (in_battle && battle_fps_keyset) return;
 
   auto remap = [&](uint8_t src, uint8_t dst) {
     if (keys[src] & 0x80) {
@@ -194,10 +221,16 @@ void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
       keys[src] = 0;
     }
   };
+  // Q / E turn the battle camera, A / D move it sideways (see kBattleRotateLeft).
+  if (in_battle) {
+    remap(kDikQ, kDikBattleRotateLeft);
+    remap(kDikE, kDikBattleRotateRight);
+  }
+  if (!g_cfg.wasd) return;
   remap(kDikW, kDikUp);
   remap(kDikS, kDikDown);
-  remap(kDikA, kDikLeft);
-  remap(kDikD, kDikRight);
+  remap(kDikA, in_battle ? kDikBattleStrafeLeft : kDikLeft);
+  remap(kDikD, in_battle ? kDikBattleStrafeRight : kDikRight);
 }
 
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
@@ -244,20 +277,40 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                  campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) {
         state.strat_reset_yaw = true;
         return true;
+      } else if (ev.scancode == kScancodeQ || ev.scancode == kScancodeE) {
+        // Battle camera (non-FPS keyset): Q / E are sent as the keys that turn it.
+        const bool is_q = ev.scancode == kScancodeQ;
+        const uint8_t bit = is_q ? 1u : 2u;
+        const uint32_t arrow = is_q ? kBattleRotateLeft : kBattleRotateRight;
+        if (down) {
+          if (ev.battle_camera_active && !ev.strat_camera_active && !ev.battle_fps_keyset &&
+              !text_input_active && !state.ctrl_down() && !state.alt_down() && !state.cmd_down()) {
+            state.battle_qe_mask |= bit;
+            ev.scancode = arrow;
+          }
+        } else if (state.battle_qe_mask & bit) {
+          state.battle_qe_mask &= static_cast<uint8_t>(~bit);
+          ev.scancode = arrow;
+        }
       } else {
-        uint32_t arrow = 0;
+        uint32_t mapped = 0;
         uint8_t bit = 0;
-        if (MapWasdScancode(ev.scancode, &arrow, &bit)) {
+        uint8_t idx = 0;
+        const bool in_battle = ev.battle_camera_active && !ev.strat_camera_active;
+        if (MapWasdScancode(ev.scancode, in_battle, &mapped, &bit, &idx)) {
           if (down) {
-            if (wasd_enabled && !text_input_active &&
+            if (wasd_enabled && !(in_battle && ev.battle_fps_keyset) && !text_input_active &&
                 !state.ctrl_down() && !state.alt_down() && !state.cmd_down()) {
               state.wasd_remapped_mask |= bit;
-              ev.scancode = arrow;
+              state.wasd_remapped_scancode[idx] = mapped;
+              ev.scancode = mapped;
             }
           } else {
             if (state.wasd_remapped_mask & bit) {
               state.wasd_remapped_mask &= static_cast<uint8_t>(~bit);
-              ev.scancode = arrow;
+              ev.scancode = state.wasd_remapped_scancode[idx] ? state.wasd_remapped_scancode[idx]
+                                                              : mapped;
+              state.wasd_remapped_scancode[idx] = 0;
             }
           }
         }
@@ -333,11 +386,30 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
           (ev.text_char == 'q' || ev.text_char == 'Q' ||
            ev.text_char == 'e' || ev.text_char == 'E'))
         return true;
+      // Q / E turned into battle camera rotation must not also type q / e.
+      if (!text_input_active &&
+          (((state.battle_qe_mask & 1u) && (ev.text_char == 'q' || ev.text_char == 'Q')) ||
+           ((state.battle_qe_mask & 2u) && (ev.text_char == 'e' || ev.text_char == 'E'))))
+        return true;
       break;
     case EventKind::Other:
       break;
   }
   return false;
+}
+
+float ExtendedBattleSpeedRequest(float requested, float current, bool paused) {
+  if (!paused && requested == kStockMaxBattleSpeed &&
+      current >= kStockMaxBattleSpeed - 1e-3f)
+    return kExtendedMaxBattleSpeed;
+  return requested;
+}
+
+float ExtendedBattleSpeedAccel(float current, bool fine_step) {
+  if (current < kStockMaxBattleSpeed - 1e-3f || current >= kExtendedMaxBattleSpeed - 1e-3f)
+    return -1.0f;
+  if (!fine_step) return kExtendedMaxBattleSpeed;
+  return std::min(current + kBattleSpeedFineStep, kExtendedMaxBattleSpeed);
 }
 
 namespace {
