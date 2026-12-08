@@ -1,0 +1,42 @@
+diff --git a/src/runtime/hle/kernel32.cpp b/src/runtime/hle/kernel32.cpp
+index 88bebb8..b60a5d7 100644
+--- a/src/runtime/hle/kernel32.cpp
++++ b/src/runtime/hle/kernel32.cpp
+@@ -651,7 +651,7 @@ HLE64("kernel32.dll", GetSystemInfo, 1) {
+   Wr16(si + 0, 0);            // PROCESSOR_ARCHITECTURE_INTEL
+   Wr32(si + 4, 0x1000);       // page size
+   Wr32(si + 8, 0x00010000);   // lowest application address
+-  Wr32(si + 12, 0x7FFEFFFF);  // highest
++  Wr32(si + 12, Game().large_address_aware ? 0xFFFDFFFFu : 0x7FFEFFFFu);  // highest
+   Wr32(si + 16, (1u << ncpu) - 1);  // active processor mask
+   Wr32(si + 20, ncpu);              // number of processors
+   Wr32(si + 24, 586);         // PROCESSOR_INTEL_PENTIUM
+diff --git a/src/runtime/process.cpp b/src/runtime/process.cpp
+index 7f1f375..69790fe 100644
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -478,6 +478,9 @@ int RunProcess(const GameConfig& game, const std::string& exe_path,
+   if (p.x64) {
+     // Everything above 4 GiB, below the TEBs (runtime.h).
+     p.vm.Init(&p.mem, kUserLo64, kTebLo64);
++  } else if (game.large_address_aware) {
++    p.vm.Init(&p.mem, 0x00010000, 0xFFFE0000u);
++    p.vm.MarkReserved(0x70000000u, 0x10000000u);
+   } else {
+     p.vm.Init(&p.mem, 0x00010000, kThunkBase);
+     p.vm.MarkReserved(hle::kModuleRegion, hle::kModuleRegionSize);
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index b5da1b2..c7db46b 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -280,6 +280,10 @@ struct GameConfig {
+     bool commit = false;
+   };
+   std::vector<ReserveRange> reserve_ranges;
++
++  // Enable >2 GiB (up to ~3.8 GiB) guest user address space for 32-bit processes
++  // (keeping 0x70000000..0x7FFFFFFF reserved for system modules, thunks, PEB/TEBs).
++  bool large_address_aware = false;
+ };
+ 
+ // The running game's configuration (valid once RunProcess has started).

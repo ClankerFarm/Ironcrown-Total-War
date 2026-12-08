@@ -1,0 +1,115 @@
+diff --git a/src/runtime/process.cpp b/src/runtime/process.cpp
+index 46de072..7f1f375 100644
+--- a/src/runtime/process.cpp
++++ b/src/runtime/process.cpp
+@@ -484,6 +484,11 @@ int RunProcess(const GameConfig& game, const std::string& exe_path,
+   }
+   p.vm.MarkReserved(p.img.image_base, p.img.image_size);
+   for (const Module& m : p.modules) p.vm.MarkReserved(m.img.image_base, m.img.image_size);
++  for (const GameConfig::ReserveRange& r : game.reserve_ranges) {
++    if (!r.size) continue;
++    p.vm.MarkReserved(r.va, r.size);
++    if (r.commit) p.vm.Commit(r.va, r.size, Prot::RW);
++  }
+ 
+   // PEB: only the fields Win32 code commonly peeks at. x64 guests see
+   // Windows 10 (22H2), 32-bit ones Windows XP.
+diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
+index 83ccc42..b5da1b2 100644
+--- a/src/runtime/runtime.h
++++ b/src/runtime/runtime.h
+@@ -271,6 +271,15 @@ struct GameConfig {
+     uint32_t base = 0;  // the lifter's --base for it; 0 = preferred base
+   };
+   std::vector<LiftedDll> lifted_dlls;
++
++  // Extra fixed guest VA ranges reserved at process init so HeapAlloc / VirtualAlloc
++  // never hand them out, optionally pre-committed RW for relocated static arrays.
++  struct ReserveRange {
++    uint64_t va = 0;
++    uint64_t size = 0;
++    bool commit = false;
++  };
++  std::vector<ReserveRange> reserve_ranges;
+ };
+ 
+ // The running game's configuration (valid once RunProcess has started).
+diff --git a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+index 780fb11..051f1b7 100644
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -478,8 +478,11 @@ class InsnEmitter {
+     if (m.index != ZYDIS_REGISTER_NONE)
+       add(m.scale > 1 ? Fmt("%s * %du", Gpr32Name(m.index), m.scale)
+                       : std::string(Gpr32Name(m.index)));
+-    if (m.disp.has_displacement || s.empty())
+-      add(Hex(static_cast<uint32_t>(m.disp.value)));
++    if (m.disp.has_displacement || s.empty()) {
++      uint32_t disp = static_cast<uint32_t>(m.disp.value);
++      p_.RemapVa32(&disp);
++      add(Hex(disp));
++    }
+     return "uint32_t(" + s + ")";
+   }
+ 
+@@ -616,7 +619,9 @@ class InsnEmitter {
+         if (bytes == 8 && X64()) return Hex(v);  // sign-extended by Zydis
+         if (bytes == 1) v &= 0xFF;
+         if (bytes == 2) v &= 0xFFFF;
+-        return Hex(static_cast<uint32_t>(v));
++        uint32_t u32 = static_cast<uint32_t>(v);
++        if (bytes == 4 && !X64()) p_.RemapVa32(&u32);
++        return Hex(u32);
+       }
+       default:
+         return "/*bad operand*/0u";
+diff --git a/tools/lifter/program.cpp b/tools/lifter/program.cpp
+index fc0e4df..4e5e3e9 100644
+--- a/tools/lifter/program.cpp
++++ b/tools/lifter/program.cpp
+@@ -182,6 +182,21 @@ bool Program::LoadManifest(const std::string& path, std::string* err) {
+       entries.insert(va);
+       replaced.insert(va);
+       if (!name.empty()) names[va] = name;
++    } else if (kind == "remap") {
++      std::istringstream rest(name);
++      std::string hi_s, dst_s;
++      if (!(rest >> hi_s >> dst_s)) {
++        *err = path + ":" + std::to_string(no) + ": remap needs <lo> <hi> <dst>";
++        return false;
++      }
++      uint64_t slide = img.image_base - img.preferred_base;
++      uint64_t hi = Hex(hi_s) + slide;
++      uint64_t dst = Hex(dst_s);
++      if (hi <= va) {
++        *err = path + ":" + std::to_string(no) + ": remap requires hi > lo";
++        return false;
++      }
++      remaps.push_back({va, hi, dst});
+     } else {
+       *err = path + ":" + std::to_string(no) + ": unknown directive " + kind;
+       return false;
+diff --git a/tools/lifter/program.h b/tools/lifter/program.h
+index aa57de5..addba94 100644
+--- a/tools/lifter/program.h
++++ b/tools/lifter/program.h
+@@ -73,6 +73,19 @@ struct Program {
+     uint8_t frame_reg, frame_off;
+   };
+   std::map<uint64_t, EhFrame> eh_frames;      // by function entry
++  struct VaRemap {
++    uint64_t lo = 0, hi = 0, dst = 0;
++  };
++  std::vector<VaRemap> remaps;
++  bool RemapVa32(uint32_t* va) const {
++    for (const VaRemap& r : remaps) {
++      if (*va >= r.lo && *va < r.hi) {
++        *va = static_cast<uint32_t>(r.dst + (*va - r.lo));
++        return true;
++      }
++    }
++    return false;
++  }
+   // Flags live across calls and returns (flags.h); null: spill them all.
+   const FlagLiveness* flags = nullptr;
+   // --flags-check: check the analysis as the game runs (lifted.h).

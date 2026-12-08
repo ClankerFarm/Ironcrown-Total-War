@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.2.9"
+    static let defaultVersion = "0.3.0"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -338,6 +338,8 @@ struct LauncherSettings: Codable, Equatable {
     var populationOnDisband: Bool = false
     var disableBattleCutscenes: Bool = false
     var unlimitedReinforcements: Bool = false
+    var battleSpeed12x: Bool = false
+    var runByDefault: Bool = false
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = true
     var fastCampaignTurns: Bool = false
@@ -362,6 +364,11 @@ struct LauncherSettings: Codable, Equatable {
     // Optional mod override without rebuilding
     var customModDir: String?
     var customModCfg: String?
+    var estwEdition: ESTWEdition = .original
+    var estwUnofficialPatch: String?
+    var estwEnhancedUpdate: String?
+    /// Tamriel Enhanced folders the v2.02 update was merged into.
+    var estwMergedEnhancedMods: [String] = []
 
     init() {}
 
@@ -382,6 +389,8 @@ struct LauncherSettings: Codable, Equatable {
         populationOnDisband = try c.decodeIfPresent(Bool.self, forKey: .populationOnDisband) ?? false
         disableBattleCutscenes = try c.decodeIfPresent(Bool.self, forKey: .disableBattleCutscenes) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
+        battleSpeed12x = try c.decodeIfPresent(Bool.self, forKey: .battleSpeed12x) ?? false
+        runByDefault = try c.decodeIfPresent(Bool.self, forKey: .runByDefault) ?? false
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? true
         fastCampaignTurns = try c.decodeIfPresent(Bool.self, forKey: .fastCampaignTurns) ?? false
@@ -410,6 +419,11 @@ struct LauncherSettings: Codable, Equatable {
         extraArgs = try c.decodeIfPresent(String.self, forKey: .extraArgs) ?? ""
         customModDir = try c.decodeIfPresent(String.self, forKey: .customModDir)
         customModCfg = try c.decodeIfPresent(String.self, forKey: .customModCfg)
+        let previousESTWEdition = try c.decodeIfPresent(ESTWEdition.self, forKey: .estwEdition)
+        estwEdition = previousESTWEdition == .unofficialPatch ? .unofficialPatch : .original
+        estwUnofficialPatch = try c.decodeIfPresent(String.self, forKey: .estwUnofficialPatch)
+        estwEnhancedUpdate = try c.decodeIfPresent(String.self, forKey: .estwEnhancedUpdate)
+        estwMergedEnhancedMods = try c.decodeIfPresent([String].self, forKey: .estwMergedEnhancedMods) ?? []
         if let decodedMode = try c.decodeIfPresent(LaunchModeOption.self, forKey: .launchMode) {
             launchMode = decodedMode
         } else if let customModDir, !customModDir.isEmpty {
