@@ -25,13 +25,6 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 Your engine, SDK cache, and settings live in `~/Library/Application Support/ironcrown-tw/`. Your original game and mod directories are never modified.
 
-## Elder Scrolls Add-ons
-
-Use **Choose Mod…** in **General** to select an extracted mod. **Prepare Mod Folder…** creates a separate folder at the destination you choose.
-
-- **Unofficial Patch 2.0.5** is available under **Elder Scrolls Edition** when `The_Elder_Scrolls` is selected. Ironcrown overlays the patch files on the original and exports a separate prepared folder (for Windows with `M2TWEOP GUI.exe`). [Unofficial Patch installation guide](https://www.moddb.com/mods/unofficial-patch-for-the-elder-scrolls-total-war/downloads/unofficial-patch-205-hotfix-for-testw)
-- **Tamriel Enhanced v2** runs natively in Ironcrown. Select `TESTWUP_Enhanced` directly with **Choose Mod…**, then optionally select the **Enhanced v2.02 update** folder; Ironcrown overlays it without changing either folder. Enhanced uses extended limits beyond the stock game (more factions, religions, cultures, units, and hidden resources) provided natively by the **Ironcrown Extender** for campaign, quick battle, and custom battle. [Tamriel Enhanced installation guide](https://www.moddb.com/downloads/tamriel-enhanced-v2)
-
 ## Performance & Graphics
 
 - **Native Metal (experimental):** Talks directly to Apple silicon GPUs and dramatically improves performance (higher frame rates and lower CPU/GPU overhead, especially in large battles and on the campaign map). If you encounter any visual glitches, you can switch back to SDL GPU on Metal (stable) at any time in the Advanced tab.
