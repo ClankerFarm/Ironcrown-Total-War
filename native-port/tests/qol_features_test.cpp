@@ -227,6 +227,155 @@ void TestStratCameraRotateInput() {
   assert(st.strat_reset_yaw);
 }
 
+void TestBattleCameraRotateInput() {
+  InputFilterState st;
+  InputEvent ev{};
+
+  // Q / E in battle -> Numpad 1 / 3 (the keys that turn the battle camera).
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeQ;
+  ev.battle_camera_active = true;
+  assert(!TransformInputEvent(ev, st, false, false, false, false));
+  assert(ev.scancode == kScancodeKp1);
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeE;
+  ev.battle_camera_active = true;
+  assert(!TransformInputEvent(ev, st, false, false, false, false));
+  assert(ev.scancode == kScancodeKp3);
+  assert(st.battle_qe_mask == 3u);
+
+  // The typed q is swallowed while Q rotates.
+  ev = {};
+  ev.kind = EventKind::TextInput;
+  ev.text_char = 'q';
+  assert(TransformInputEvent(ev, st, false, false, false, false));
+
+  // Key-up is remapped even after the battle ends (no stuck arrow).
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeQ;
+  assert(!TransformInputEvent(ev, st, false, false, false, false));
+  assert(ev.scancode == kScancodeKp1);
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeE;
+  TransformInputEvent(ev, st, false, false, false, false);
+  assert(ev.scancode == kScancodeKp3);
+  assert(st.battle_qe_mask == 0u);
+
+  // Outside battle, while typing, or with a modifier: Q stays Q.
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeQ;
+  TransformInputEvent(ev, st, false, false, false, false);
+  assert(ev.scancode == kScancodeQ);
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeQ;
+  ev.battle_camera_active = true;
+  TransformInputEvent(ev, st, false, false, false, /*text_input=*/true);
+  assert(ev.scancode == kScancodeQ);
+  st.ctrl_left_down = true;
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeE;
+  ev.battle_camera_active = true;
+  TransformInputEvent(ev, st, false, false, false, false);
+  assert(ev.scancode == kScancodeE);
+  st.ctrl_left_down = false;
+
+  // The campaign 360° camera still owns Q / E on the campaign map.
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeQ;
+  ev.strat_camera_active = true;
+  ev.battle_camera_active = true;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(st.strat_q_down);
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeQ;
+  assert(TransformInputEvent(ev, st, false, false, true, false));
+  assert(!st.strat_q_down);
+
+  // With WASD enabled in battle (default keyset): A / D map to Left / Right (move
+  // sideways) while Q / E map to Numpad 1 / 3 (turn), so the two never collide.
+  st = {};
+  for (auto [src, dst] : {std::pair{kScancodeA, kScancodeLeft},
+                          std::pair{kScancodeD, kScancodeRight}}) {
+    ev = {};
+    ev.kind = EventKind::KeyDown;
+    ev.scancode = src;
+    ev.battle_camera_active = true;
+    assert(!TransformInputEvent(ev, st, /*wasd=*/true, false, false, false));
+    assert(ev.scancode == dst);
+    // Stuck-key safety: releasing outside battle emits the same Left / Right.
+    ev = {};
+    ev.kind = EventKind::KeyUp;
+    ev.scancode = src;
+    assert(!TransformInputEvent(ev, st, /*wasd=*/true, false, false, false));
+    assert(ev.scancode == dst);
+  }
+  assert(st.wasd_remapped_mask == 0);
+
+  // In FPS battle keyset: Q / E / WASD pass through untouched (game binds them natively).
+  st = {};
+  for (uint32_t key : {kScancodeQ, kScancodeE, kScancodeA, kScancodeD}) {
+    ev = {};
+    ev.kind = EventKind::KeyDown;
+    ev.scancode = key;
+    ev.battle_camera_active = true;
+    ev.battle_fps_keyset = true;
+    assert(!TransformInputEvent(ev, st, /*wasd=*/true, false, false, false));
+    assert(ev.scancode == key);
+  }
+
+  // DirectInput: Q / E -> Numpad 1 / 3 and A / D -> Left / Right in non-FPS battle only.
+  Config cfg;
+  cfg.wasd = true;
+  SetConfigForTest(cfg);
+  uint8_t keys[256] = {};
+  keys[0x10] = 0x80;  // DIK_Q
+  keys[0x12] = 0x80;  // DIK_E
+  keys[0x1E] = 0x80;  // DIK_A
+  keys[0x20] = 0x80;  // DIK_D
+  FilterDInputKeyboardState(keys, false, false, /*battle=*/true, /*fps=*/false);
+  assert(keys[0x10] == 0 && keys[0x12] == 0 && keys[0x4F] == 0x80 && keys[0x51] == 0x80);
+  assert(keys[0x1E] == 0 && keys[0x20] == 0 && keys[0xCB] == 0x80 && keys[0xCD] == 0x80);
+
+  std::memset(keys, 0, sizeof keys);
+  keys[0x10] = 0x80;
+  keys[0x1E] = 0x80;
+  FilterDInputKeyboardState(keys, false, false, /*battle=*/true, /*fps=*/true);
+  assert(keys[0x10] == 0x80 && keys[0x1E] == 0x80 && keys[0xCB] == 0 && keys[0x4F] == 0);
+
+  std::memset(keys, 0, sizeof keys);
+  keys[0x10] = 0x80;
+  FilterDInputKeyboardState(keys, false, false, /*battle=*/false, /*fps=*/false);
+  assert(keys[0x10] == 0x80 && keys[0xCB] == 0);
+}
+
+void TestBattleSpeed12x() {
+  // Ultra Fast-Forward: 1 -> 6 (stock), 6 -> 12, 12 stays 12; never while paused.
+  assert(ExtendedBattleSpeedRequest(6.0f, 1.0f, false) == 6.0f);
+  assert(ExtendedBattleSpeedRequest(6.0f, 6.0f, false) == 12.0f);
+  assert(ExtendedBattleSpeedRequest(6.0f, 12.0f, false) == 12.0f);
+  assert(ExtendedBattleSpeedRequest(6.0f, 6.0f, true) == 6.0f);
+  // Other requests (play, pause, decelerate, Ctrl+T back to 1x) are untouched.
+  assert(ExtendedBattleSpeedRequest(1.0f, 12.0f, false) == 1.0f);
+  assert(ExtendedBattleSpeedRequest(0.0f, 12.0f, false) == 0.0f);
+  assert(ExtendedBattleSpeedRequest(2.0f, 6.0f, false) == 2.0f);
+  // Accelerate: the stock table handles everything below 6x.
+  assert(ExtendedBattleSpeedAccel(1.0f, false) < 0.0f);
+  assert(ExtendedBattleSpeedAccel(2.0f, false) < 0.0f);
+  assert(ExtendedBattleSpeedAccel(6.0f, false) == 12.0f);
+  assert(ExtendedBattleSpeedAccel(12.0f, false) < 0.0f);
+  const float fine = ExtendedBattleSpeedAccel(6.0f, true);
+  assert(fine > 6.05f && fine < 6.15f);
+  assert(ExtendedBattleSpeedAccel(11.95f, true) == 12.0f);
+}
+
 void TestConsoleParser() {
   // Removed redundant add_gold / set_gold aliases -> fall through (Kind::None)
   assert(ParseExtraConsoleCommand("add_gold 500000").kind == ParsedExtraCommand::Kind::None);
@@ -479,6 +628,8 @@ int main() {
   TestWasdDInputSafetyNet();
   TestCmdDrag();
   TestStratCameraRotateInput();
+  TestBattleCameraRotateInput();
+  TestBattleSpeed12x();
   TestConsoleParser();
   TestFactionsAndHistory();
   TestGarrison();

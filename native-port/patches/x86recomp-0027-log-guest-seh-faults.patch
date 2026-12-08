@@ -1,0 +1,22 @@
+diff --git a/src/runtime/dispatch.cpp b/src/runtime/dispatch.cpp
+index 99191bd..3d8416b 100644
+--- a/src/runtime/dispatch.cpp
++++ b/src/runtime/dispatch.cpp
+@@ -253,6 +253,17 @@ void FaultHandler(int sig, siginfo_t* si, void* uc) {
+   platform::FaultContext fc = platform::ReadFaultContext(uc);
+   if (guest32 && CurrentThread() &&
+       t_fault_depth < kMaxFaultDepth && hle::t_hle_depth == 0) {
++    if (t_fault_depth == 0) {
++      const char* acc = fc.write_known ? (fc.write ? "write" : "read") : "access";
++      int n = std::snprintf(
++          buf, sizeof buf,
++          "[diag][fault] guest %s at %08lX (host pc %p, caller %p, thread %04X)\n",
++          acc, static_cast<unsigned long>(a - base),
++          reinterpret_cast<void*>(fc.pc), reinterpret_cast<void*>(fc.caller),
++          CurrentThread()->tid);
++      if (n > 0) (void)!write(2, buf, size_t(std::min<int>(n, sizeof buf)));
++      WriteInterruptedFrames(fc);
++    }
+     t_guest_faults[t_fault_depth] = GuestFault{uint32_t(a - base), fc.pc, fc.write_known, fc.write};
+     ++t_fault_depth;
+     bool cont;

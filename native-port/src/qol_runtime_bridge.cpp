@@ -22,6 +22,8 @@ static_assert(SDL_SCANCODE_RIGHT == kScancodeRight);
 static_assert(SDL_SCANCODE_LEFT == kScancodeLeft);
 static_assert(SDL_SCANCODE_DOWN == kScancodeDown);
 static_assert(SDL_SCANCODE_UP == kScancodeUp);
+static_assert(SDL_SCANCODE_KP_1 == kScancodeKp1);
+static_assert(SDL_SCANCODE_KP_3 == kScancodeKp3);
 static_assert(SDL_SCANCODE_LCTRL == kScancodeLCtrl);
 static_assert(SDL_SCANCODE_RCTRL == kScancodeRCtrl);
 static_assert(SDL_SCANCODE_LALT == kScancodeLAlt);
@@ -42,7 +44,15 @@ constexpr recomp::gaddr kShortcutsEnabledAddr = 0x01643FE8u;
 constexpr recomp::gaddr kStratMapViewPtrAddr = 0x0196A004u;
 constexpr recomp::gaddr kCamStackPtrAddr = 0x0193D6F0u;
 constexpr recomp::gaddr kCamStackDepthAddr = 0x0193D6F8u;
+constexpr recomp::gaddr kActiveKeysetAddr = 0x02C6D850u;
 constexpr uint32_t kCamControlStratMapVtable = 0x0133A2F4u;
+constexpr uint32_t kCamControlRtsVtable = 0x0133A2A8u;
+constexpr uint32_t kCamControlTotalWarVtable = 0x0133A37Cu;
+constexpr uint32_t kCamControlUnitVtable = 0x0133A3C4u;
+constexpr uint32_t kCamControlGeneralVtable = 0x0133A3F0u;
+constexpr uint32_t kCamControlBattlePreVtable = 0x0133A424u;
+constexpr uint32_t kCamControlBattleAltVtable = 0x0133A450u;
+constexpr uint32_t kFpsKeysetIndex = 1u;
 
 bool SafeRd32Mem(recomp::gaddr va, uint32_t* out) {
   if (!recomp::g_proc || !recomp::g_proc->mem.IsCommitted(va)) return false;
@@ -58,18 +68,40 @@ bool IsTextInputActive() {
   return false;
 }
 
-bool IsStratCameraActive() {
-  uint32_t strat_view = 0;
+bool GetTopCameraVtable(uint32_t* out_vtable) {
   uint32_t depth = 0;
   uint32_t stack = 0;
-  if (!SafeRd32Mem(kStratMapViewPtrAddr, &strat_view) || strat_view == 0) return false;
   if (!SafeRd32Mem(kCamStackDepthAddr, &depth) || depth == 0 || depth > 16) return false;
   if (!SafeRd32Mem(kCamStackPtrAddr, &stack) || stack == 0) return false;
   uint32_t top_ctrl = 0;
   if (!SafeRd32Mem(stack + (depth - 1u) * 4u, &top_ctrl) || top_ctrl == 0) return false;
+  return SafeRd32Mem(top_ctrl, out_vtable);
+}
+
+bool IsStratCameraActive() {
+  uint32_t strat_view = 0;
   uint32_t vtable = 0;
-  if (!SafeRd32Mem(top_ctrl, &vtable)) return false;
+  if (!SafeRd32Mem(kStratMapViewPtrAddr, &strat_view) || strat_view == 0) return false;
+  if (!GetTopCameraVtable(&vtable)) return false;
   return vtable == kCamControlStratMapVtable;
+}
+
+bool IsBattleCameraActive() {
+  uint32_t vtable = 0;
+  if (GetTopCameraVtable(&vtable)) {
+    if (vtable == kCamControlRtsVtable || vtable == kCamControlTotalWarVtable ||
+        vtable == kCamControlUnitVtable || vtable == kCamControlGeneralVtable ||
+        vtable == kCamControlBattlePreVtable || vtable == kCamControlBattleAltVtable) {
+      return true;
+    }
+  }
+  return IsBattleActive();
+}
+
+bool IsBattleFpsKeysetActive() {
+  uint32_t keyset = 0;
+  if (!SafeRd32Mem(kActiveKeysetAddr, &keyset)) return false;
+  return keyset == kFpsKeysetIndex;
 }
 
 bool InputLog() {
@@ -81,7 +113,14 @@ bool InputLog() {
 }  // namespace
 
 void FilterDInputKeyboard(uint8_t keys[256]) {
-  FilterDInputKeyboardState(keys, IsTextInputActive(), IsStratCameraActive());
+  const bool strat = IsStratCameraActive();
+  const bool battle = !strat && IsBattleCameraActive();
+  FilterDInputKeyboardState(keys, IsTextInputActive(), strat, battle,
+                            battle && IsBattleFpsKeysetActive());
+}
+
+bool IsWalkModifierHeld() {
+  return (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
 }
 
 bool FilterSdlEvent(void* sdl_event) {
@@ -95,18 +134,26 @@ bool FilterSdlEvent(void* sdl_event) {
       ev.kind = EventKind::FocusLost;
       DiagLog("input", "window focus lost");
       break;
-    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_DOWN: {
       ev.kind = EventKind::KeyDown;
       ev.scancode = static_cast<uint32_t>(e->key.scancode);
       ev.keycode = static_cast<uint32_t>(e->key.key);
-      ev.strat_camera_active = cfg.campaign_rotate_camera && IsStratCameraActive();
+      const bool strat = IsStratCameraActive();
+      ev.strat_camera_active = cfg.campaign_rotate_camera && strat;
+      if (!strat && (ev.scancode == kScancodeQ || ev.scancode == kScancodeE ||
+                     ev.scancode == kScancodeA || ev.scancode == kScancodeD)) {
+        ev.battle_camera_active = IsBattleCameraActive();
+        ev.battle_fps_keyset = ev.battle_camera_active && IsBattleFpsKeysetActive();
+      }
       break;
-    case SDL_EVENT_KEY_UP:
+    }
+    case SDL_EVENT_KEY_UP: {
       ev.kind = EventKind::KeyUp;
       ev.scancode = static_cast<uint32_t>(e->key.scancode);
       ev.keycode = static_cast<uint32_t>(e->key.key);
       ev.strat_camera_active = cfg.campaign_rotate_camera && IsStratCameraActive();
       break;
+    }
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
       ev.kind = EventKind::MouseButtonDown;
       ev.button = e->button.button;

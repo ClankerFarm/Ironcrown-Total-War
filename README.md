@@ -2,7 +2,7 @@
 
 **Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
-> **Pre-release (`0.2.9`).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Release `0.3.0`.** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## Why Ironcrown?
 
@@ -16,7 +16,7 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.2.9-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.3.0-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
    - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
@@ -24,6 +24,13 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 3. Open the General tab, choose Base Game (Vanilla) or Mod under Launch Target, adjust your settings, and click **Play**.
 
 Your engine, SDK cache, and settings live in `~/Library/Application Support/ironcrown-tw/`. Your original game and mod directories are never modified.
+
+## Elder Scrolls Add-ons
+
+Use **Choose Mod…** in **General** to select an extracted mod. **Prepare Mod Folder…** creates a separate folder at the destination you choose.
+
+- **Unofficial Patch 2.0.5** is available under **Elder Scrolls Edition** when `The_Elder_Scrolls` is selected. Ironcrown overlays the patch files on the original and exports a separate prepared folder (for Windows with `M2TWEOP GUI.exe`). [Unofficial Patch installation guide](https://www.moddb.com/mods/unofficial-patch-for-the-elder-scrolls-total-war/downloads/unofficial-patch-205-hotfix-for-testw)
+- **Tamriel Enhanced v2** runs natively in Ironcrown. Select `TESTWUP_Enhanced` directly with **Choose Mod…**, then optionally select the **Enhanced v2.02 update** folder; Ironcrown overlays it without changing either folder. Enhanced uses extended limits beyond the stock game (more factions, religions, cultures, units, and hidden resources) provided natively by the **Ironcrown Extender** for campaign, quick battle, and custom battle. [Tamriel Enhanced installation guide](https://www.moddb.com/downloads/tamriel-enhanced-v2)
 
 ## Performance & Graphics
 
@@ -44,6 +51,9 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/iron
 ### Extra (Campaign & Battle QoL)
 - **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle, and hold `⌥` mid-drag while moving left/right to rotate the formation live.
 - **360° Campaign Camera:** Freely rotate the campaign map camera.
+- **Battle Camera Q / E:** Q and E rotate the battle camera, and with WASD Camera on, A and D move it left and right.
+- **Run by Default:** Right-click move orders in battle make units run; hold `⌃ Control` while right-clicking to walk.
+- **Battle Speed up to 12x:** At 6x, Ultra Fast-Forward or `Page Up` goes on to 12x; `Page Down` steps back to 6x.
 - **Additional Campaign & Battle QoL:** Optional toggles for *Universal Armour Upgrades*, *Population on Disband*, *Disable Battle Event Cutscenes*, and *Unlimited Battlefield Reinforcements*.
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.

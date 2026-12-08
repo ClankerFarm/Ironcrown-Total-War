@@ -54,6 +54,9 @@ final class IroncrownViewModel: ObservableObject {
     private var extractProcess: Process?
     private var extractTask: Task<Void, Never>?
 
+    @Published private(set) var isPreparingESTW = false
+    @Published private(set) var estwPreparationError: String?
+
     init() {
         AppConstants.migrateLegacyAppSupportIfNeeded()
         let loadedManifest = BuildManifest.load()
@@ -353,6 +356,7 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     private func applyResolvedModDirectory(_ url: URL, forSetup: Bool) {
+        estwPreparationError = nil
         if forSetup {
             modDirPath = url.path
             useMod = true
@@ -373,6 +377,7 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     func resetModToBuiltDefault() {
+        estwPreparationError = nil
         settings.customModDir = nil
         settings.customModCfg = nil
     }
@@ -561,8 +566,147 @@ final class IroncrownViewModel: ObservableObject {
         return nil
     }
 
+    var activeModIsOriginalESTW: Bool { ESTWPackage.isOriginal(activeModDir) }
+
+    var activeESTWEdition: ESTWEdition {
+        let path = activeModDir
+        guard !path.isEmpty else { return .original }
+        if ESTWPackage.isEnhanced(URL(fileURLWithPath: path, isDirectory: true)) { return .enhanced }
+        return activeModIsOriginalESTW ? settings.estwEdition : .original
+    }
+
+    func estwFolder(_ addOn: ESTWAddOn) -> URL? {
+        let selected: String?
+        switch addOn {
+        case .unofficialPatch: selected = settings.estwUnofficialPatch
+        case .enhancedUpdate:
+            if activeEnhancedUpdateMerged { return nil }
+            selected = settings.estwEnhancedUpdate
+        }
+        if let selected { return URL(fileURLWithPath: selected, isDirectory: true) }
+        guard addOn != .enhancedUpdate else { return nil }
+        let nearby = nearbyESTWFolder(addOn)
+        return addOn.matches(nearby) ? nearby : nil
+    }
+
+    private func nearbyESTWFolder(_ addOn: ESTWAddOn) -> URL {
+        let parent = URL(fileURLWithPath: activeModDir, isDirectory: true)
+            .deletingLastPathComponent()
+        for name in addOn.nearbyFolderNames {
+            let candidate = parent.appendingPathComponent(name, isDirectory: true)
+            if addOn.matches(candidate) { return candidate }
+        }
+        return parent.appendingPathComponent(addOn.nearbyFolderNames[0], isDirectory: true)
+    }
+
+    func chooseESTWFolder(_ addOn: ESTWAddOn) {
+        let panel = NSOpenPanel()
+        panel.message = "Choose the extracted \(addOn.label) folder."
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        let nearby = nearbyESTWFolder(addOn)
+        panel.directoryURL = estwFolder(addOn)
+            ?? (addOn.matches(nearby) ? nearby : nearby.deletingLastPathComponent())
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard addOn.matches(url) else {
+            estwPreparationError = "Choose the extracted \(addOn.label) folder containing its data folder."
+            return
+        }
+        switch addOn {
+        case .unofficialPatch: settings.estwUnofficialPatch = url.path
+        case .enhancedUpdate: settings.estwEnhancedUpdate = url.path
+        }
+        estwPreparationError = nil
+    }
+
+    func selectESTWEdition(_ edition: ESTWEdition) {
+        settings.estwEdition = edition
+        estwPreparationError = nil
+    }
+
+    func removeESTWUpdate() {
+        settings.estwEnhancedUpdate = nil
+        estwPreparationError = nil
+    }
+
+    /// Whether the v2.02 update was already merged into the active Tamriel Enhanced folder.
+    var activeEnhancedUpdateMerged: Bool {
+        let path = URL(fileURLWithPath: activeModDir).standardizedFileURL.path
+        return activeESTWEdition == .enhanced && settings.estwMergedEnhancedMods.contains(path)
+    }
+
+    /// Moves the selected v2.02 update into the Tamriel Enhanced folder itself.
+    func mergeESTWUpdate() {
+        guard !isPreparingESTW, activeESTWEdition == .enhanced,
+              let update = estwFolder(.enhancedUpdate) else { return }
+        estwPreparationError = nil
+        let mod = URL(fileURLWithPath: activeModDir, isDirectory: true)
+        isPreparingESTW = true
+        Task {
+            defer { isPreparingESTW = false }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try ESTWMerge.mergeEnhancedUpdate(update, into: mod)
+                }.value
+                settings.estwEnhancedUpdate = nil
+                let path = mod.standardizedFileURL.path
+                if !settings.estwMergedEnhancedMods.contains(path) {
+                    settings.estwMergedEnhancedMods.append(path)
+                }
+            } catch {
+                estwPreparationError = "Merge failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func prepareESTWExport() {
+        guard !isPreparingESTW else { return }
+        estwPreparationError = nil
+        let activeMod = URL(fileURLWithPath: activeModDir, isDirectory: true)
+        let package: ESTWPackage
+        switch activeESTWEdition {
+        case .original:
+            return
+        case .unofficialPatch:
+            guard let patch = estwFolder(.unofficialPatch), ESTWAddOn.unofficialPatch.matches(patch) else {
+                estwPreparationError = "Choose the extracted Unofficial Patch folder first."
+                return
+            }
+            package = .unofficialPatch(original: activeMod, patch: patch)
+        case .enhanced:
+            package = .enhanced(mod: activeMod, update: estwFolder(.enhancedUpdate))
+        }
+
+        let panel = NSOpenPanel()
+        panel.message = "Choose where Ironcrown should create the prepared mod folder."
+        panel.prompt = "Prepare Here"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let destination = panel.url else { return }
+
+        let game = activeGameDir.isEmpty ? nil : URL(fileURLWithPath: activeGameDir, isDirectory: true)
+        isPreparingESTW = true
+        Task {
+            defer { isPreparingESTW = false }
+            do {
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    try package.prepare(in: destination, protecting: game)
+                }.value
+                NSWorkspace.shared.activateFileViewerSelecting([prepared])
+            } catch {
+                estwPreparationError = error.localizedDescription
+            }
+        }
+    }
+
     func launchGame() {
-        guard !isRunning && !isBuilding && !isExtractingMod else { return }
+        guard !isRunning && !isBuilding && !isExtractingMod && !isPreparingESTW else { return }
+        if !activeESTWEdition.launchesNatively {
+            prepareESTWExport()
+            return
+        }
         launchError = nil
 
         let gameDir = activeGameDir
@@ -594,15 +738,16 @@ final class IroncrownViewModel: ObservableObject {
 
         var args: [String] = [gameDir]
         let modDir = activeModDir
+        let updatePath: String? = (activeESTWEdition == .enhanced) ? estwFolder(.enhancedUpdate)?.path : nil
         if !modDir.isEmpty {
             let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
             let cfg = activeModCfg
             do {
-                try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName)
+                try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName, updateDir: updatePath)
                 if !cfg.isEmpty,
                    let declaredName = ModDiscovery.declaredModFolderName(in: modDir, cfgFile: cfg),
                    declaredName.caseInsensitiveCompare(modFolderName) != .orderedSame {
-                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName)
+                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName, updateDir: updatePath)
                 }
             } catch {
                 launchError = "Failed to link mod in overlay: \(error.localizedDescription)"
@@ -628,6 +773,8 @@ final class IroncrownViewModel: ObservableObject {
         env["MFMTW_POP_ON_DISBAND"] = settings.populationOnDisband ? "1" : "0"
         env["MFMTW_NO_EVENT_CUTSCENES"] = settings.disableBattleCutscenes ? "1" : "0"
         env["MFMTW_UNLIMITED_MEN"] = settings.unlimitedReinforcements ? "1" : "0"
+        env["MFMTW_BATTLE_SPEED_12X"] = settings.battleSpeed12x ? "1" : "0"
+        env["MFMTW_RUN_DEFAULT"] = settings.runByDefault ? "1" : "0"
         env["MFMTW_EXPANDED_CONSOLE"] = settings.expandedConsole ? "1" : "0"
         env["MFMTW_HEALTH_BARS"] = settings.unitHealthBars ? "1" : "0"
         env["MFMTW_FAST_CAMPAIGN_TURNS"] = settings.fastCampaignTurns ? "1" : "0"
@@ -652,7 +799,16 @@ final class IroncrownViewModel: ObservableObject {
         }
         env["MFMTW_EASY_NIGHTFIGHT"] = settings.easyNightFight ? "1" : "0"
         if !modDir.isEmpty {
-            env["MFMTW_MOD_DIR"] = modDir
+            if updatePath != nil {
+                let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
+                let overlayURL = AppConstants.appSupportDir
+                    .appendingPathComponent("install", isDirectory: true)
+                    .appendingPathComponent("mods", isDirectory: true)
+                    .appendingPathComponent(modFolderName, isDirectory: true)
+                env["MFMTW_MOD_DIR"] = overlayURL.path
+            } else {
+                env["MFMTW_MOD_DIR"] = modDir
+            }
         } else {
             env.removeValue(forKey: "MFMTW_MOD_DIR")
         }
@@ -807,20 +963,14 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    private func ensureOverlayModSymlink(modDir: String, modFolderName: String) throws {
-        let fm = FileManager.default
+    private func ensureOverlayModSymlink(modDir: String, modFolderName: String, updateDir: String? = nil) throws {
         let modsDir = AppConstants.appSupportDir
             .appendingPathComponent("install", isDirectory: true)
             .appendingPathComponent("mods", isDirectory: true)
-        try fm.createDirectory(at: modsDir, withIntermediateDirectories: true)
         let linkURL = modsDir.appendingPathComponent(modFolderName, isDirectory: true)
-        if let existingDest = try? fm.destinationOfSymbolicLink(atPath: linkURL.path) {
-            if existingDest == modDir { return }
-            try fm.removeItem(at: linkURL)
-        } else if fm.fileExists(atPath: linkURL.path) {
-            return
-        }
-        try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: modDir)
+        let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
+        let updateURL = updateDir.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+        try ModOverlay.syncModEntry(modDir: modURL, updateDir: updateURL, at: linkURL)
     }
 
     func openAppSupportSubfolder(_ name: String?) {

@@ -6,6 +6,7 @@ struct IroncrownView: View {
     @ObservedObject var updater: GitHubUpdater
     @State private var selectedTab: Int = 0
     @State private var showBuildLog: Bool = true
+    @State private var showMergeConfirm: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,14 +90,20 @@ struct IroncrownView: View {
                 .tint(.orange)
             }
             Button {
+                if !vm.activeESTWEdition.launchesNatively { selectedTab = 0 }
                 vm.launchGame()
             } label: {
-                Label(vm.isRunning ? "Running…" : "Play", systemImage: "play.fill")
-                    .frame(minWidth: 90)
+                if !vm.activeESTWEdition.launchesNatively {
+                    Label(vm.isPreparingESTW ? "Preparing…" : "Prepare Mod Folder…", systemImage: "folder.badge.plus")
+                } else {
+                    Label(vm.isRunning ? "Running…" : "Play", systemImage: "play.fill")
+                        .frame(minWidth: 90)
+                }
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(!vm.isEngineReady || vm.isRunning || vm.isBuilding || vm.isExtractingMod)
+            .disabled((vm.activeESTWEdition.launchesNatively && !vm.isEngineReady)
+                      || vm.isRunning || vm.isBuilding || vm.isExtractingMod || vm.isPreparingESTW)
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
@@ -254,7 +261,7 @@ struct IroncrownView: View {
                             Text("Supports extracted mod folders as well as Inno Setup .exe installers (e.g. DaC v5).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            if !vm.availableConfigsForActiveMod.isEmpty {
+                            if vm.activeESTWEdition.launchesNatively && !vm.availableConfigsForActiveMod.isEmpty {
                                 HStack {
                                     Text("Mod Config:")
                                         .foregroundStyle(.secondary)
@@ -271,6 +278,10 @@ struct IroncrownView: View {
                                     .frame(maxWidth: 280)
                                 }
                             }
+                            if vm.activeModIsOriginalESTW || vm.activeESTWEdition == .enhanced {
+                                Divider()
+                                estwAddOns
+                            }
                         } else {
                             Text("Launching base Medieval II: Total War (no mod).")
                                 .font(.caption)
@@ -280,7 +291,87 @@ struct IroncrownView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(4)
                 }
+                .disabled(vm.isPreparingESTW)
             }
+        }
+    }
+
+    private var estwAddOns: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if vm.activeModIsOriginalESTW {
+                Picker("Elder Scrolls Edition", selection: Binding(
+                    get: { vm.settings.estwEdition },
+                    set: { vm.selectESTWEdition($0) }
+                )) {
+                    ForEach([ESTWEdition.original, .unofficialPatch]) { edition in
+                        Text(edition.label).tag(edition)
+                    }
+                }
+                .frame(maxWidth: 400, alignment: .leading)
+            }
+
+            switch vm.activeESTWEdition {
+            case .original:
+                EmptyView()
+            case .unofficialPatch:
+                estwFolderRow(.unofficialPatch)
+            case .enhanced:
+                if vm.activeEnhancedUpdateMerged {
+                    Text("The Enhanced v2.02 update is merged into this mod folder.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    estwFolderRow(.enhancedUpdate)
+                }
+            }
+
+            if vm.activeESTWEdition != .original {
+                Text(vm.activeESTWEdition.runtimeNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if vm.isPreparingESTW {
+                ProgressView("Preparing mod folder…")
+                    .controlSize(.small)
+            }
+            if let error = vm.estwPreparationError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func estwFolderRow(_ addOn: ESTWAddOn) -> some View {
+        let folder = vm.estwFolder(addOn)
+        return HStack {
+            Text(addOn.label)
+            Text(folder?.lastPathComponent ?? (addOn == .enhancedUpdate ? "Optional" : "Choose a folder"))
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(folder?.path ?? "")
+            Spacer()
+            if addOn == .enhancedUpdate && folder != nil {
+                Button("Merge into Mod…") { showMergeConfirm = true }
+                    .controlSize(.small)
+                    .help("Copy the update into the Tamriel Enhanced folder and move the update folder to the Trash")
+                    .confirmationDialog(
+                        "Merge the v2.02 update into Tamriel Enhanced?",
+                        isPresented: $showMergeConfirm
+                    ) {
+                        Button("Merge") { vm.mergeESTWUpdate() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("The update’s files replace the matching files in “\(URL(fileURLWithPath: vm.activeModDir).lastPathComponent)”. The update folder then moves to the Trash. Back up the mod folder first if you may want the unpatched version.")
+                    }
+                Button("Remove") { vm.removeESTWUpdate() }
+                    .controlSize(.small)
+            }
+            Button("Choose Folder…") { vm.chooseESTWFolder(addOn) }
+                .accessibilityLabel("Choose \(addOn.label) folder")
+                .controlSize(.small)
         }
     }
 
@@ -299,6 +390,14 @@ struct IroncrownView: View {
                             .foregroundStyle(.secondary)
                         Toggle("Unlimited Battlefield Reinforcements", isOn: $vm.settings.unlimitedReinforcements)
                         Text("Removes the engine cap that holds back reinforcement armies in large battles.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Run by Default", isOn: $vm.settings.runByDefault)
+                        Text("Right-click move orders make units run instead of walk. Hold ⌃ Control while right-clicking to walk. Shift (waypoints) and the other order modifiers work as before.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Battle Speed up to 12x", isOn: $vm.settings.battleSpeed12x)
+                        Text("Adds a 12x battle speed above the standard 6x. At 6x, press Ultra Fast-Forward or Page Up again for 12x; Page Down steps back to 6x. Normal 1x, 2x and 6x are unchanged.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

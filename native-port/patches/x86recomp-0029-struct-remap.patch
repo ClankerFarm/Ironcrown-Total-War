@@ -1,0 +1,257 @@
+diff --git a/src/runtime/lifted.h b/src/runtime/lifted.h
+index f608ef8..3a6d70f 100644
+--- a/src/runtime/lifted.h
++++ b/src/runtime/lifted.h
+@@ -110,6 +110,36 @@ inline T Rd(const uint8_t* b, uint32_t a) {
+   std::memcpy(&v, b + a, sizeof(T));
+   return v;
+ }
++[[gnu::always_inline]] inline uint32_t StructRemapAddr(
++    const uint8_t* b, uint32_t base, uint32_t ptr_va, uint32_t lo_off,
++    uint32_t dst_va, uint32_t disp, uint32_t idx) {
++  const uint32_t target = Rd<uint32_t>(b, ptr_va);
++  if (target && base == target) return dst_va + (disp - lo_off) + idx;
++  return base + idx + disp;
++}
++[[gnu::always_inline]] inline uint32_t StructRemapAddr2(
++    const uint8_t* b, uint32_t base,
++    uint32_t ptr_va0, uint32_t lo_off0, uint32_t dst_va0,
++    uint32_t ptr_va1, uint32_t lo_off1, uint32_t dst_va1,
++    uint32_t disp, uint32_t idx) {
++  const uint32_t target0 = Rd<uint32_t>(b, ptr_va0);
++  if (target0 && base == target0) return dst_va0 + (disp - lo_off0) + idx;
++  const uint32_t target1 = Rd<uint32_t>(b, ptr_va1);
++  if (target1 && base == target1) return dst_va1 + (disp - lo_off1) + idx;
++  return base + idx + disp;
++}
++[[gnu::always_inline]] inline uint32_t StructRemapRegPair(
++    const uint8_t* b, uint32_t r0, uint32_t r1, uint32_t ptr_va,
++    uint32_t lo_off, uint32_t max_off, uint32_t dst_va) {
++  const uint32_t target = Rd<uint32_t>(b, ptr_va);
++  if (target) {
++    if (r0 == target && r1 >= lo_off && r1 < max_off)
++      return dst_va + (r1 - lo_off);
++    if (r1 == target && r0 >= lo_off && r0 < max_off)
++      return dst_va + (r0 - lo_off);
++  }
++  return r0 + r1;
++}
+ template <typename T>
+ inline void Wr(uint8_t* b, uint32_t a, T v) {
+ #ifdef RECOMP_TSO
+diff --git a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+index 051f1b7..8d2a1a8 100644
+--- a/tools/lifter/emit.cpp
++++ b/tools/lifter/emit.cpp
+@@ -392,9 +392,10 @@ class X87Sim {
+ class InsnEmitter {
+  public:
+   InsnEmitter(const Program& p, const Function& f, const Insn& in,
+-              std::string* out, std::set<uint64_t>* refs, EmitStats* stats)
++              std::string* out, std::set<uint64_t>* refs, EmitStats* stats,
++              const Program::StructRemap* reg_pair_remap = nullptr)
+       : p_(p), f_(f), in_(in), d_(in.d), ops_(in.ops), out_(*out),
+-        refs_(*refs), stats_(*stats) {}
++        refs_(*refs), stats_(*stats), reg_pair_remap_(reg_pair_remap) {}
+ 
+   void Emit();
+   // The instruction inside an x87 run (see X87Sim); false if it cannot be
+@@ -465,9 +466,57 @@ class InsnEmitter {
+ 
+   // Effective address of a memory operand (segment base included, except
+   // for LEA, which never adds one).
++  std::string EmitStructRemapAddr(const std::vector<const Program::StructRemap*>& hits,
++                                  const char* base_reg, uint32_t disp,
++                                  const std::string& idx_expr) const {
++    if (hits.size() == 1) {
++      const auto* sr = hits[0];
++      return Fmt("::recomp::lift::StructRemapAddr(B, %s, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu, %s)",
++                 base_reg, sr->ptr_va, sr->lo_off, sr->dst_va, disp, idx_expr.c_str());
++    }
++    if (hits.size() == 2) {
++      const auto* sr0 = hits[0];
++      const auto* sr1 = hits[1];
++      return Fmt("::recomp::lift::StructRemapAddr2(B, %s, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu, %s)",
++                 base_reg, sr0->ptr_va, sr0->lo_off, sr0->dst_va,
++                 sr1->ptr_va, sr1->lo_off, sr1->dst_va, disp, idx_expr.c_str());
++    }
++    std::string body = "([&](uint32_t b_, uint32_t i_) -> uint32_t {";
++    for (const auto* sr : hits) {
++      body += Fmt(" if (const uint32_t t_ = ::recomp::lift::Rd<uint32_t>(B, 0x%Xu); t_ && b_ == t_) return 0x%Xu + i_;",
++                  sr->ptr_va, sr->dst_va + (disp - sr->lo_off));
++    }
++    body += Fmt(" return b_ + i_ + 0x%Xu; })(%s, %s)", disp, base_reg, idx_expr.c_str());
++    return body;
++  }
++
+   std::string AddrExpr(int i, bool segment = true) const {
+     if (X64()) return AddrExpr64(i, segment);
+     const auto& m = Op(i).mem;
++    if (!(segment && m.segment == ZYDIS_REGISTER_FS) &&
++        m.base != ZYDIS_REGISTER_NONE && m.base != ZYDIS_REGISTER_ESP &&
++        m.disp.has_displacement) {
++      uint32_t disp = static_cast<uint32_t>(m.disp.value);
++      auto hits = p_.FindStructRemaps32(disp);
++      if (!hits.empty()) {
++        std::string idx_expr = "0u";
++        if (m.index != ZYDIS_REGISTER_NONE) {
++          idx_expr = m.scale > 1
++                         ? Fmt("uint32_t(%s * %du)", Gpr32Name(m.index), m.scale)
++                         : Fmt("uint32_t(%s)", Gpr32Name(m.index));
++        }
++        return EmitStructRemapAddr(hits, Gpr32Name(m.base), disp, idx_expr);
++      }
++    }
++    if (reg_pair_remap_ && !(segment && m.segment == ZYDIS_REGISTER_FS) &&
++        !m.disp.has_displacement && m.base != ZYDIS_REGISTER_NONE &&
++        m.index != ZYDIS_REGISTER_NONE && m.scale == 1 &&
++        m.base != ZYDIS_REGISTER_ESP && m.index != ZYDIS_REGISTER_ESP) {
++      const uint32_t max_off = std::max(reg_pair_remap_->hi_off, reg_pair_remap_->lo_off + 0x100u);
++      return Fmt("::recomp::lift::StructRemapRegPair(B, %s, %s, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu)",
++                 Gpr32Name(m.base), Gpr32Name(m.index), reg_pair_remap_->ptr_va,
++                 reg_pair_remap_->lo_off, max_off, reg_pair_remap_->dst_va);
++    }
+     std::string s;
+     auto add = [&](const std::string& t) {
+       if (!s.empty()) s += " + ";
+@@ -716,11 +765,42 @@ class InsnEmitter {
+   std::string& out_;
+   std::set<uint64_t>& refs_;
+   EmitStats& stats_;
++  const Program::StructRemap* reg_pair_remap_ = nullptr;
+ };
+ 
+ void InsnEmitter::EmitAlu() {
+   int n = Bytes(0);
+   std::string a = Read(0), b = Nvis() > 1 ? Read(1, n) : "";
++  if (!X64() && d_.mnemonic == ZYDIS_MNEMONIC_ADD && n == 4 &&
++      Op(0).type == ZYDIS_OPERAND_TYPE_REGISTER &&
++      Op(0).reg.value != ZYDIS_REGISTER_ESP &&
++      Op(1).type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++    const uint32_t imm = static_cast<uint32_t>(Op(1).imm.value.u);
++    auto hits = p_.FindStructRemaps32(imm);
++    if (!hits.empty()) {
++      L(Fmt("const uint32_t a0 = %s;", a.c_str()));
++      L(Fmt("const uint32_t r = ::recomp::lift::Add<4>(F, a0, %s);", b.c_str()));
++      L("(void)r;");
++      L(Fmt("const uint32_t r_remap = %s;",
++            EmitStructRemapAddr(hits, "a0", imm, "0u").c_str()));
++      L(Write(0, "r_remap"));
++      return;
++    }
++  }
++  if (!X64() && reg_pair_remap_ && d_.mnemonic == ZYDIS_MNEMONIC_ADD && n == 4 &&
++      Op(0).type == ZYDIS_OPERAND_TYPE_REGISTER &&
++      Op(0).reg.value != ZYDIS_REGISTER_ESP &&
++      Op(1).type == ZYDIS_OPERAND_TYPE_REGISTER &&
++      Op(1).reg.value != ZYDIS_REGISTER_ESP) {
++    const uint32_t max_off = std::max(reg_pair_remap_->hi_off, reg_pair_remap_->lo_off + 0x100u);
++    L(Fmt("const uint32_t a0 = %s, b0 = %s;", a.c_str(), b.c_str()));
++    L("const uint32_t r = ::recomp::lift::Add<4>(F, a0, b0);");
++    L("(void)r;");
++    L(Fmt("const uint32_t r_remap = ::recomp::lift::StructRemapRegPair(B, a0, b0, 0x%Xu, 0x%Xu, 0x%Xu, 0x%Xu);",
++          reg_pair_remap_->ptr_va, reg_pair_remap_->lo_off, max_off, reg_pair_remap_->dst_va));
++    L(Write(0, "r_remap"));
++    return;
++  }
+   const char* fn = nullptr;
+   bool store = true;
+   std::string r;
+@@ -3334,6 +3414,39 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+   uint64_t skip_until = 0;
+   uint64_t fused_jcc = 0;  // a jcc emitted with the (U)COMIS before it
+ 
++  const Program::StructRemap* reg_pair_remap = nullptr;
++  if (!p_.x64 && !p_.struct_remaps.empty()) {
++    for (const auto& [va, in] : f.insns) {
++      if (!in.ok) continue;
++      for (int oi = 0; oi < in.d.operand_count_visible; ++oi) {
++        const auto& op = in.ops[oi];
++        if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
++          const uint32_t imm = static_cast<uint32_t>(op.imm.value.u);
++          for (const auto& sr : p_.struct_remaps) {
++            if (imm == sr.lo_off && (sr.hi_off - sr.lo_off) >= 0x40u && sr.lo_off == 0x228u) {
++              reg_pair_remap = &sr;
++              break;
++            }
++          }
++        } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY &&
++                   op.mem.base != ZYDIS_REGISTER_NONE &&
++                   op.mem.base != ZYDIS_REGISTER_ESP &&
++                   op.mem.base != ZYDIS_REGISTER_EBP &&
++                   op.mem.disp.has_displacement) {
++          const uint32_t disp = static_cast<uint32_t>(op.mem.disp.value);
++          for (const auto& sr : p_.struct_remaps) {
++            if (sr.lo_off == 0x228u && disp >= sr.lo_off && disp <= 0x324u) {
++              reg_pair_remap = &sr;
++              break;
++            }
++          }
++        }
++        if (reg_pair_remap) break;
++      }
++      if (reg_pair_remap) break;
++    }
++  }
++
+   for (auto it = f.insns.begin(); it != f.insns.end(); ++it) {
+     const Insn& in = it->second;
+     if (labels.count(in.va)) o += Fmt("L_%08llX:\n", U(in.va));
+@@ -3388,7 +3501,7 @@ void Emitter::EmitFunction(const Function& f, std::string* out,
+       } else if (in.va == fused_jcc) {
+         o += "    // with the compare above\n";
+       } else {
+-        InsnEmitter e(p_, f, in, &o, refs, stats);
++        InsnEmitter e(p_, f, in, &o, refs, stats, reg_pair_remap);
+         // A (U)COMIS whose flags the next instruction, a jcc, tests (not
+         // a jump target, nor the start of a hook or another function).
+         const auto m = in.d.mnemonic;
+diff --git a/tools/lifter/program.cpp b/tools/lifter/program.cpp
+index 4e5e3e9..ede9934 100644
+--- a/tools/lifter/program.cpp
++++ b/tools/lifter/program.cpp
+@@ -197,6 +197,22 @@ bool Program::LoadManifest(const std::string& path, std::string* err) {
+         return false;
+       }
+       remaps.push_back({va, hi, dst});
++    } else if (kind == "struct_remap") {
++      std::istringstream rest(name);
++      std::string lo_s, hi_s, dst_s;
++      if (!(rest >> lo_s >> hi_s >> dst_s)) {
++        *err = path + ":" + std::to_string(no) + ": struct_remap needs <ptr_va> <lo_off> <hi_off> <dst_va>";
++        return false;
++      }
++      uint32_t ptr_va = static_cast<uint32_t>(Hex(va_s));
++      uint32_t lo_off = static_cast<uint32_t>(Hex(lo_s));
++      uint32_t hi_off = static_cast<uint32_t>(Hex(hi_s));
++      uint32_t dst_va = static_cast<uint32_t>(Hex(dst_s));
++      if (hi_off <= lo_off) {
++        *err = path + ":" + std::to_string(no) + ": struct_remap requires hi_off > lo_off";
++        return false;
++      }
++      struct_remaps.push_back({ptr_va, lo_off, hi_off, dst_va});
+     } else {
+       *err = path + ":" + std::to_string(no) + ": unknown directive " + kind;
+       return false;
+diff --git a/tools/lifter/program.h b/tools/lifter/program.h
+index addba94..568cbae 100644
+--- a/tools/lifter/program.h
++++ b/tools/lifter/program.h
+@@ -86,6 +86,17 @@ struct Program {
+     }
+     return false;
+   }
++  struct StructRemap {
++    uint32_t ptr_va = 0, lo_off = 0, hi_off = 0, dst_va = 0;
++  };
++  std::vector<StructRemap> struct_remaps;
++  std::vector<const StructRemap*> FindStructRemaps32(uint32_t disp) const {
++    std::vector<const StructRemap*> out;
++    for (const StructRemap& r : struct_remaps) {
++      if (disp >= r.lo_off && disp < r.hi_off) out.push_back(&r);
++    }
++    return out;
++  }
+   // Flags live across calls and returns (flags.h); null: spill them all.
+   const FlagLiveness* flags = nullptr;
+   // --flags-check: check the analysis as the game runs (lifted.h).

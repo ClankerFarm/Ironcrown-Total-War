@@ -25,6 +25,12 @@ extern char** environ;
 
 namespace fs = std::filesystem;
 
+bool g_is_tamriel_enhanced = false;
+namespace mfmtw::te_ui {
+std::string RedirectSharedPage(const std::string& guest_path);
+}
+std::string (*g_prev_read_redirect)(const std::string&) = nullptr;
+
 namespace {
 
 bool StartsWith(const char* str, const char* prefix) {
@@ -91,6 +97,17 @@ int main(int argc, char** argv) {
     game_args += argv[i];
     game_arg_list.emplace_back(argv[i]);
   }
+  {
+    auto contains_ci = [](const char* haystack, const char* needle) {
+      if (!haystack || !needle) return false;
+      std::string h(haystack);
+      std::transform(h.begin(), h.end(), h.begin(),
+                     [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      return h.find(needle) != std::string::npos;
+    };
+    g_is_tamriel_enhanced = contains_ci(game_args.c_str(), "testwup_enhanced") ||
+                            contains_ci(std::getenv("MFMTW_MOD_DIR"), "testwup_enhanced");
+  }
 
   // Diagnostics: MFMTW_TRACE=1 enables the runtime's import-call trace (the
   // pinned runtime never sets g_trace itself). Narrow it with the runtime's
@@ -111,6 +128,9 @@ int main(int argc, char** argv) {
   game.id = "ironcrown-tw";
   game.guest_dir = R"(C:\Games\Medieval II Total War)";
   game.exe_name = "medieval2.exe";
+  // Relocated EducDatabase::entries[2048] + expanded Campaign / DiplomacyTable storage (0x28000000..0x28400000).
+  game.reserve_ranges.push_back({0x28000000u, 0x400000u, true});
+  game.large_address_aware = true;
   game.fullscreen = recomp::GameConfig::Fullscreen::Window;
   // Medieval II reads absolute cursor positions and uses the system cursor
   // (LoadImage/SetCursor); with the runtime's virtual cursor (ClipCursor,
@@ -180,6 +200,15 @@ int main(int argc, char** argv) {
                           "improved battle pathfinding");
       }
       return {};
+    };
+  }
+  // Tamriel Enhanced: accept/cancel button icons (see hle_compat.cpp).
+  if (g_is_tamriel_enhanced) {
+    g_prev_read_redirect = game.read_redirect;
+    game.read_redirect = [](const std::string& guest_path) -> std::string {
+      std::string r = mfmtw::te_ui::RedirectSharedPage(guest_path);
+      if (!r.empty()) return r;
+      return g_prev_read_redirect ? g_prev_read_redirect(guest_path) : std::string{};
     };
   }
   game.on_frame_presented = [](double fps, double frame_ms) {

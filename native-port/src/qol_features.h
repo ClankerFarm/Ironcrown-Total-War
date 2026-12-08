@@ -26,6 +26,8 @@ struct Config {
   bool pop_on_disband = false;
   bool no_event_cutscenes = false;
   bool unlimited_men = false;
+  bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
+  bool run_by_default = false;    // MFMTW_RUN_DEFAULT: battle move orders run (hold Ctrl to walk)
   bool garrisons = false;      // MFMTW_GARRISONS: automatic settlement garrisons
   bool garrison_all = false;   // MFMTW_GARRISON_SCOPE=all: every faction, not just the player
   int replenish = 0;           // MFMTW_REPLENISH: 0 off, 1 slow, 2 normal, 3 fast
@@ -47,8 +49,13 @@ void DiagLog(const char* category, const char* fmt, ...);
 // Filters a 256-byte DirectInput8 keyboard state buffer (DIK_* scancodes).
 // Kept as a safety net; primary WASD remapping happens in TransformInputEvent
 // so both Win32 (hotkeys like Diplomacy 'D') and DirectInput8 see arrow keys.
+// battle_camera_active: a battle is on screen; Q/E then rotate its camera
+// (they are sent as the Left/Right rot_l/rot_r keys of the default keyset),
+// while A/D strafe via Numpad 1/3 unless the FPS keyset is active.
 void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
-                               bool strat_camera_active = false);
+                               bool strat_camera_active = false,
+                               bool battle_camera_active = false,
+                               bool battle_fps_keyset = false);
 
 // Lightweight, SDL-header-free representation of the subset of SDL_Event
 // fields used by input QoL transformation so unit tests run without SDL3.
@@ -79,6 +86,8 @@ struct InputEvent {
   // Context flags supplied by the runtime bridge:
   bool can_start_battle_drag = false;
   bool strat_camera_active = false;
+  bool battle_camera_active = false;
+  bool battle_fps_keyset = false;
 };
 
 // SDL3 scancode/button constants used by TransformInputEvent (verified via static_assert).
@@ -94,6 +103,8 @@ inline constexpr uint32_t kScancodeRight = 79;
 inline constexpr uint32_t kScancodeLeft = 80;
 inline constexpr uint32_t kScancodeDown = 81;
 inline constexpr uint32_t kScancodeUp = 82;
+inline constexpr uint32_t kScancodeKp1 = 89;
+inline constexpr uint32_t kScancodeKp3 = 91;
 inline constexpr uint32_t kScancodeLCtrl = 224;
 inline constexpr uint32_t kScancodeLAlt = 226;
 inline constexpr uint32_t kScancodeLGui = 227;
@@ -134,6 +145,8 @@ struct InputFilterState {
   bool strat_reset_yaw = false;
 
   uint8_t wasd_remapped_mask = 0;  // bit 0=W, 1=A, 2=S, 3=D
+  uint32_t wasd_remapped_scancode[4] = {};  // exact scancode emitted on key-down for stuck-free key-up
+  uint8_t battle_qe_mask = 0;      // bit 0=Q, 1=E sent as Left/Right (battle camera rotate)
 
   bool ctrl_down() const { return ctrl_left_down || ctrl_right_down; }
   bool alt_down() const { return alt_left_down || alt_right_down; }
@@ -142,7 +155,8 @@ struct InputFilterState {
 
 // Transforms WASD -> Arrow keys (blocking conflicting Win32 letter hotkeys
 // like Diplomacy 'D' / Withdraw 'W'), tracks Command/Option battle formation
-// drag/rotate, and captures Q/E/Middle-Mouse for 360° campaign camera rotation.
+// drag/rotate, captures Q/E/Middle-Mouse for 360° campaign camera rotation,
+// and in battle sends Q/E as Left/Right (the default keyset's rot_l/rot_r).
 // Returns true if the caller should consume the event.
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
@@ -217,7 +231,22 @@ struct FormationDragSnapshot {
 FormationDragSnapshot ConsumeFormationDragInput();
 void ConsumeStratCameraInput(bool* q_down, bool* e_down, float* mmb_dx, bool* reset_yaw);
 
+// Implemented in qol_runtime_bridge.cpp: Control is held (walk instead of the default run).
+bool IsWalkModifierHeld();
+
+// Battle speed (12x option). The stock battle speeds are 0, 1, 2 and 6.
+inline constexpr float kStockMaxBattleSpeed = 6.0f;
+inline constexpr float kExtendedMaxBattleSpeed = 12.0f;
+inline constexpr float kBattleSpeedFineStep = 0.1f;
+// The speed a set request becomes: a 6x request while already at 6x or
+// faster (and not paused) is 12x, so Ultra Fast-Forward steps 1 -> 6 -> 12.
+float ExtendedBattleSpeedRequest(float requested, float current, bool paused);
+// The speed Accelerate (Page Up) moves to from `current` once the stock
+// table (max 6x) is exhausted, or a negative value to leave it to the game.
+float ExtendedBattleSpeedAccel(float current, bool fine_step);
+
 // Implemented in qol_console_hook.cpp, queried by qol_runtime_bridge.cpp.
 bool CanStartBattleFormationDrag();
+bool IsBattleActive();
 
 }  // namespace mfmtw::qol
