@@ -583,7 +583,10 @@ final class IroncrownViewModel: ObservableObject {
             if activeEnhancedUpdateMerged { return nil }
             selected = settings.estwEnhancedUpdate
         }
-        if let selected { return URL(fileURLWithPath: selected, isDirectory: true) }
+        if let selected {
+            let url = URL(fileURLWithPath: selected, isDirectory: true)
+            if addOn.matches(url) { return url }
+        }
         guard addOn != .enhancedUpdate else { return nil }
         let nearby = nearbyESTWFolder(addOn)
         return addOn.matches(nearby) ? nearby : nil
@@ -738,16 +741,33 @@ final class IroncrownViewModel: ObservableObject {
 
         var args: [String] = [gameDir]
         let modDir = activeModDir
-        let updatePath: String? = (activeESTWEdition == .enhanced) ? estwFolder(.enhancedUpdate)?.path : nil
+        let updatePath: String?
+        switch activeESTWEdition {
+        case .original:
+            updatePath = nil
+        case .unofficialPatch:
+            guard let patch = estwFolder(.unofficialPatch), ESTWAddOn.unofficialPatch.matches(patch) else {
+                launchError = "Choose the extracted Unofficial Patch folder first, or switch Elder Scrolls Edition back to Original."
+                return
+            }
+            updatePath = patch.path
+        case .enhanced:
+            updatePath = estwFolder(.enhancedUpdate)?.path
+        }
+        let overlaySavesDir: URL? = (activeESTWEdition == .unofficialPatch)
+            ? AppConstants.appSupportDir
+                .appendingPathComponent("saves", isDirectory: true)
+                .appendingPathComponent("The_Elder_Scrolls_UP", isDirectory: true)
+            : nil
         if !modDir.isEmpty {
             let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
             let cfg = activeModCfg
             do {
-                try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName, updateDir: updatePath)
+                try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName, updateDir: updatePath, savesDir: overlaySavesDir)
                 if !cfg.isEmpty,
                    let declaredName = ModDiscovery.declaredModFolderName(in: modDir, cfgFile: cfg),
                    declaredName.caseInsensitiveCompare(modFolderName) != .orderedSame {
-                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName, updateDir: updatePath)
+                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName, updateDir: updatePath, savesDir: overlaySavesDir)
                 }
             } catch {
                 launchError = "Failed to link mod in overlay: \(error.localizedDescription)"
@@ -768,12 +788,14 @@ final class IroncrownViewModel: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["MFMTW_WASD"] = settings.wasdCamera ? "1" : "0"
         env["MFMTW_CMD_DRAG"] = settings.cmdDragFormation ? "1" : "0"
+        env["MFMTW_DRAG_ROTATE_OPTION"] = settings.dragRotateWithOption ? "1" : "0"
         env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = settings.campaignRotateCamera ? "1" : "0"
         env["MFMTW_UNIVERSAL_ARMOUR"] = settings.universalArmourUpgrades ? "1" : "0"
         env["MFMTW_POP_ON_DISBAND"] = settings.populationOnDisband ? "1" : "0"
         env["MFMTW_NO_EVENT_CUTSCENES"] = settings.disableBattleCutscenes ? "1" : "0"
         env["MFMTW_UNLIMITED_MEN"] = settings.unlimitedReinforcements ? "1" : "0"
         env["MFMTW_BATTLE_SPEED_12X"] = settings.battleSpeed12x ? "1" : "0"
+        env["MFMTW_CLEAR_FORMATION_MARKERS"] = settings.clearFormationMarkers ? "1" : "0"
         env["MFMTW_RUN_DEFAULT"] = settings.runByDefault ? "1" : "0"
         env["MFMTW_EXPANDED_CONSOLE"] = settings.expandedConsole ? "1" : "0"
         env["MFMTW_HEALTH_BARS"] = settings.unitHealthBars ? "1" : "0"
@@ -963,14 +985,14 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    private func ensureOverlayModSymlink(modDir: String, modFolderName: String, updateDir: String? = nil) throws {
+    private func ensureOverlayModSymlink(modDir: String, modFolderName: String, updateDir: String? = nil, savesDir: URL? = nil) throws {
         let modsDir = AppConstants.appSupportDir
             .appendingPathComponent("install", isDirectory: true)
             .appendingPathComponent("mods", isDirectory: true)
         let linkURL = modsDir.appendingPathComponent(modFolderName, isDirectory: true)
         let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
         let updateURL = updateDir.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
-        try ModOverlay.syncModEntry(modDir: modURL, updateDir: updateURL, at: linkURL)
+        try ModOverlay.syncModEntry(modDir: modURL, updateDir: updateURL, savesDir: savesDir, at: linkURL)
     }
 
     func openAppSupportSubfolder(_ name: String?) {

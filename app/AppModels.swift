@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.3.0"
+    static let defaultVersion = "0.3.1"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -333,12 +333,14 @@ struct LauncherSettings: Codable, Equatable {
 
     // Extra
     var cmdDragFormation: Bool = false
+    var dragRotateWithOption: Bool = false
     var campaignRotateCamera: Bool = false
     var universalArmourUpgrades: Bool = false
     var populationOnDisband: Bool = false
     var disableBattleCutscenes: Bool = false
     var unlimitedReinforcements: Bool = false
     var battleSpeed12x: Bool = false
+    var clearFormationMarkers: Bool = false
     var runByDefault: Bool = false
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = true
@@ -384,12 +386,14 @@ struct LauncherSettings: Codable, Equatable {
         displayMode = try c.decodeIfPresent(DisplayModeOption.self, forKey: .displayMode) ?? .window
         showFpsOverlay = try c.decodeIfPresent(Bool.self, forKey: .showFpsOverlay) ?? false
         cmdDragFormation = try c.decodeIfPresent(Bool.self, forKey: .cmdDragFormation) ?? false
+        dragRotateWithOption = try c.decodeIfPresent(Bool.self, forKey: .dragRotateWithOption) ?? false
         campaignRotateCamera = try c.decodeIfPresent(Bool.self, forKey: .campaignRotateCamera) ?? false
         universalArmourUpgrades = try c.decodeIfPresent(Bool.self, forKey: .universalArmourUpgrades) ?? false
         populationOnDisband = try c.decodeIfPresent(Bool.self, forKey: .populationOnDisband) ?? false
         disableBattleCutscenes = try c.decodeIfPresent(Bool.self, forKey: .disableBattleCutscenes) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
         battleSpeed12x = try c.decodeIfPresent(Bool.self, forKey: .battleSpeed12x) ?? false
+        clearFormationMarkers = try c.decodeIfPresent(Bool.self, forKey: .clearFormationMarkers) ?? false
         runByDefault = try c.decodeIfPresent(Bool.self, forKey: .runByDefault) ?? false
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? true

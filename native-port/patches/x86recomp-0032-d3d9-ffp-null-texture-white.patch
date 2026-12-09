@@ -1,0 +1,12 @@
+diff --git a/src/runtime/hle/d3d9_draw.cpp b/src/runtime/hle/d3d9_draw.cpp
+--- a/src/runtime/hle/d3d9_draw.cpp
++++ b/src/runtime/hle/d3d9_draw.cpp
+@@ -683,7 +683,7 @@ std::string FfPixelSource(const Device& d, bool from_ff_vs) {
+       if (offset_uv && d.tss[s - 1][1] == 23)
+         body += "  tex.rgb *= bump_light" + previous + ";\n";
+     } else {
+-      body += "  tex = float4(0.0, 0.0, 0.0, 1.0);\n";
++      body += "  tex = float4(1.0, 1.0, 1.0, 1.0);\n";
+     }
+     // Bump-map stages perturb the next stage's sampler coordinates. The
+     // perturbation comes from the signed red and green texture channels.

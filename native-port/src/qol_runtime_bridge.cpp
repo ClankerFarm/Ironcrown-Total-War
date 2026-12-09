@@ -1,3 +1,4 @@
+#include <atomic>
 #include "qol_features.h"
 
 #include <SDL3/SDL.h>
@@ -119,8 +120,19 @@ void FilterDInputKeyboard(uint8_t keys[256]) {
                             battle && IsBattleFpsKeysetActive());
 }
 
+namespace {
+std::atomic<bool> g_space_held{false};
+}  // namespace
+
+bool IsSpaceHeld() { return g_space_held.load(std::memory_order_relaxed); }
+
 bool IsWalkModifierHeld() {
-  return (SDL_GetModState() & SDL_KMOD_CTRL) != 0;
+  const SDL_Keymod mod = SDL_GetModState();
+  const Config& cfg = GetConfig();
+  // Walk follows the key the guest sees as Control: Option while the default
+  // Control-rotates layout swaps the two, plain Control otherwise.
+  const bool swapped = cfg.cmd_drag && !cfg.drag_rotate_option;
+  return (mod & (swapped ? SDL_KMOD_ALT : SDL_KMOD_CTRL)) != 0;
 }
 
 bool FilterSdlEvent(void* sdl_event) {
@@ -132,11 +144,15 @@ bool FilterSdlEvent(void* sdl_event) {
   switch (e->type) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:
       ev.kind = EventKind::FocusLost;
+      g_space_held.store(false, std::memory_order_relaxed);
       DiagLog("input", "window focus lost");
       break;
     case SDL_EVENT_KEY_DOWN: {
       ev.kind = EventKind::KeyDown;
       ev.scancode = static_cast<uint32_t>(e->key.scancode);
+      if (e->key.scancode == SDL_SCANCODE_SPACE)
+        DiagLog("input", "space down%s", e->key.repeat ? " (repeat)" : ""),
+            g_space_held.store(true, std::memory_order_relaxed);
       ev.keycode = static_cast<uint32_t>(e->key.key);
       const bool strat = IsStratCameraActive();
       ev.strat_camera_active = cfg.campaign_rotate_camera && strat;
@@ -150,6 +166,10 @@ bool FilterSdlEvent(void* sdl_event) {
     case SDL_EVENT_KEY_UP: {
       ev.kind = EventKind::KeyUp;
       ev.scancode = static_cast<uint32_t>(e->key.scancode);
+      if (e->key.scancode == SDL_SCANCODE_SPACE) {
+        DiagLog("input", "space up");
+        g_space_held.store(false, std::memory_order_relaxed);
+      }
       ev.keycode = static_cast<uint32_t>(e->key.key);
       ev.strat_camera_active = cfg.campaign_rotate_camera && IsStratCameraActive();
       break;
@@ -159,9 +179,11 @@ bool FilterSdlEvent(void* sdl_event) {
       ev.button = e->button.button;
       const SDL_Keymod mod = SDL_GetModState();
       ev.mod_cmd = (mod & SDL_KMOD_GUI) != 0;
+      ev.mod_ctrl = (mod & SDL_KMOD_CTRL) != 0;
       ev.mod_alt = (mod & SDL_KMOD_ALT) != 0;
       ev.mod_shift = (mod & SDL_KMOD_SHIFT) != 0;
-      if (cfg.cmd_drag && ev.button == kMouseButtonLeft && (ev.mod_cmd || ev.mod_alt)) {
+      if (cfg.cmd_drag && ev.button == kMouseButtonLeft &&
+          (ev.mod_cmd || (cfg.drag_rotate_option ? ev.mod_alt : ev.mod_ctrl))) {
         ev.can_start_battle_drag = CanStartBattleFormationDrag();
       }
       if (cfg.campaign_rotate_camera && ev.button == kMouseButtonMiddle) {
@@ -186,7 +208,11 @@ bool FilterSdlEvent(void* sdl_event) {
       ev.kind = EventKind::MouseMotion;
       ev.state = static_cast<uint32_t>(e->motion.state);
       ev.motion_xrel = static_cast<int32_t>(e->motion.xrel);
-      ev.mod_alt = (SDL_GetModState() & SDL_KMOD_ALT) != 0;
+      {
+        const SDL_Keymod mod = SDL_GetModState();
+        ev.mod_ctrl = (mod & SDL_KMOD_CTRL) != 0;
+        ev.mod_alt = (mod & SDL_KMOD_ALT) != 0;
+      }
       break;
     default:
       return false;
@@ -200,7 +226,8 @@ bool FilterSdlEvent(void* sdl_event) {
   {
     std::lock_guard<std::mutex> lock(g_input_mutex);
     consumed = TransformInputEvent(ev, g_input_state, cfg.wasd, cfg.cmd_drag,
-                                   cfg.campaign_rotate_camera, IsTextInputActive());
+                                   cfg.campaign_rotate_camera, IsTextInputActive(),
+                                   cfg.drag_rotate_option);
     drag_mode = g_input_state.battle_drag_mode;
     cmd_down = g_input_state.cmd_down() || ev.mod_cmd;
     alt_down = g_input_state.alt_down() || ev.mod_alt;
@@ -235,7 +262,7 @@ FormationDragSnapshot ConsumeFormationDragInput() {
   snap.shift_down = g_input_state.battle_drag_shift;
   snap.option_rotate_held =
       (g_input_state.battle_drag_mode == FormationDragMode::Translate) &&
-      g_input_state.alt_down();
+      g_input_state.rotate_mod_down(GetConfig().drag_rotate_option);
   snap.rotate_dx = g_input_state.battle_drag_rot_dx;
   g_input_state.battle_drag_rot_dx = 0.0f;
   if (g_input_state.battle_drag_release_pending) {

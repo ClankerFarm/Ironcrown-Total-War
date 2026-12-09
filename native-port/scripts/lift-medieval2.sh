@@ -113,14 +113,14 @@ printf '%s\n' 'replace 00614840' 'replace 00718380' 'replace 00717E00' \
   'replace 008DCA50' 'replace 008DCA90' 'replace 008DCAC0' \
   'replace 008DCE30' 'replace 008DD340' 'replace 008DD390' \
   'replace 00D493C0' \
-  'replace 00B50FD0' 'replace 00B512C0' 'replace 00AAAFF0' 'replace 00B879F0' \
+  'replace 00B50FD0' 'replace 00B512C0' 'replace 00AAAFF0' 'replace 00B879F0' 'replace 006136E0' 'replace 009DF4F0' 'replace 00F07DA0' 'replace 009E1A50' 'replace 009DFC80' 'replace 009E0270' 'replace 009E1CF0' 'replace 008D21A0' 'replace 00F018B0' \
   'replace 008B5450' 'replace 00D49080' 'replace 008B3D60' 'replace 008B3EE0' \
   'replace 008B3F70' 'replace 008B5370' 'replace 008B4100' \
   'replace 008B4200' 'replace 008B6850' 'replace 008B4E90' 'replace 008B5140' \
   'replace 008B4AD0' 'replace 008D3C80' 'replace 00F0E520' \
   'replace 008EE870' 'replace 008ED190' 'replace 008ED1E0' 'replace 008EEC30' 'replace 00C57720' \
   'replace 00D480B0' \
-  'replace 008DCF50' 'replace 008DD420' 'replace 00D480D0' 'replace 004301E0' \
+  'replace 008DCF50' 'replace 008DD420' 'replace 00D48070' 'replace 00D480D0' 'replace 004301E0' \
   'replace 004758F0' 'replace 00478660' 'replace 004783A0' 'replace 00474450' \
   'replace 0046C510' 'replace 0046C530' \
   'replace 00504E20' 'replace 00504500' 'replace 00502220' 'replace 005022C0' \
@@ -133,9 +133,9 @@ printf '%s\n' 'replace 00614840' 'replace 00718380' 'replace 00717E00' \
   'replace 006369C0' 'replace 00636A40' 'replace 00CA4510' 'replace 00C6C7F0' 'replace 00C6C860' 'replace 00AC1F50' 'replace 004A4600' 'replace 00CBD0C0' 'replace 00430300' 'replace 0047FB90' 'replace 009E37F0' 'replace 00518560' 'replace 0046A5F0' 'replace 00B668F0' 'replace 00B66690' 'replace 004D9210' 'replace 00F013A0' \
   'replace 005FCD60' 'replace 005FCD90' 'replace 005FCDD0' 'replace 005FCE00' 'replace 005FCE30' \
   'replace 0070EAA0' 'replace 00612960' 'replace 00612980' 'replace 00612A80' 'replace 00614940' \
-  'replace 005097C0' 'replace 00508AA0' 'replace 00508B70' 'replace 00935C30' 'replace 004BFA00' 'replace 004BFA10' 'replace 00B4B5F0' 'replace 00B2F9B0' 'replace 00B29390' 'replace 0044F750' 'replace 00A05030' 'replace 00435460' \
+  'replace 005097C0' 'replace 00508AA0' 'replace 00508B70' 'replace 00935C30' 'replace 004BFA00' 'replace 004BFA10' 'replace 00B4B5F0' 'replace 00B2F9B0' 'replace 00B29390' 'replace 0044F750' 'replace 00A05030' 'replace 00435460' 'replace 007468B0' 'replace 00746910' \
   'remap 016A7FD8 016A8798 28350000' \
-  'remap 01B155D8 01B15EB0 28360000' \
+  'remap 01B155D8 01B15DA8 28360000' \
   'remap 01B15380 01B155D8 28370000' \
   'remap 01B15128 01B15380 28374000' \
   'remap 018C2BAC 018C2F90 28000000' \
@@ -310,6 +310,16 @@ printf '%s\n' 'replace 004D8390' 'replace 004AEB30' >> "$OUT/lifter.manifest"
 # building no longer abandon the campaign; end-of-round AI null guard.
 printf '%s\n' 'hook 00C45B62 00C45B6A' 'hook 00C45E8B 00C45E93' 'hook 00C4618B 00C46193' 'hook 00C46499 00C464A1' 'hook 00C472FD 00C47305' 'hook 00C4742D 00C47435' 'hook 00C4757D 00C47585' 'hook 00C476AD 00C476B5' 'hook 00C477DD 00C477E5' 'hook 00C4790D 00C47915' 'hook 00C47A94 00C47A9C' 'hook 00C47CC0 00C47CC8' 'hook 00C4DC40 00C4DC48' 'hook 00C4DEEC 00C4DEF4' 'hook 00C4E1AA 00C4E1B2' 'hook 00C4E43A 00C4E442' 'hook 00C4E601 00C4E608' 'hook 00C4E74A 00C4E752' 'hook 00C4E8D1 00C4E8D9' 'hook 00C4EA98 00C4EAA0' 'hook 00C4ED38 00C4ED3F' 'hook 00C4EF65 00C4EF6C' 'hook 00C4F402 00C4F40A' 'hook 00C4F582 00C4F58A' 'hook 00C4F786 00C4F78E' 'hook 00C4FA09 00C4FA11' 'hook 00C4FC20 00C4FC28' 'hook 00C4FEC0 00C4FEC8' 'hook 00C505B7 00C505BF' 'hook 00C53914 00C5391C' 'hook 00C5459F 00C545A6' 'hook 00C57929 00C57930' >> "$OUT/lifter.manifest"
 printf '%s\n' 'hook 005D5F14 005D5F16' 'hook 00565391 00565396' 'replace 00564980' 'replace 008EEA40' 'hook 0060D975 0060D97B' 'hook 008BBC24 008BBC28' 'hook 004D29F2 004D29FC' >> "$OUT/lifter.manifest"
+# Battle alliance 64-bit faction masks (campaign, historical, and null guard).
+printf '%s\n' \
+  'hook 0061CA03 0061CA05' 'hook 0061CA83 0061CA85' \
+  'hook 0061DA5D 0061DA5F' 'hook 0061DA91 0061DA93' \
+  'hook 0061E4EF 0061E4F1' 'hook 0061E55F 0061E561' \
+  'hook 00471727 00471729' 'hook 00612EA6 00612EAC' >> "$OUT/lifter.manifest"
+# Siege engine culture limit (>7 cultures) & EngineManager::CreateEngine null guard.
+printf '%s\n' \
+  'replace 008C5740' 'replace 0064BCA0' \
+  'hook 008C4DBB 008C4DC2' 'hook 008C4DD4 008C4DD7' >> "$OUT/lifter.manifest"
 if [[ -n "$ONLY_ROOTS" ]]; then
   append_configured_roots "$GAME_EXE"
   append_rtti_vtable_roots "$GAME_EXE"

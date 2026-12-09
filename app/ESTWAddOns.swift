@@ -15,13 +15,13 @@ enum ESTWEdition: String, Codable, Identifiable {
     }
 
     var launchesNatively: Bool {
-        self != .unofficialPatch
+        true
     }
 
     var runtimeNote: String {
         switch self {
         case .original: ""
-        case .unofficialPatch: "Requires M2TWEOP on Windows. Copy the prepared The_Elder_Scrolls folder into the Windows game’s mods folder and open M2TWEOP GUI.exe."
+        case .unofficialPatch: "Runs natively in Ironcrown. Ironcrown overlays the Unofficial Patch folder on top of The Elder Scrolls without modifying either folder (M2TWEOP-only features are not active on macOS)."
         case .enhanced: "Runs natively in Ironcrown. Select the optional Enhanced v2.02 update folder above to overlay v2.02 on top of Enhanced v2."
         }
     }
@@ -267,7 +267,7 @@ enum ModOverlay {
     /// using a sparse symlink tree (update files win; untouched base files and
     /// subdirectories link directly to `modDir`). Never modifies `modDir` or
     /// `updateDir`, and never deletes an unmanaged directory lacking our marker.
-    static func syncModEntry(modDir: URL, updateDir: URL?, at linkURL: URL) throws {
+    static func syncModEntry(modDir: URL, updateDir: URL?, savesDir: URL? = nil, at linkURL: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: linkURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
@@ -278,7 +278,12 @@ enum ModOverlay {
             try fm.removeItem(at: linkURL)
         } else if fm.fileExists(atPath: linkURL.path) {
             let marker = linkURL.appendingPathComponent(markerFileName)
-            guard fm.fileExists(atPath: marker.path) else {
+            let entries = (try? fm.contentsOfDirectory(atPath: linkURL.path)) ?? []
+            let disposableOnly = entries.allSatisfy { name in
+                let lower = name.lowercased()
+                return lower == ".ds_store" || lower == "log" || lower == "script_save_tmp"
+            }
+            guard fm.fileExists(atPath: marker.path) || disposableOnly else {
                 // Preserve unmanaged user/install directories.
                 return
             }
@@ -300,7 +305,17 @@ enum ModOverlay {
             destDir: linkURL,
             materializedDirs: materialized
         )
+        if let savesDir {
+            try fm.createDirectory(at: savesDir, withIntermediateDirectories: true)
+            let savesLink = linkURL.appendingPathComponent("saves")
+            if fm.fileExists(atPath: savesLink.path) || (try? fm.destinationOfSymbolicLink(atPath: savesLink.path)) != nil {
+                try fm.removeItem(at: savesLink)
+            }
+            try fm.createSymbolicLink(atPath: savesLink.path, withDestinationPath: savesDir.path)
+        }
     }
+
+    private static let skippedUpdateTopLevelDirs: Set<String> = ["log", "replays", "saves", "script_save_tmp"]
 
     private static func normalizedName(_ url: URL) -> String {
         url.lastPathComponent.precomposedStringWithCanonicalMapping.lowercased()
@@ -320,6 +335,7 @@ enum ModOverlay {
                 if name == ".DS_Store" || name == markerFileName { continue }
                 let vals = try item.resourceValues(forKeys: [.isDirectoryKey])
                 let childRel = rel.isEmpty ? normalizedName(item) : "\(rel)/\(normalizedName(item))"
+                if rel.isEmpty && skippedUpdateTopLevelDirs.contains(childRel) { continue }
                 if vals.isDirectory == true {
                     try walk(item, rel: childRel)
                 } else if !rel.isEmpty {
@@ -364,7 +380,9 @@ enum ModOverlay {
             for item in try fm.contentsOfDirectory(at: updateSubdir, includingPropertiesForKeys: keys, options: []) {
                 let name = item.lastPathComponent
                 if name == ".DS_Store" || name == markerFileName { continue }
-                updateEntries[normalizedName(item)] = item
+                let key = normalizedName(item)
+                if relPath.isEmpty && skippedUpdateTopLevelDirs.contains(key) { continue }
+                updateEntries[key] = item
             }
         }
 
@@ -374,12 +392,12 @@ enum ModOverlay {
                 let isDir = (try? updateItem.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
                 let childRel = relPath.isEmpty ? key : "\(relPath)/\(key)"
                 let destItem = destDir.appendingPathComponent(updateItem.lastPathComponent)
+                let modChild = modEntries[key].flatMap { url -> URL? in
+                    let modIsDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    return modIsDir ? url : nil
+                }
                 if isDir && materializedDirs.contains(childRel) {
                     try fm.createDirectory(at: destItem, withIntermediateDirectories: true)
-                    let modChild = modEntries[key].flatMap { url -> URL? in
-                        let modIsDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                        return modIsDir ? url : nil
-                    }
                     try populateOverlay(
                         relPath: childRel,
                         modSubdir: modChild,
@@ -387,6 +405,8 @@ enum ModOverlay {
                         destDir: destItem,
                         materializedDirs: materializedDirs
                     )
+                } else if isDir, let modChild {
+                    try fm.createSymbolicLink(atPath: destItem.path, withDestinationPath: modChild.path)
                 } else {
                     try fm.createSymbolicLink(atPath: destItem.path, withDestinationPath: updateItem.path)
                 }
