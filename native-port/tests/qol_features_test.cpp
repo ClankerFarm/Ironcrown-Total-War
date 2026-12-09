@@ -112,12 +112,14 @@ void TestCmdDrag() {
   assert(!TransformInputEvent(ev, st, false, true, false, false));
   assert(ev.state == 0);
 
-  // Holding Option mid-Command-drag accumulates horizontal mouse delta for live rotation.
+  // Holding Ctrl mid-Command-drag accumulates horizontal mouse delta for live rotation,
+  // while Ctrl itself is swapped to Alt for the guest.
   ev = {};
   ev.kind = EventKind::KeyDown;
-  ev.scancode = kScancodeLAlt;
+  ev.scancode = kScancodeLCtrl;
   assert(!TransformInputEvent(ev, st, false, true, false, false));
-  assert(st.alt_down());
+  assert(ev.scancode == kScancodeLAlt);
+  assert(st.ctrl_down());
 
   ev = {};
   ev.kind = EventKind::MouseMotion;
@@ -130,8 +132,23 @@ void TestCmdDrag() {
 
   ev = {};
   ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLCtrl;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(ev.scancode == kScancodeLAlt);
+  assert(!st.ctrl_down());
+
+  // Option (Alt) maps to Ctrl for the guest when cmd_drag is enabled.
+  ev = {};
+  ev.kind = EventKind::KeyDown;
   ev.scancode = kScancodeLAlt;
   assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(ev.scancode == kScancodeLCtrl);
+  assert(st.alt_down());
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLAlt;
+  assert(!TransformInputEvent(ev, st, false, true, false, false));
+  assert(ev.scancode == kScancodeLCtrl);
   assert(!st.alt_down());
 
   // Left release marks release_pending and is consumed.
@@ -148,9 +165,9 @@ void TestCmdDrag() {
   assert(TransformInputEvent(ev, st, false, true, false, false));
   assert(!st.cmd_down());
 
-  // Option + left drag starts Rotate mode.
+  // Ctrl + left drag starts Rotate mode.
   st = {};
-  st.alt_left_down = true;
+  st.ctrl_left_down = true;
   ev = {};
   ev.kind = EventKind::MouseButtonDown;
   ev.button = kMouseButtonLeft;
@@ -195,6 +212,72 @@ void TestCmdDrag() {
   ev.can_start_battle_drag = true;
   assert(!TransformInputEvent(ev, st, false, false, false, false));
   assert(ev.button == kMouseButtonLeft);
+}
+
+void TestCmdDragOptionRotate() {
+  // Option-rotate layout: Control and Option reach the guest unchanged.
+  InputFilterState st;
+  InputEvent ev{};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeLCtrl;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, /*option_rotates=*/true));
+  assert(ev.scancode == kScancodeLCtrl);
+  assert(st.ctrl_down() && !st.rotate_mod_down(true));
+  ev = {};
+  ev.kind = EventKind::KeyUp;
+  ev.scancode = kScancodeLCtrl;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(ev.scancode == kScancodeLCtrl);
+
+  ev = {};
+  ev.kind = EventKind::KeyDown;
+  ev.scancode = kScancodeRAlt;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(ev.scancode == kScancodeRAlt);
+  assert(st.rotate_mod_down(true));
+
+  // Option + left press starts Rotate mode.
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  ev.can_start_battle_drag = true;
+  assert(TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(st.battle_drag_mode == FormationDragMode::Rotate);
+
+  // Control + left press does not start a drag: Control stays the game's.
+  st = {};
+  st.ctrl_left_down = true;
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  ev.can_start_battle_drag = true;
+  ev.mod_ctrl = true;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(st.battle_drag_mode == FormationDragMode::None);
+
+  // Option held during a Command drag turns it live; Control does not.
+  st = {};
+  st.cmd_left_down = true;
+  ev = {};
+  ev.kind = EventKind::MouseButtonDown;
+  ev.button = kMouseButtonLeft;
+  ev.can_start_battle_drag = true;
+  assert(TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(st.battle_drag_mode == FormationDragMode::Translate);
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.state = kMouseMaskLeft;
+  ev.motion_xrel = 10;
+  ev.mod_ctrl = true;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(st.battle_drag_rot_dx == 0.0f);
+  ev = {};
+  ev.kind = EventKind::MouseMotion;
+  ev.state = kMouseMaskLeft;
+  ev.motion_xrel = 7;
+  ev.mod_alt = true;
+  assert(!TransformInputEvent(ev, st, false, true, false, false, true));
+  assert(st.battle_drag_rot_dx == 7.0f);
 }
 
 void TestStratCameraRotateInput() {
@@ -627,6 +710,7 @@ int main() {
   TestWasdSdlIsolation();
   TestWasdDInputSafetyNet();
   TestCmdDrag();
+  TestCmdDragOptionRotate();
   TestStratCameraRotateInput();
   TestBattleCameraRotateInput();
   TestBattleSpeed12x();

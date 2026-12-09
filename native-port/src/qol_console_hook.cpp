@@ -108,6 +108,12 @@ void f_006112B0_lifted(::recomp::Ctx& c);
 void f_00611400_lifted(::recomp::Ctx& c);
 void f_00620EB0_lifted(::recomp::Ctx& c);
 void f_008AAE00_lifted(::recomp::Ctx& c);
+void f_008D21A0_lifted(::recomp::Ctx& c);
+void f_00F018B0_lifted(::recomp::Ctx& c);
+void f_009E1A50_lifted(::recomp::Ctx& c);
+void f_009DFC80_lifted(::recomp::Ctx& c);
+void f_009E0270_lifted(::recomp::Ctx& c);
+void f_009E1CF0_lifted(::recomp::Ctx& c);
 void f_00D49160_lifted(::recomp::Ctx& c);
 void f_00D45D90_lifted(::recomp::Ctx& c);
 void f_00D562F0_lifted(::recomp::Ctx& c);
@@ -135,6 +141,9 @@ void f_00B50FD0_lifted(::recomp::Ctx& c);
 void f_00B512C0_lifted(::recomp::Ctx& c);
 void f_00AAAFF0_lifted(::recomp::Ctx& c);
 void f_00B879F0_lifted(::recomp::Ctx& c);
+void f_006136E0_lifted(::recomp::Ctx& c);
+void f_009DF4F0_lifted(::recomp::Ctx& c);
+void f_00F07DA0_lifted(::recomp::Ctx& c);
 void f_008B5450_lifted(::recomp::Ctx& c);
 void f_00D49080_lifted(::recomp::Ctx& c);
 void f_008B3D60_lifted(::recomp::Ctx& c);
@@ -183,6 +192,7 @@ void f_00B2F9B0_lifted(::recomp::Ctx& c);
 void f_00B29390_lifted(::recomp::Ctx& c);
 void f_00A05030_lifted(::recomp::Ctx& c);
 void f_00435460_lifted(::recomp::Ctx& c);
+void f_0064BCA0_lifted(::recomp::Ctx& c);
 
 namespace {
 
@@ -194,7 +204,11 @@ constexpr uint32_t kUiMgrVa = 0x02C2BF48u;
 constexpr uint32_t kRelocBattlePtrVa = 0x28200F30u;
 constexpr uint32_t kRelocBattleAllianceVa = 0x28214000u;  // 64 * 4 = 0x100
 thread_local bool g_last_faction_lookup_found = false;
+thread_local bool g_last_culture_lookup_found = false;
 uint64_t g_battle_team_masks[8] = {};
+uint64_t g_battle_setup_masks[2] = {};
+uint64_t g_battle_hist_mask = 0ULL;
+uint64_t g_battle_single_mask = 0ULL;
 
 constexpr uint32_t kFnGetPlayerFactionIdx = 0x00AC1E20u;
 constexpr uint32_t kFnLookupFactionIdx = 0x00D60B80u;
@@ -2943,8 +2957,16 @@ void f_00614840(::recomp::Ctx& c) {
       const uint32_t num_all = SafeRd32(battle + 0xCA78u);
       if (fid < 64u && num_all > 0u &&
           SafeRd32(kRelocBattleAllianceVa + fid * 4u) >= num_all) {
-        SafeWr32(kRelocBattleAllianceVa + fid * 4u,
-                 (IsDefenderArmy(primary) && num_all > 1u) ? 1u : 0u);
+        const bool fallback_def =
+            num_all > 1u &&
+            (IsDefenderArmy(primary) ||
+             (SafeRd32(battle + 0x18F4u) > 0u && SafeRd32(battle + 0x192Cu + 0x18F4u) == 0u));
+        const uint32_t assigned = fallback_def ? 1u : 0u;
+        mfmtw::qol::DiagLog(
+            "battle",
+            "register_army fallback alliance=%u for fid=%u army=0x%08X num_all=%u",
+            assigned, fid, primary, num_all);
+        SafeWr32(kRelocBattleAllianceVa + fid * 4u, assigned);
       }
     }
   }
@@ -3381,7 +3403,38 @@ void f_00B77A40(::recomp::Ctx& c) {
     c.esp += 4u;
     return;
   }
+  const uint32_t menu = c.ecx;
   f_00B77A40_lifted(c);
+
+  // If the click neither dragged a selection box nor hit a unit on the field
+  // (returned 0), deselect currently selected units when clicking empty ground.
+  if ((c.eax & 0xFFu) == 0u && menu != 0u && SafeRd8(menu + 0x26Cu) != 0u) {
+    const uint32_t sel_mgr = SafeRd32(kBattleSelMgrVa);
+    if (sel_mgr != 0u && SafeRd32(sel_mgr + 0x18u) > 0u) {
+      const auto saved = c;
+      c.ecx = 0x02C3D968u;
+      recomp::CallGuest(c, 0x00AEBAC0u, {});
+      const bool special = (c.eax & 0xFFu) != 0u;
+      bool shift_held = false;
+      bool ctrl_held = false;
+      if (!special) {
+        c.ecx = 0x02C6BAC8u;
+        recomp::CallGuest(c, 0x00B5CB30u, {1u});
+        shift_held = (c.eax & 0xFFu) != 0u;
+        c.ecx = 0x02C6BAC8u;
+        recomp::CallGuest(c, 0x00B5CB30u, {2u});
+        ctrl_held = (c.eax & 0xFFu) != 0u;
+      }
+      if (!special && !shift_held && !ctrl_held) {
+        c.ecx = sel_mgr;
+        recomp::CallGuest(c, 0x00B49CE0u, {1u});
+        c = saved;
+        c.eax = (c.eax & ~0xFFu) | 1u;
+      } else {
+        c = saved;
+      }
+    }
+  }
 }
 
 void f_00B77D70(::recomp::Ctx& c) {
@@ -3558,8 +3611,10 @@ bool BattleClockPaused(::recomp::Ctx& c, uint32_t clock) {
 
 void f_00AAAFF0(::recomp::Ctx& c) {
   if (mfmtw::qol::GetConfig().battle_speed_12x && c.ecx && Mapped(c.esp + 4u)) {
+    const uint32_t ret_va = Mapped(c.esp) ? Rd32(c.esp) : 0u;
+    const bool from_decelerate = (ret_va >= 0x00B87BE0u && ret_va < 0x00B87CA0u);
     float current = 0.0f;
-    if (ReadBattleSpeed(c.ecx, &current)) {
+    if (!from_decelerate && ReadBattleSpeed(c.ecx, &current)) {
       const float requested = RdF32(c.esp + 4u);
       const float speed = mfmtw::qol::ExtendedBattleSpeedRequest(
           requested, current, BattleClockPaused(c, c.ecx));
@@ -3576,30 +3631,36 @@ void f_00B879F0(::recomp::Ctx& c) {
   if (mfmtw::qol::GetConfig().battle_speed_12x) {
     const uint32_t clock = SafeRd32(kBattleClockVa);
     float current = 0.0f;
-    if (clock && ReadBattleSpeed(clock, &current) &&
-        mfmtw::qol::ExtendedBattleSpeedAccel(current, false) > 0.0f) {
-      // The stock guards, then the step the stock table cannot make.
-      const auto saved = c;
-      bool allowed = true;
-      const uint32_t state = SafeRd32(kBattleStateVa);
-      if (static_cast<int32_t>(SafeRd32(state + 4u)) <= 4) {
-        c.ecx = clock;
-        allowed = (recomp::CallGuest(c, kFnClockSpeedAllowed, {}) & 0xFFu) != 0;
-      }
-      if (allowed) allowed = static_cast<uint32_t>(recomp::CallGuest(c, kFnBattleSpeedBlocked, {})) == 0;
-      c = saved;
-      if (allowed && !BattleClockPaused(c, clock)) {
-        c.ecx = kKeyStateVa;
-        const bool fine = (recomp::CallGuest(c, kFnModifierDown, {2u}) & 0xFFu) != 0;
-        const float next = mfmtw::qol::ExtendedBattleSpeedAccel(current, fine);
-        c = saved;
-        c.ecx = clock;
-        recomp::CallGuest(c, kFnSetBattleSpeed, {std::bit_cast<uint32_t>(next)});
-        mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (accelerate, 12x option)",
-                            current, next);
-        c = saved;
+    if (clock && ReadBattleSpeed(clock, &current)) {
+      if (current >= 9.95f && !BattleClockPaused(c, clock)) {
+        // Battle::SetPlayerSpeed clamps [battle + 0x58] to 10.0f; already at 12x.
         c.esp += 4u;
         return;
+      }
+      if (mfmtw::qol::ExtendedBattleSpeedAccel(current, false) > 0.0f) {
+        // The stock guards, then the step the stock table cannot make.
+        const auto saved = c;
+        bool allowed = true;
+        const uint32_t state = SafeRd32(kBattleStateVa);
+        if (static_cast<int32_t>(SafeRd32(state + 4u)) <= 4) {
+          c.ecx = clock;
+          allowed = (recomp::CallGuest(c, kFnClockSpeedAllowed, {}) & 0xFFu) != 0;
+        }
+        if (allowed) allowed = static_cast<uint32_t>(recomp::CallGuest(c, kFnBattleSpeedBlocked, {})) == 0;
+        c = saved;
+        if (allowed && !BattleClockPaused(c, clock)) {
+          c.ecx = kKeyStateVa;
+          const bool fine = (recomp::CallGuest(c, kFnModifierDown, {2u}) & 0xFFu) != 0;
+          const float next = mfmtw::qol::ExtendedBattleSpeedAccel(current, fine);
+          c = saved;
+          c.ecx = clock;
+          recomp::CallGuest(c, kFnSetBattleSpeed, {std::bit_cast<uint32_t>(next)});
+          mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (accelerate, 12x option)",
+                              current, next);
+          c = saved;
+          c.esp += 4u;
+          return;
+        }
       }
     }
   }
@@ -3966,6 +4027,17 @@ void f_00D60BF0(::recomp::Ctx& c) {
   const uint32_t saved_esp = c.esp;
   const uint32_t name_ptr = SafeRd32(c.esp + 4u);
   f_00D60BF0_lifted(c);
+  {
+    const uint32_t c_count_all = SafeRd32(kCultureCountVa);
+    bool found_culture = (c.eax < 7u) || (c.eax > 7u && c.eax < c_count_all);
+    if (c.eax == 7u && c_count_all > 7u && name_ptr) {
+      const uint32_t c_base = SafeRd32(kCultureVecVa);
+      const std::string q = ReadGuestCString(name_ptr);
+      const std::string c7 = ReadGuestCString(SafeRd32(c_base + 7u * kCultureStride + 4u));
+      if (!q.empty() && EqIgnoreCase(q, c7)) found_culture = true;
+    }
+    g_last_culture_lookup_found = found_culture;
+  }
 
   if (ret == 0x008F27BAu || ret == 0x008F2978u) {
     const uint32_t c_count = SafeRd32(kCultureCountVa);
@@ -6254,6 +6326,10 @@ void f_00620EB0(::recomp::Ctx& c) {
   for (uint32_t i = 0; i < 64u; ++i) {
     SafeWr32(kRelocBattleAllianceVa + i * 4u, 0xFFFFFFFFu);
   }
+  g_battle_setup_masks[0] = 0ULL;
+  g_battle_setup_masks[1] = 0ULL;
+  g_battle_hist_mask = 0ULL;
+  g_battle_single_mask = 0ULL;
   f_00620EB0_lifted(c);
 }
 
@@ -6262,7 +6338,121 @@ void f_006112B0(::recomp::Ctx& c) {
   for (uint32_t i = 0; i < 64u; ++i) {
     SafeWr32(kRelocBattleAllianceVa + i * 4u, 0xFFFFFFFFu);
   }
+  g_battle_setup_masks[0] = 0ULL;
+  g_battle_setup_masks[1] = 0ULL;
+  g_battle_hist_mask = 0ULL;
+  g_battle_single_mask = 0ULL;
   f_006112B0_lifted(c);
+}
+
+namespace {
+inline void RecordBattleSetupMaskBit(::recomp::Ctx& c, uint64_t& target_mask) {
+  const uint32_t fid = c.eax;
+  if (fid < 64u) {
+    target_mask |= (1ULL << fid);
+  }
+  c.edx = (fid < 32u) ? (1u << fid) : 0u;
+}
+}  // namespace
+
+void f_00D48070(::recomp::Ctx& c) {
+  const uint32_t ret = SafeRd32(c.esp);
+  const uint32_t out_ptr = c.ecx;
+  const uint32_t fid = SafeRd32(c.esp + 4u);
+  if (ret == 0x0061C9B3u || ret == 0x0061DA1Eu || ret == 0x0061E499u) {
+    g_battle_setup_masks[0] = (fid < 64u) ? (1ULL << fid) : 0ULL;
+  } else if (ret == 0x0061C9CAu || ret == 0x0061DA35u || ret == 0x0061E4B3u) {
+    g_battle_setup_masks[1] = (fid < 64u) ? (1ULL << fid) : 0ULL;
+  } else if (ret == 0x00AC1973u) {
+    g_battle_single_mask = (fid < 64u) ? (1ULL << fid) : 0ULL;
+  }
+  const uint32_t all_factions = SafeRd32(0x0161F3B8u);
+  uint32_t mask32 = (fid < 32u) ? (1u << fid) : 0u;
+  if (fid == all_factions) {
+    mask32 = (fid >= 32u) ? 0xFFFFFFFFu : ((1u << fid) - 1u);
+  }
+  if (out_ptr) SafeWr32(out_ptr, mask32);
+  c.edx = out_ptr;
+  c.ecx = fid;
+  c.eax = mask32;
+  c.esp += 8u;  // ret 4
+}
+
+void hook_0061CA03(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[0]); }
+void hook_0061DA5D(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[0]); }
+void hook_0061E4EF(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[0]); }
+
+void hook_0061CA83(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[1]); }
+void hook_0061DA91(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[1]); }
+void hook_0061E55F(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_setup_masks[1]); }
+
+void hook_00471727(::recomp::Ctx& c) { RecordBattleSetupMaskBit(c, g_battle_hist_mask); }
+
+void hook_00612EA6(::recomp::Ctx& c) {
+  c.edx = (c.ecx >= 0x10000u) ? SafeRd32(c.ecx + 0x100u) : 0u;
+}
+
+void hook_008C4DBB(::recomp::Ctx& c) {
+  if (c.edi >= 0x10000u) SafeWr32(c.edi + 0x0Cu, 0xFFFFFFFFu);
+}
+
+void hook_008C4DD4(::recomp::Ctx& c) {
+  if (!g_last_culture_lookup_found) c.eflags |= 0x40u;
+  else c.eflags &= ~0x40u;
+}
+
+void f_008C5740(::recomp::Ctx& c) {
+  const uint32_t db = c.ecx;
+  const uint32_t engine_type = SafeRd32(c.esp + 4u);
+  const uint32_t culture_id = SafeRd32(c.esp + 8u);
+  const uint32_t tier = SafeRd32(c.esp + 12u);
+  const int32_t count = (db >= 0x10000u) ? static_cast<int32_t>(SafeRd32(db + 0x3AE04u)) : 0;
+
+  uint32_t exact = 0u;
+  uint32_t fallback_tier = 0u;
+  uint32_t fallback_type = 0u;
+  for (int32_t i = 0; i < count; ++i) {
+    const uint32_t e = db + 4u + static_cast<uint32_t>(i) * 0x75Cu;
+    const uint32_t e_type = SafeRd32(e + 0xB4u);
+    if (e_type != engine_type) continue;
+    if (!fallback_type) fallback_type = e;
+    const uint32_t e_tier = SafeRd32(e + 0xB8u);
+    const bool tier_ok = (e_tier == 0u || e_tier == tier);
+    if (tier_ok && !fallback_tier) fallback_tier = e;
+    const uint32_t e_mask = SafeRd32(e + 0x0Cu);
+    const bool culture_ok =
+        (e_mask == 0xFFFFFFFFu) ||
+        (culture_id < 32u && (e_mask & (1u << culture_id)) != 0u);
+    if (culture_ok && tier_ok) {
+      exact = e;
+      break;
+    }
+  }
+
+  uint32_t result = exact;
+  if (!result) {
+    result = fallback_tier ? fallback_tier : fallback_type;
+    if (result) {
+      static std::atomic<uint32_t> fallback_logs{0};
+      if (fallback_logs.fetch_add(1) < 16u) {
+        mfmtw::qol::DiagLog(
+            "extender",
+            "EngineDB::GetEngine fallback type=%u culture=%u tier=%u -> 0x%08X",
+            engine_type, culture_id, tier, result);
+      }
+    }
+  }
+  c.eax = result;
+  c.esp += 16u;  // ret 0xC
+}
+
+void f_0064BCA0(::recomp::Ctx& c) {
+  if (SafeRd32(c.esp + 4u) < 0x10000u) {
+    c.eax = 0u;
+    c.esp += 12u;  // ret 8
+    return;
+  }
+  f_0064BCA0_lifted(c);
 }
 
 void f_004758F0(::recomp::Ctx& c) {
@@ -6293,9 +6483,38 @@ void f_00611400(::recomp::Ctx& c) {
   const uint32_t team_idx = c.esi;
   const uint32_t alliance_idx = (battle >= 0x10000u) ? SafeRd32(battle + 0xCA78u) : 0u;
   uint64_t mask64 = static_cast<uint64_t>(mask32);
+  bool have_64 = false;
   if ((ret == 0x004765E4u || ret == 0x0047661Bu) && team_idx < 8u &&
       g_battle_team_masks[team_idx] != 0ULL) {
     mask64 = g_battle_team_masks[team_idx];
+    have_64 = true;
+  } else if (ret == 0x0061CAEDu || ret == 0x0061DABFu || ret == 0x0061E5C2u) {
+    if (g_battle_setup_masks[0] != 0ULL) {
+      mask64 = g_battle_setup_masks[0];
+      have_64 = true;
+    }
+    g_battle_setup_masks[0] = 0ULL;
+  } else if (ret == 0x0061CB15u || ret == 0x0061DAE4u || ret == 0x0061E5EDu) {
+    if (g_battle_setup_masks[1] != 0ULL) {
+      mask64 = g_battle_setup_masks[1];
+      have_64 = true;
+    }
+    g_battle_setup_masks[1] = 0ULL;
+  } else if (ret == 0x00471783u) {
+    if (g_battle_hist_mask != 0ULL) {
+      mask64 = g_battle_hist_mask;
+      have_64 = true;
+    }
+    g_battle_hist_mask = 0ULL;
+  } else if (ret == 0x00AC197Eu) {
+    if (g_battle_single_mask != 0ULL) {
+      mask64 = g_battle_single_mask;
+      have_64 = true;
+    }
+    g_battle_single_mask = 0ULL;
+  }
+  if (have_64) {
+    SafeWr32(c.esp + 4u, static_cast<uint32_t>(mask64 & 0xFFFFFFFFULL));
   }
   f_00611400_lifted(c);
   if (battle >= 0x10000u && battle == SafeRd32(kRelocBattlePtrVa)) {
@@ -8107,8 +8326,16 @@ void f_00614940(::recomp::Ctx& c) {
       const uint32_t num_all = SafeRd32(battle + 0xCA78u);
       if (fid < 64u && num_all > 0u &&
           SafeRd32(kRelocBattleAllianceVa + fid * 4u) >= num_all) {
-        SafeWr32(kRelocBattleAllianceVa + fid * 4u,
-                 (IsDefenderArmy(army) && num_all > 1u) ? 1u : 0u);
+        const bool fallback_def =
+            num_all > 1u &&
+            (IsDefenderArmy(army) ||
+             (SafeRd32(battle + 0x18F4u) > 0u && SafeRd32(battle + 0x192Cu + 0x18F4u) == 0u));
+        const uint32_t assigned = fallback_def ? 1u : 0u;
+        mfmtw::qol::DiagLog(
+            "battle",
+            "add_reinforcement fallback alliance=%u for fid=%u army=0x%08X num_all=%u",
+            assigned, fid, army, num_all);
+        SafeWr32(kRelocBattleAllianceVa + fid * 4u, assigned);
       }
     }
   }
@@ -8895,6 +9122,463 @@ void hook_005D5F14(::recomp::Ctx& c) {
     if (logs.fetch_add(1) < 8u) mfmtw::qol::DiagLog("datafix", "pending event entry had no character; skipped");
   }
   SetCmpFlags(c, al, 0u);
+}
+
+static inline float UnitLodScaleForDetail(uint32_t ud) {
+  float scale = 1.0f;
+  switch (ud) {
+    case 1: scale = 4.0f; break;
+    case 2: scale = 2.0f; break;
+    case 4: scale = 0.7f; break;
+    default: scale = 1.0f; break;
+  }
+  // Extend 3D soldier LOD2->sprite transition distance by 2.5x (distance^2 scale * 0.16)
+  // so soldiers remain rendered in 3D when zoomed out up to height 150 without excess CPU load.
+  return scale * 0.16f;
+}
+
+// Replaces 0x007468B0 (ShouldUseSprite(dist, radius), stdcall 2 args, ecx=model entry).
+void f_007468B0(::recomp::Ctx& c) {
+  const uint32_t ud = SafeRd32(0x01639F40u);
+  uint8_t res = 0;
+  if (ud == 0u) {
+    res = 1;
+  } else if (ud != 5u) {
+    const float dist = RdF32(c.esp + 4u);
+    const float radius = RdF32(c.esp + 8u);
+    if (radius <= dist) {
+      const uint32_t obj = SafeRd32(c.ecx + 0x18u);
+      const uint32_t end_ptr = obj ? SafeRd32(obj + 0x28u) : 0u;
+      if (end_ptr) {
+        const int32_t last_lod_sq = static_cast<int32_t>(SafeRd32(end_ptr - 4u));
+        const float delta = dist - radius;
+        const float scale = UnitLodScaleForDetail(ud);
+        if (scale * delta * delta > static_cast<float>(last_lod_sq)) res = 1;
+      }
+    }
+  }
+  c.eax = (c.eax & ~0xFFu) | res;
+  c.esp += 12u;
+}
+
+// Replaces 0x00746910 (ShouldUseSpriteSq(dist_sq), stdcall 1 arg, ecx=model entry).
+void f_00746910(::recomp::Ctx& c) {
+  const uint32_t ud = SafeRd32(0x01639F40u);
+  uint8_t res = 0;
+  if (ud == 0u) {
+    res = 1;
+  } else if (ud != 5u) {
+    const uint32_t obj = SafeRd32(c.ecx + 0x18u);
+    const uint32_t end_ptr = obj ? SafeRd32(obj + 0x28u) : 0u;
+    if (end_ptr) {
+      const float dist_sq = RdF32(c.esp + 4u);
+      const int32_t last_lod_sq = static_cast<int32_t>(SafeRd32(end_ptr - 4u));
+      const float scale = UnitLodScaleForDetail(ud);
+      if (scale * dist_sq > static_cast<float>(last_lod_sq)) res = 1;
+    }
+  }
+  c.eax = (c.eax & ~0xFFu) | res;
+  c.esp += 8u;
+}
+
+// Replaces 0x006136E0 (Battle::SetPlayerPaused(uint32_t player_id, uint8_t pause),
+// __thiscall(battle), ret 8). In single-player / <=1 active slot, stock code can
+// toggle [battle + 0x54] on every SetBattlePaused(0) call when active==0, causing
+// battle speed +/- to pause the game. Set [battle + 0x54] directly unless >=2
+// active multiplayer slots exist.
+void f_006136E0(::recomp::Ctx& c) {
+  const uint32_t battle = c.ecx;
+  const uint32_t player_id = SafeRd32(c.esp + 4u);
+  const uint8_t pause = (Mapped(c.esp + 8u) && Rd8(c.esp + 8u) != 0) ? 1u : 0u;
+  if (!battle || !Mapped(battle + 0x54u)) {
+    c.esp += 12u;
+    return;
+  }
+  const uint32_t num_players = SafeRd32(battle + 0xCD7Cu);
+  if (num_players == 0u) {
+    Wr8(battle + 0x54u, pause);
+    c.esp += 12u;
+    return;
+  }
+  const uint32_t limit = std::min<uint32_t>(num_players, 32u);
+  uint32_t active_count = 0u;
+  bool all_paused = true;
+  bool all_unpaused = true;
+  for (uint32_t i = 0; i < limit; ++i) {
+    const uint32_t slot = battle + 0xCAA0u + i * 0x18u;
+    if (!Mapped(slot) || !Mapped(slot + 8u)) break;
+    if (SafeRd32(slot + 8u) == player_id) {
+      Wr8(slot, pause);
+    }
+    const bool active = Mapped(slot - 0xCu) && (Rd8(slot - 0xCu) != 0);
+    if (active) {
+      ++active_count;
+      const bool slot_paused = (Rd8(slot) != 0);
+      if (!slot_paused) all_paused = false;
+      if (slot_paused) all_unpaused = false;
+    }
+  }
+  if (SafeRd32(0x02C6D828u) == 1u || active_count <= 1u) {
+    Wr8(battle + 0x54u, pause);
+  } else {
+    const bool currently_paused = (Rd8(battle + 0x54u) != 0);
+    Wr8(battle + 0x54u, currently_paused ? (all_unpaused ? 0u : 1u) : (all_paused ? 1u : 0u));
+  }
+  c.esp += 12u;
+}
+
+// ---- Solid Bright Formation Markers (MFMTW_CLEAR_FORMATION_MARKERS) --------
+//
+// Holding Space in battle shows, at each moving unit's destination, the
+// formation it will take there: a ghost drawn by 0x009DFC80 (it only draws
+// while Space is held). Stock, that ghost is hard to see and flickers: its
+// quads are lit by the scene (render flag bit 8, D3D lighting) so their colour
+// follows terrain light and comes out dark, and they are depth-tested against
+// the ground they lie on (bit 3, D3DRS_ZENABLE), so they z-fight with it.
+//
+// With the option on and Space held, that ghost (and only that) is drawn
+// unlit, without depth testing, opaque vivid magenta and 1.4x larger, and held
+// steady between the frames the game supplies it (see below). The
+// markers under units (0x009E0270 and its callers) are never touched.
+
+thread_local bool g_in_space_preview = false;
+
+struct ScopedSpacePreview {
+  bool prev;
+  ScopedSpacePreview() : prev(g_in_space_preview) { g_in_space_preview = true; }
+  ~ScopedSpacePreview() { g_in_space_preview = prev; }
+};
+
+bool SpacePreviewActive() {
+  return mfmtw::qol::GetConfig().clear_formation_markers && mfmtw::qol::IsSpaceHeld();
+}
+
+// Space preview diagnostics (MFMTW_DIAGNOSTIC_LOG=1): one "markers" line per
+// second while Space is held. Render thread only.
+struct SpacePreviewDiag {
+  uint64_t window_ms = 0;
+  uint32_t frames = 0, empty_frames = 0, quads = 0;
+  uint32_t quads_min = UINT32_MAX, quads_max = 0, draws = 0, cur = 0, held = 0;
+};
+SpacePreviewDiag g_spd;
+
+void SpacePreviewDiagFrame(uint32_t frame_quads) {
+  if (!mfmtw::qol::GetConfig().diagnostic_log) return;
+  ++g_spd.frames;
+  if (frame_quads == 0) ++g_spd.empty_frames;
+  g_spd.quads += frame_quads;
+  g_spd.quads_min = std::min(g_spd.quads_min, frame_quads);
+  g_spd.quads_max = std::max(g_spd.quads_max, frame_quads);
+  const uint64_t now = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+  if (g_spd.window_ms == 0) g_spd.window_ms = now;
+  if (now - g_spd.window_ms < 1000u) return;
+  mfmtw::qol::DiagLog("markers",
+                      "space preview: frames=%u frames_without_ghost=%u held_frames=%u quads=%u "
+                      "per_frame=%u..%u unlit_no_depth_draws=%u",
+                      g_spd.frames, g_spd.empty_frames, g_spd.held, g_spd.quads,
+                      g_spd.quads_min == UINT32_MAX ? 0u : g_spd.quads_min, g_spd.quads_max,
+                      g_spd.draws);
+  g_spd = SpacePreviewDiag{};
+  g_spd.window_ms = now;
+}
+
+// ---- Holding the ghost steady ------------------------------------------------
+// The game fills a ghost's soldier arrays only on some frames (about 12 a
+// second at 100+ fps) and leaves them empty in between, so the preview blinks.
+// When it does supply ghosts, their headers and soldier arrays are copied into
+// guest memory owned by this mod; on the frames in between (for up to
+// kGhostHoldMs) those copies are appended to the drawer's list for that one
+// call, so it draws the last ghost every frame. Nothing of the game's own
+// objects is kept or written but the list count, which is restored at once.
+//
+// Ghost list (read by 0x0075D640 for 0x009DFC80): object 0x01839A98, direct
+// entries at +0 (count +0x1400, room for 0x500), pools at +0x1404 (count
+// +0x142C), each pool's entries at [pool+0x60] (count [pool+0x64], stride 0x1E0).
+// Ghost: +0x8 non-zero = drawn; soldier arrays (16 bytes a soldier) at +0x190
+// (count +0x184), +0x194 (count +0x188) and +0x198 (count +0x18C, siege
+// engines and other large units). For that third array the drawer also reads a
+// size at [[+0x38]+0x18]+0x130/+0x134; a copy points +0x38 at a small stand-in
+// holding those two values, so held copies never reference game objects.
+
+constexpr uint32_t kGhostListVa = 0x01839A98u;
+constexpr uint32_t kGhostListRoom = 0x500u;
+constexpr uint32_t kGhostStride = 0x1E0u;
+constexpr uint32_t kGhostMaxSoldiers = 4096u;
+constexpr uint32_t kGhostMaxCopies = 64u;
+constexpr uint64_t kGhostHoldMs = 700u;
+
+struct GhostCopy {
+  uint32_t src = 0;       // the game's ghost this copies
+  uint32_t va = 0;        // guest copy: header (kGhostStride) + arrays
+  uint32_t capacity = 0;  // bytes allocated at va
+  uint64_t ms = 0;        // when the game last supplied it; 0: slot free
+  bool supplied = false;  // supplied this frame
+};
+std::vector<GhostCopy> g_ghost_copies;
+
+uint64_t NowMs() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool CopyGuest(uint32_t dst, uint32_t src, uint32_t bytes) {
+  if (!bytes) return true;
+  if (!Mapped(src, bytes) || !Mapped(dst, bytes)) return false;
+  std::memmove(recomp::GPtr(dst), recomp::GPtr(src), bytes);
+  return true;
+}
+
+// Calls fn(ghost_va) for every ghost in the list, direct entries first.
+template <typename Fn>
+void ForEachGhost(Fn&& fn) {
+  const uint32_t direct = std::min(SafeRd32(kGhostListVa + 0x1400u), kGhostListRoom);
+  for (uint32_t i = 0; i < direct; ++i) fn(SafeRd32(kGhostListVa + i * 4u));
+  const uint32_t pools = std::min(SafeRd32(kGhostListVa + 0x142Cu), 10u);
+  for (uint32_t j = 0; j < pools; ++j) {
+    const uint32_t pool = SafeRd32(kGhostListVa + 0x1404u + j * 4u);
+    if (!pool) continue;
+    const uint32_t base = SafeRd32(pool + 0x60u);
+    const uint32_t n = std::min(SafeRd32(pool + 0x64u), 1024u);
+    for (uint32_t k = 0; k < n && base; ++k) fn(base + k * kGhostStride);
+  }
+}
+
+bool GhostHasSoldiers(uint32_t g) {
+  return g && Mapped(g, kGhostStride) && SafeRd32(g + 0x8u) != 0 &&
+         (SafeRd32(g + 0x184u) != 0 || SafeRd32(g + 0x188u) != 0 || SafeRd32(g + 0x18Cu) != 0);
+}
+
+// Refreshes the copy of every ghost the game supplies this frame (one slot per
+// game ghost, so each unit is held on its own) and frees copies older than
+// kGhostHoldMs.
+void SnapshotGhosts(uint64_t now) {
+  for (GhostCopy& cp : g_ghost_copies) {
+    cp.supplied = false;
+    if (cp.ms && now - cp.ms > kGhostHoldMs) cp.ms = 0;
+  }
+  ForEachGhost([&](uint32_t g) {
+    if (!GhostHasSoldiers(g)) return;
+    GhostCopy* slot = nullptr;
+    for (GhostCopy& cp : g_ghost_copies)
+      if (cp.ms && cp.src == g) { slot = &cp; break; }
+    if (!slot)
+      for (GhostCopy& cp : g_ghost_copies)
+        if (!cp.ms) { slot = &cp; break; }
+    if (!slot) {
+      if (g_ghost_copies.size() >= kGhostMaxCopies) return;
+      slot = &g_ghost_copies.emplace_back();
+    }
+    const uint32_t c1 = std::min(SafeRd32(g + 0x184u), kGhostMaxSoldiers);
+    const uint32_t c2 = std::min(SafeRd32(g + 0x188u), kGhostMaxSoldiers);
+    uint32_t c3 = std::min(SafeRd32(g + 0x18Cu), kGhostMaxSoldiers);
+    const uint32_t a1 = SafeRd32(g + 0x190u), a2 = SafeRd32(g + 0x194u),
+                   a3 = SafeRd32(g + 0x198u);
+    // Third-array size source: [[g+0x38]+0x18]+0x130/+0x134.
+    const uint32_t size_obj = SafeRd32(SafeRd32(g + 0x38u) + 0x18u);
+    if (c3 && !Mapped(size_obj + 0x130u, 8u)) c3 = 0;
+    constexpr uint32_t kStandInA = 0x20u, kStandInB = 0x140u;
+    const uint32_t need = kGhostStride + (c1 + c2 + c3) * 16u + kStandInA + kStandInB;
+    GhostCopy& cp = *slot;
+    if (cp.capacity < need) {
+      const uint32_t cap = std::max(need, 0x4000u);
+      cp.va = static_cast<uint32_t>(recomp::HeapAllocProcess(cap, true));
+      cp.capacity = cp.va ? cap : 0u;
+    }
+    if (!cp.va) {
+      cp.ms = 0;
+      return;
+    }
+    const uint32_t arr1 = cp.va + kGhostStride, arr2 = arr1 + c1 * 16u, arr3 = arr2 + c2 * 16u;
+    const uint32_t stand_a = arr3 + c3 * 16u, stand_b = stand_a + kStandInA;
+    if (!CopyGuest(cp.va, g, kGhostStride) || !CopyGuest(arr1, a1, c1 * 16u) ||
+        !CopyGuest(arr2, a2, c2 * 16u) || !CopyGuest(arr3, a3, c3 * 16u)) {
+      cp.ms = 0;
+      return;
+    }
+    recomp::Wr32(cp.va + 0x184u, c1);
+    recomp::Wr32(cp.va + 0x188u, c2);
+    recomp::Wr32(cp.va + 0x18Cu, c3);
+    recomp::Wr32(cp.va + 0x190u, arr1);
+    recomp::Wr32(cp.va + 0x194u, arr2);
+    recomp::Wr32(cp.va + 0x198u, arr3);
+    recomp::Wr32(stand_a + 0x18u, stand_b);
+    recomp::Wr32(stand_b + 0x130u, c3 ? SafeRd32(size_obj + 0x130u) : 0u);
+    recomp::Wr32(stand_b + 0x134u, c3 ? SafeRd32(size_obj + 0x134u) : 0u);
+    recomp::Wr32(cp.va + 0x38u, stand_a);
+    cp.src = g;
+    cp.ms = now;
+    cp.supplied = true;
+  });
+}
+
+// Replaces 0x009DFC80 (destination formation ghosts, __thiscall, no args).
+void f_009DFC80(::recomp::Ctx& c) {
+  if (!SpacePreviewActive()) {
+    for (GhostCopy& cp : g_ghost_copies) cp.ms = 0;
+    f_009DFC80_lifted(c);
+    return;
+  }
+  g_spd.cur = 0;
+  const uint64_t now = NowMs();
+  SnapshotGhosts(now);
+  // Hold every recent ghost the game did not supply this frame: append its
+  // copy to the direct list for this one call.
+  const uint32_t count_va = kGhostListVa + 0x1400u;
+  const uint32_t orig_count = SafeRd32(count_va);
+  uint32_t added = 0;
+  uint32_t saved_slots[kGhostMaxCopies] = {};
+  if (Mapped(count_va) && orig_count <= kGhostListRoom) {
+    for (const GhostCopy& cp : g_ghost_copies) {
+      if (!cp.ms || cp.supplied || added >= kGhostMaxCopies ||
+          orig_count + added >= kGhostListRoom)
+        continue;
+      const uint32_t slot = kGhostListVa + (orig_count + added) * 4u;
+      saved_slots[added] = recomp::Rd32(slot);
+      recomp::Wr32(slot, cp.va);
+      ++added;
+    }
+    if (added) {
+      recomp::Wr32(count_va, orig_count + added);
+      ++g_spd.held;
+    }
+  }
+  {
+    ScopedSpacePreview scope;
+    f_009DFC80_lifted(c);
+  }
+  if (added) {
+    recomp::Wr32(count_va, orig_count);
+    for (uint32_t i = 0; i < added; ++i)
+      recomp::Wr32(kGhostListVa + (orig_count + i) * 4u, saved_slots[i]);
+  }
+  SpacePreviewDiagFrame(g_spd.cur);
+}
+
+// Replaces 0x009E1A50 (marker flash, __thiscall): stock.
+void f_009E1A50(::recomp::Ctx& c) { f_009E1A50_lifted(c); }
+
+// Replaces 0x009E0270 (one unit's soldier markers, __thiscall, ret 0x10): stock.
+void f_009E0270(::recomp::Ctx& c) { f_009E0270_lifted(c); }
+
+// Replaces 0x009E1CF0 (battle marker renderer, __thiscall): stock.
+void f_009E1CF0(::recomp::Ctx& c) { f_009E1CF0_lifted(c); }
+
+// Replaces 0x00F07DA0 (SetRenderStateFlags(const uint32_t* flags), cdecl).
+// For the ghost's own draws (call sites inside 0x009DF000..0x009E2000) while
+// the Space preview is drawn: bit 3 (D3DRS_ZENABLE) and bit 8 (lighting) off.
+void f_00F07DA0(::recomp::Ctx& c) {
+  if (g_in_space_preview) {
+    const uint32_t ret_va = SafeRd32(c.esp);
+    const uint32_t flags_ptr = SafeRd32(c.esp + 4u);
+    if (ret_va >= 0x009DF000u && ret_va < 0x009E2000u && flags_ptr && Mapped(flags_ptr)) {
+      const uint32_t orig_flags = Rd32(flags_ptr);
+      Wr32(flags_ptr, orig_flags & ~(0x08u | 0x100u));
+      ++g_spd.draws;
+      f_00F07DA0_lifted(c);
+      Wr32(flags_ptr, orig_flags);
+      return;
+    }
+  }
+  f_00F07DA0_lifted(c);
+}
+
+// Space preview colour (0xAARRGGBB): opaque vivid magenta, which stands out on
+// snow, grass, sand and mud alike and matches no faction or UI colour.
+constexpr uint32_t kSpacePreviewColour = 0xFFFF1EE6u;
+
+// Replaces 0x009DF4F0 (emit one marker quad, __thiscall, ret 0x20):
+//   [esp+0xC] const uint32_t* colour, [esp+0x18] float size.
+// Ghost quads of the Space preview are opaque magenta and 1.4x larger;
+// the caller's colour is restored afterwards.
+void f_009DF4F0(::recomp::Ctx& c) {
+  if (!g_in_space_preview) {
+    f_009DF4F0_lifted(c);
+    return;
+  }
+  ++g_spd.cur;
+  const uint32_t color_ptr = SafeRd32(c.esp + 0x0Cu);
+  const bool has_color = color_ptr && Mapped(color_ptr);
+  const uint32_t orig_color = has_color ? Rd32(color_ptr) : 0u;
+  if (has_color) Wr32(color_ptr, kSpacePreviewColour);
+  if (Mapped(c.esp + 0x18u)) WrF32(c.esp + 0x18u, RdF32(c.esp + 0x18u) * 1.40f);
+  f_009DF4F0_lifted(c);
+  if (has_color) Wr32(color_ptr, orig_color);
+}
+
+// Replaces 0x008D21A0 (GetFactionLocalizedName(uint32_t faction_id), cdecl).
+// Guards out-of-range faction IDs and NULL returns from the string table so
+// callers like Custom Battle UI (0x00CB3D00) never pass a NULL UnicodeString*
+// into UnicodeString::operator+ (0x00F018B0).
+void f_008D21A0(::recomp::Ctx& c) {
+  const uint32_t saved_esp = c.esp;
+  const uint32_t fid = SafeRd32(saved_esp + 4u);
+  const uint32_t lim = std::max<uint32_t>(FacLim64(), 31u);
+
+  if (fid < lim) {
+    f_008D21A0_lifted(c);
+    if (c.eax != 0u) return;
+  }
+
+  constexpr uint32_t kRelocFallbackFacNameVa = 0x28214400u;  // 65 * 4 bytes
+  const uint32_t slot = (fid < 64u) ? fid : 64u;
+  const uint32_t slot_va = kRelocFallbackFacNameVa + slot * 4u;
+  if (SafeRd32(slot_va) == 0u) {
+    uint32_t cstr_va = 0x012E93E0u;  // "" in .rdata
+    if (fid < lim) {
+      const uint32_t db_base = SafeRd32(0x0161F3B0u);
+      if (db_base != 0u) {
+        const uint32_t cand = SafeRd32(db_base + fid * 0xE0u + 4u);
+        if (cand != 0u && Mapped(cand, 1u)) {
+          cstr_va = cand;
+        }
+      }
+    }
+    mfmtw::qol::DiagLog("extender",
+                        "f_008D21A0(fid=%u, lim=%u) returned NULL — using fallback slot %08X",
+                        fid, lim, slot_va);
+    const auto saved = c;
+    c.ecx = slot_va;
+    recomp::CallGuest(c, 0x00F01EB0u, {cstr_va});
+    c = saved;
+  }
+  c.eax = slot_va;
+  c.esp = saved_esp + 4u;
+}
+
+// Replaces 0x00F018B0 (UnicodeString::operator+(UnicodeString* out, const UnicodeString* rhs),
+// __thiscall, ret 8). Guards against NULL lhs or rhs pointers so UI string
+// concatenation never dereferences 0x00000000.
+void f_00F018B0(::recomp::Ctx& c) {
+  const uint32_t lhs = c.ecx;
+  const uint32_t out = SafeRd32(c.esp + 4u);
+  const uint32_t rhs = SafeRd32(c.esp + 8u);
+  if (lhs != 0u && rhs != 0u) {
+    f_00F018B0_lifted(c);
+    return;
+  }
+
+  static std::atomic<uint32_t> logs{0};
+  if (logs.fetch_add(1) < 32u) {
+    mfmtw::qol::DiagLog("qol",
+                        "f_00F018B0 null operand lhs=%08X rhs=%08X out=%08X ret=%08X",
+                        lhs, rhs, out, SafeRd32(c.esp));
+  }
+  const uint32_t saved_esp = c.esp;
+  const auto saved = c;
+  if (out != 0u) {
+    c.ecx = out;
+    if (lhs != 0u) {
+      recomp::CallGuest(c, 0x00F013A0u, {lhs});
+    } else if (rhs != 0u) {
+      recomp::CallGuest(c, 0x00F013A0u, {rhs});
+    } else {
+      recomp::CallGuest(c, 0x00F01EB0u, {0x012E93E0u});
+    }
+  }
+  c = saved;
+  c.eax = out;
+  c.esp = saved_esp + 12u;
 }
 
 }  // namespace recomp::gen

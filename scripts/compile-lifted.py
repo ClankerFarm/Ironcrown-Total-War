@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
+import json
 import os
 import pathlib
 import shutil
@@ -78,9 +79,27 @@ def main() -> int:
     ]
 
     manifest_path = sdk_dir / "sdk-manifest.json"
-    manifest_bytes = manifest_path.read_bytes() if manifest_path.exists() else b""
+    manifest_bytes = b""
+    if manifest_path.exists():
+        raw_manifest = manifest_path.read_bytes()
+        try:
+            manifest_obj = json.loads(raw_manifest.decode("utf-8"))
+            if isinstance(manifest_obj, dict):
+                manifest_obj.pop("builtAt", None)
+                manifest_obj.pop("patchesFingerprint", None)
+                manifest_bytes = json.dumps(manifest_obj, sort_keys=True).encode("utf-8")
+            else:
+                manifest_bytes = raw_manifest
+        except Exception:
+            manifest_bytes = raw_manifest
+    include_dir = sdk_dir / "include"
+    header_hashes: list[str] = []
+    if include_dir.is_dir():
+        for hdr in sorted(p for p in include_dir.rglob("*") if p.is_file()):
+            rel = hdr.relative_to(include_dir).as_posix()
+            header_hashes.append(f"{rel}:{hashlib.sha256(hdr.read_bytes()).hexdigest()}")
     fp_hash = hashlib.sha256(
-        ("\n".join([cxx, *compile_flags]) + "\n").encode("utf-8") + manifest_bytes
+        ("\n".join([cxx, *compile_flags, *header_hashes]) + "\n").encode("utf-8") + manifest_bytes
     ).hexdigest()
 
     fp_file = obj_dir / ".flags-fp"
@@ -92,15 +111,17 @@ def main() -> int:
     else:
         obj_dir.mkdir(parents=True, exist_ok=True)
 
-    tasks: list[tuple[pathlib.Path, pathlib.Path]] = []
+    tasks: list[tuple[pathlib.Path, pathlib.Path, pathlib.Path, str]] = []
     obj_files: list[pathlib.Path] = []
     for src in cpp_files:
         name = "sdk_lifted_table.o" if src == table_cpp else f"{src.stem}.o"
         obj = obj_dir / name
+        sha_file = obj_dir / f"{name}.sha256"
+        src_sha = hashlib.sha256(src.read_bytes()).hexdigest()
         obj_files.append(obj)
-        if obj.exists() and obj.stat().st_mtime >= src.stat().st_mtime:
+        if obj.exists() and sha_file.exists() and sha_file.read_text(encoding="utf-8").strip() == src_sha:
             continue
-        tasks.append((src, obj))
+        tasks.append((src, obj, sha_file, src_sha))
 
     total = len(cpp_files)
     cached = total - len(tasks)
@@ -113,12 +134,13 @@ def main() -> int:
     else:
         print(f"All {total} lifted object files up to date.", flush=True)
 
-    def compile_one(pair: tuple[pathlib.Path, pathlib.Path]) -> None:
-        src, obj = pair
+    def compile_one(pair: tuple[pathlib.Path, pathlib.Path, pathlib.Path, str]) -> None:
+        src, obj, sha_file, src_sha = pair
         cmd = [cxx, *compile_flags, "-c", str(src), "-o", str(obj)]
         res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"Failed compiling {src.name}:\n{res.stdout}")
+        sha_file.write_text(src_sha + "\n", encoding="utf-8")
 
     if tasks:
         workers = os.cpu_count() or 4

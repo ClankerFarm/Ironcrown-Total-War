@@ -380,8 +380,24 @@ struct IroncrownView: View {
             VStack(alignment: .leading, spacing: 14) {
                 GroupBox("Battle Controls") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Formation Drag & Rotate (⌘ / ⌥ + Drag)", isOn: $vm.settings.cmdDragFormation)
-                        Text("Hold ⌘ + Left-Drag to move selected units while keeping their exact formation and facing. Hold ⌥ + Left-Drag to rotate the formation in place. Also makes standard right-click dragging more responsive.")
+                        Toggle(vm.settings.dragRotateWithOption
+                               ? "Formation Drag & Rotate (⌘ / ⌥ + Drag)"
+                               : "Formation Drag & Rotate (⌘ / ⌃ + Drag)",
+                               isOn: $vm.settings.cmdDragFormation)
+                        Text(vm.settings.dragRotateWithOption
+                             ? "Hold ⌘ + Left-Drag to move selected units while keeping their exact formation and facing. Hold ⌥ + Left-Drag to rotate the formation in place (or hold ⌥ during a ⌘-drag to turn it live); ⌃ keeps its normal game actions. Also makes standard right-click dragging more responsive."
+                             : "Hold ⌘ + Left-Drag to move selected units while keeping their exact formation and facing. Hold ⌃ + Left-Drag to rotate the formation in place (or hold ⌃ during a ⌘-drag to turn it live); ⌥ takes over Ctrl actions (such as multi-selecting unit cards). Also makes standard right-click dragging more responsive.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Rotate with ⌥ Option (keep ⌃ Control as default)", isOn: $vm.settings.dragRotateWithOption)
+                            .padding(.leading, 20)
+                            .disabled(!vm.settings.cmdDragFormation)
+                        Text("Off: ⌃ rotates and ⌥ does the game's Ctrl actions. On: ⌥ rotates and ⌃ works as normal in game (multi-select, walk with Run by Default).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 20)
+                        Toggle("Solid Bright Formation Markers (No Flicker)", isOn: $vm.settings.clearFormationMarkers)
+                        Text("When you hold Space to preview the formation a moving unit will take at its destination, that preview is drawn steady (no blinking) in vivid magenta, unaffected by terrain lighting and never hidden by the ground, so it stands out on snow, grass and sand. Markers under units stay as in the original game.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Toggle("Disable Battle Event Cutscenes", isOn: $vm.settings.disableBattleCutscenes)
@@ -408,7 +424,7 @@ struct IroncrownView: View {
                 GroupBox("Camera") {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("Improved Camera Control (Uncapped Zoom)", isOn: $vm.settings.improvedCamera)
-                        Text("Allows closer battle zoom-in down to soldier level and raises zoom-out limits (battle 150, campaign 100).")
+                        Text("Removes battle camera restrictions so you can move freely across the entire battlefield, zooms down to soldier level, and raises zoom-out limits (battle 150, campaign 100).")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Toggle("360° Rotatable Campaign Camera", isOn: $vm.settings.campaignRotateCamera)

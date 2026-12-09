@@ -9,6 +9,10 @@ namespace mfmtw::qol {
 struct Config {
   bool wasd = false;
   bool cmd_drag = false;
+  // MFMTW_DRAG_ROTATE_OPTION: Option (Alt) is the formation rotate modifier and
+  // Control stays the game's normal Control; otherwise Control rotates and
+  // Option takes over the game's Control actions.
+  bool drag_rotate_option = false;
   bool expanded_console = false;
   bool fps_overlay = false;
   bool health_bars = true;     // MFMTW_HEALTH_BARS=0 turns off unit card health bars
@@ -27,6 +31,7 @@ struct Config {
   bool no_event_cutscenes = false;
   bool unlimited_men = false;
   bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
+  bool clear_formation_markers = false;  // MFMTW_CLEAR_FORMATION_MARKERS: solid bright non-flickering Spacebar/drag markers
   bool run_by_default = false;    // MFMTW_RUN_DEFAULT: battle move orders run (hold Ctrl to walk)
   bool garrisons = false;      // MFMTW_GARRISONS: automatic settlement garrisons
   bool garrison_all = false;   // MFMTW_GARRISON_SCOPE=all: every faction, not just the player
@@ -81,6 +86,7 @@ struct InputEvent {
   // Modifier state the host reports at the time of the event (SDL_GetModState):
   // reliable even when a modifier's own key event was missed (focus changes).
   bool mod_cmd = false;
+  bool mod_ctrl = false;
   bool mod_alt = false;
   bool mod_shift = false;
   // Context flags supplied by the runtime bridge:
@@ -151,6 +157,11 @@ struct InputFilterState {
   bool ctrl_down() const { return ctrl_left_down || ctrl_right_down; }
   bool alt_down() const { return alt_left_down || alt_right_down; }
   bool cmd_down() const { return cmd_left_down || cmd_right_down; }
+  // The physical modifier that rotates formations: Option when
+  // option_rotates, otherwise Control.
+  bool rotate_mod_down(bool option_rotates) const {
+    return option_rotates ? alt_down() : ctrl_down();
+  }
 };
 
 // Transforms WASD -> Arrow keys (blocking conflicting Win32 letter hotkeys
@@ -160,7 +171,8 @@ struct InputFilterState {
 // Returns true if the caller should consume the event.
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
-                         bool campaign_rotate_enabled, bool text_input_active);
+                         bool campaign_rotate_enabled, bool text_input_active,
+                         bool option_rotates = false);
 
 struct ParsedExtraCommand {
   enum class Kind {
@@ -233,6 +245,10 @@ void ConsumeStratCameraInput(bool* q_down, bool* e_down, float* mmb_dx, bool* re
 
 // Implemented in qol_runtime_bridge.cpp: Control is held (walk instead of the default run).
 bool IsWalkModifierHeld();
+
+// Implemented in qol_runtime_bridge.cpp: Space is physically held (the battle
+// "show destinations" view; also reset when the window loses focus).
+bool IsSpaceHeld();
 
 // Battle speed (12x option). The stock battle speeds are 0, 1, 2 and 6.
 inline constexpr float kStockMaxBattleSpeed = 6.0f;

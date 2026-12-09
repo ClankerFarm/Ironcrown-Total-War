@@ -141,6 +141,8 @@ void InitFromEnv() {
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
   g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
+  g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
+  g_cfg.drag_rotate_option = EnvFlag("MFMTW_DRAG_ROTATE_OPTION");
   g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
   g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
   {
@@ -174,9 +176,11 @@ void InitFromEnv() {
                g_cfg.pop_on_disband ? "on" : "off",
                g_cfg.no_event_cutscenes ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off");
-  std::fprintf(stderr, "qol: battle_speed_12x=%s run_by_default=%s\n",
+  std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
-               g_cfg.run_by_default ? "on" : "off");
+               g_cfg.clear_formation_markers ? "on" : "off",
+               g_cfg.run_by_default ? "on" : "off",
+               g_cfg.drag_rotate_option ? "option" : "control");
 }
 
 const Config& GetConfig() { return g_cfg; }
@@ -235,7 +239,12 @@ void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
 
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
-                         bool campaign_rotate_enabled, bool text_input_active) {
+                         bool campaign_rotate_enabled, bool text_input_active,
+                         bool option_rotates) {
+  // With Control rotating (the default), physical Control and Option swap for
+  // the guest so Option does the game's Control actions. With Option rotating,
+  // both keys reach the game unchanged.
+  const bool swap_ctrl_alt = cmd_drag_enabled && !option_rotates;
   switch (ev.kind) {
     case EventKind::FocusLost: {
       const bool cancel = (state.battle_drag_mode != FormationDragMode::None) ||
@@ -247,11 +256,19 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
     case EventKind::KeyDown:
     case EventKind::KeyUp: {
       const bool down = (ev.kind == EventKind::KeyDown);
-      if (ev.scancode == kScancodeLCtrl) state.ctrl_left_down = down;
-      else if (ev.scancode == kScancodeRCtrl) state.ctrl_right_down = down;
-      else if (ev.scancode == kScancodeLAlt) state.alt_left_down = down;
-      else if (ev.scancode == kScancodeRAlt) state.alt_right_down = down;
-      else if (ev.scancode == kScancodeLGui) {
+      if (ev.scancode == kScancodeLCtrl) {
+        state.ctrl_left_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeLAlt;
+      } else if (ev.scancode == kScancodeRCtrl) {
+        state.ctrl_right_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeRAlt;
+      } else if (ev.scancode == kScancodeLAlt) {
+        state.alt_left_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeLCtrl;
+      } else if (ev.scancode == kScancodeRAlt) {
+        state.alt_right_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeRCtrl;
+      } else if (ev.scancode == kScancodeLGui) {
         state.cmd_left_down = down;
         if (cmd_drag_enabled) return true;
       } else if (ev.scancode == kScancodeRGui) {
@@ -328,7 +345,8 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
           state.battle_drag_rot_dx = 0.0f;
           return true;
         }
-        if (state.alt_down() || ev.mod_alt) {
+        if (state.rotate_mod_down(option_rotates) ||
+            (option_rotates ? ev.mod_alt : ev.mod_ctrl)) {
           state.battle_drag_mode = FormationDragMode::Rotate;
           state.battle_drag_release_pending = false;
           state.battle_drag_cancel_pending = false;
@@ -366,7 +384,8 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       if (state.battle_drag_mode != FormationDragMode::None) {
         ev.state &= ~kMouseMaskLeft;
         if (state.battle_drag_mode == FormationDragMode::Translate &&
-            (state.alt_down() || ev.mod_alt)) {
+            (state.rotate_mod_down(option_rotates) ||
+             (option_rotates ? ev.mod_alt : ev.mod_ctrl))) {
           state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel);
         }
       }

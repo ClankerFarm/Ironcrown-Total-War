@@ -1,0 +1,342 @@
+diff --git a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+--- a/src/runtime/gfx/metal_device.mm
++++ b/src/runtime/gfx/metal_device.mm
+@@ -1626,7 +1626,7 @@
+ 
+   void Present() override {
+     std::lock_guard<std::recursive_mutex> l(mu_);
+-    {
++    @autoreleasepool {
+       FirstScene();
+       EndBoostLate();
+       // The flight recorder (flight_recorder.h): the frame as shown and the
+@@ -6597,8 +6597,25 @@
+     uint8_t* cpu;
+   };
+   // A command buffer's per-draw memory: chunks used in turn.
++  // Cache `cpu` (`b.contents`) and `len` (`b.length`) once on creation inside an
++  // @autoreleasepool so Alloc() never calls -[MTLBuffer contents] (which under ARC
++  // calls objc_retainAutorelease on the render thread and pins 32 MB chunks forever).
++  struct ArenaChunk {
++    id<MTLBuffer> buf;
++    uint8_t* cpu = nullptr;
++    size_t len = 0;
++  };
++  static ArenaChunk MakeArenaChunk(id<MTLBuffer> b) {
++    ArenaChunk c;
++    c.buf = b;
++    @autoreleasepool {
++      c.cpu = static_cast<uint8_t*>(b.contents);
++      c.len = b.length;
++    }
++    return c;
++  }
+   struct Arena {
+-    std::vector<id<MTLBuffer>> chunks;
++    std::vector<ArenaChunk> chunks;
+     size_t chunk = 0, used = 0;
+   };
+   struct Read {
+@@ -7042,7 +7059,7 @@
+     for (const auto& [id, d] : depths_)
+       if (d.tex) depth += d.tex.allocatedSize;
+     for (const Arena& a : arenas_)
+-      for (id<MTLBuffer> b : a.chunks) draw += b.length;
++      for (const ArenaChunk& c : a.chunks) draw += c.len;
+     char buf[224];
+     std::snprintf(buf, sizeof buf, "textures %llu MB (%zu), targets %llu MB, depth %llu MB, draw data %llu MB",
+                   (unsigned long long)(tex >> 20), textures_.size(), (unsigned long long)(rt >> 20),
+@@ -7116,107 +7133,109 @@
+   }
+ 
+   void BeginFrame() {
+-    // (How long the render thread waits here for one of the frames in
+-    // flight to finish: for the perf line and for the frame log, whose
+-    // frame's recording starts when the first of its waits is over: a frame
+-    // a readback cut comes here again.)
+-    const uint64_t wait_t0 = perf_ || frame_log_ ? NowNs() : 0;
+-    dispatch_semaphore_wait(frames_free_, DISPATCH_TIME_FOREVER);
+-    if (wait_t0) {
+-      const uint64_t got = NowNs();
+-      const uint64_t waited = got - wait_t0;
+-      if (perf_) pc_.slot_wait_ns += waited;
+-      if (frame_log_) {
+-        FrameLogCounts& c = frame_log_counts_;
+-        c.slot_wait_ns += waited;
+-        if (c.begun_ns)
+-          c.later_wait_ns += waited;
+-        else
+-          c.begun_ns = got;
++    @autoreleasepool {
++      // (How long the render thread waits here for one of the frames in
++      // flight to finish: for the perf line and for the frame log, whose
++      // frame's recording starts when the first of its waits is over: a frame
++      // a readback cut comes here again.)
++      const uint64_t wait_t0 = perf_ || frame_log_ ? NowNs() : 0;
++      dispatch_semaphore_wait(frames_free_, DISPATCH_TIME_FOREVER);
++      if (wait_t0) {
++        const uint64_t got = NowNs();
++        const uint64_t waited = got - wait_t0;
++        if (perf_) pc_.slot_wait_ns += waited;
++        if (frame_log_) {
++          FrameLogCounts& c = frame_log_counts_;
++          c.slot_wait_ns += waited;
++          if (c.begun_ns)
++            c.later_wait_ns += waited;
++          else
++            c.begun_ns = got;
++        }
+       }
+-    }
+-    frame_first_pass_ = true;
+-    slot_ = (slot_ + 1) % kSlots;
+-    // The slot's last frame is done: a frame that took more (a level's
+-    // texture uploads: hundreds of MB, several times that with DXT decoded)
+-    // does not keep it. Two standard chunks stay; bigger ones go.
+-    Arena& arena = arenas_[slot_];
+-    std::erase_if(arena.chunks, [](id<MTLBuffer> b) { return b.length > kChunk; });
+-    if (arena.chunks.size() > kKeptChunks) arena.chunks.resize(kKeptChunks);
+-    arena.chunk = arena.used = 0;
+-    serial_++;
+-    frame_open_ = true;
+-    draw_serial_.store(serial_, std::memory_order_release);
+-    if (rt_) rt_->BeginFrame(serial_, CompletedSerial());
+-    if (shadow_masker_) {
+-      ShadowDiagLog(slot_);  // (before the scene reuses the slot)
+-      MlProbeLog(slot_);
+-      MlRetainContact(slot_);
+-      // The rays this slot's last frame traced (done now).
+-      auto* n = static_cast<uint32_t*>(shadow_counts_[slot_].contents);
+-      const uint32_t* ln = n + kLightCounts / 4;
+-      // (The share of the far light's rays that reached it: the bounce's
+-      // gate. No rays: nothing known lit.)
+-      sun_lit_share_ = n[0] ? float(n[0] - std::min(n[1], n[0])) / float(n[0]) : 0.0f;
+-      if (perf_) {
+-        pc_.shadow_rays += n[0];
+-        pc_.shadow_hits += n[1];
+-        pc_.shadow_retraced += n[2];
+-        pc_.shadow_cascade_lit += n[3];
+-        pc_.light_rays += ln[0];
+-        pc_.light_hits += ln[1];
+-        pc_.light_outside += ln[2];
+-        pc_.light_in_gap += ln[3];
+-        const uint32_t* sn = n + kLightSetCounts / 4;
+-        pc_.lset_rays += sn[0];
+-        pc_.lset_hits += sn[1];
+-        pc_.lset_capped += sn[2];
+-        pc_.lset_again += sn[3];
+-        const uint32_t* mn = n + kManyLightCounts / 4;
+-        pc_.ml_rays += mn[0];
+-        pc_.ml_blocked += mn[1];
+-        const uint32_t* on = n + kOcclusionCounts / 4;
+-        pc_.ao_rays += on[0];
+-        pc_.ao_blocked += on[1];
+-      }
+-      std::memset(n, 0, kShadowCountsSize);
+-    }
+-    if (reflector_) {
+-      // The reflections this slot's last frame traced (done now).
+-      auto* n = static_cast<RtReflectionCounts*>(refl_counts_[slot_].contents);
+-      // (Rays and fills and the march's: the pixels reflected, a frame.)
+-      refl_last_listed_ = uint64_t(n->traced) + n->filled + n->screen;
+-      if (perf_) {
+-        pc_.refl_rays += n->traced;
+-        pc_.refl_hits += n->hits;
+-        pc_.refl_misses += n->misses;
+-        pc_.refl_bare += n->bare;
+-        pc_.refl_distance += n->distance;
+-        pc_.refl_back += n->back;
+-        pc_.refl_back_captured += n->back_captured;
+-        pc_.refl_other_back += n->other_back;
+-        pc_.refl_filled += n->filled;
+-        pc_.refl_dense += n->dense;
+-        pc_.refl_screen += n->screen;
+-        pc_.refl_screen_mixed += n->screen_mixed;
++      frame_first_pass_ = true;
++      slot_ = (slot_ + 1) % kSlots;
++      // The slot's last frame is done: a frame that took more (a level's
++      // texture uploads: hundreds of MB, several times that with DXT decoded)
++      // does not keep it. Two standard chunks stay; bigger ones go.
++      Arena& arena = arenas_[slot_];
++      std::erase_if(arena.chunks, [](const ArenaChunk& c) { return c.len > kChunk; });
++      if (arena.chunks.size() > kKeptChunks) arena.chunks.resize(kKeptChunks);
++      arena.chunk = arena.used = 0;
++      serial_++;
++      frame_open_ = true;
++      draw_serial_.store(serial_, std::memory_order_release);
++      if (rt_) rt_->BeginFrame(serial_, CompletedSerial());
++      if (shadow_masker_) {
++        ShadowDiagLog(slot_);  // (before the scene reuses the slot)
++        MlProbeLog(slot_);
++        MlRetainContact(slot_);
++        // The rays this slot's last frame traced (done now).
++        auto* n = static_cast<uint32_t*>(shadow_counts_[slot_].contents);
++        const uint32_t* ln = n + kLightCounts / 4;
++        // (The share of the far light's rays that reached it: the bounce's
++        // gate. No rays: nothing known lit.)
++        sun_lit_share_ = n[0] ? float(n[0] - std::min(n[1], n[0])) / float(n[0]) : 0.0f;
++        if (perf_) {
++          pc_.shadow_rays += n[0];
++          pc_.shadow_hits += n[1];
++          pc_.shadow_retraced += n[2];
++          pc_.shadow_cascade_lit += n[3];
++          pc_.light_rays += ln[0];
++          pc_.light_hits += ln[1];
++          pc_.light_outside += ln[2];
++          pc_.light_in_gap += ln[3];
++          const uint32_t* sn = n + kLightSetCounts / 4;
++          pc_.lset_rays += sn[0];
++          pc_.lset_hits += sn[1];
++          pc_.lset_capped += sn[2];
++          pc_.lset_again += sn[3];
++          const uint32_t* mn = n + kManyLightCounts / 4;
++          pc_.ml_rays += mn[0];
++          pc_.ml_blocked += mn[1];
++          const uint32_t* on = n + kOcclusionCounts / 4;
++          pc_.ao_rays += on[0];
++          pc_.ao_blocked += on[1];
++        }
++        std::memset(n, 0, kShadowCountsSize);
+       }
+-      *n = RtReflectionCounts{};
+-    }
+-    if (denoiser_) {
+-      // The reactive pixels this slot's last frame counted (done now).
+-      auto* n = static_cast<uint32_t*>(dn_counts_[slot_].contents);
+-      if (perf_) pc_.dn_reactive += n[0];
+-      n[0] = 0;
++      if (reflector_) {
++        // The reflections this slot's last frame traced (done now).
++        auto* n = static_cast<RtReflectionCounts*>(refl_counts_[slot_].contents);
++        // (Rays and fills and the march's: the pixels reflected, a frame.)
++        refl_last_listed_ = uint64_t(n->traced) + n->filled + n->screen;
++        if (perf_) {
++          pc_.refl_rays += n->traced;
++          pc_.refl_hits += n->hits;
++          pc_.refl_misses += n->misses;
++          pc_.refl_bare += n->bare;
++          pc_.refl_distance += n->distance;
++          pc_.refl_back += n->back;
++          pc_.refl_back_captured += n->back_captured;
++          pc_.refl_other_back += n->other_back;
++          pc_.refl_filled += n->filled;
++          pc_.refl_dense += n->dense;
++          pc_.refl_screen += n->screen;
++          pc_.refl_screen_mixed += n->screen_mixed;
++        }
++        *n = RtReflectionCounts{};
++      }
++      if (denoiser_) {
++        // The reactive pixels this slot's last frame counted (done now).
++        auto* n = static_cast<uint32_t*>(dn_counts_[slot_].contents);
++        if (perf_) pc_.dn_reactive += n[0];
++        n[0] = 0;
++      }
++      for (auto& u : last_uniform_) u = {};
++      Rec([this] {
++        // Uploads run before the frame's draws: their command buffer is
++        // queued first.
++        upload_cb_ = [queue_ commandBuffer];
++        [upload_cb_ enqueue];
++        cmd_ = [queue_ commandBuffer];
++        [cmd_ enqueue];
++      });
+     }
+-    for (auto& u : last_uniform_) u = {};
+-    Rec([this] {
+-      // Uploads run before the frame's draws: their command buffer is
+-      // queued first.
+-      upload_cb_ = [queue_ commandBuffer];
+-      [upload_cb_ enqueue];
+-      cmd_ = [queue_ commandBuffer];
+-      [cmd_ enqueue];
+-    });
+   }
+ 
+   void EndFrame() {
+@@ -7226,8 +7245,8 @@
+     const Arena& a = arenas_[slot_];
+     size_t used = a.used, capacity = 0;
+     for (size_t i = 0; i < a.chunks.size(); i++) {
+-      capacity += a.chunks[i].length;
+-      if (i < a.chunk) used += a.chunks[i].length;
++      capacity += a.chunks[i].len;
++      if (i < a.chunk) used += a.chunks[i].len;
+     }
+     if (used * 4 > capacity * 3) {
+       bool none;
+@@ -7361,16 +7380,18 @@
+     }
+     for (int i = 0; i < n; i++)
+       dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+-        id<MTLBuffer> b = [dev newBufferWithLength:kChunk
+-                                           options:MTLResourceStorageModeShared |
+-                                                   MTLResourceCPUCacheModeWriteCombined];
+-        if (b) {
+-          volatile uint8_t* p = static_cast<uint8_t*>(b.contents);
+-          for (size_t o = 0; o < kChunk; o += 4096) p[o] = 0;
++        @autoreleasepool {
++          id<MTLBuffer> b = [dev newBufferWithLength:kChunk
++                                             options:MTLResourceStorageModeShared |
++                                                     MTLResourceCPUCacheModeWriteCombined];
++          if (b) {
++            volatile uint8_t* p = static_cast<uint8_t*>(b.contents);
++            for (size_t o = 0; o < kChunk; o += 4096) p[o] = 0;
++          }
++          std::lock_guard<std::mutex> l(pool->mu);
++          pool->pending--;
++          if (b) pool->ready.push_back(b);
+         }
+-        std::lock_guard<std::mutex> l(pool->mu);
+-        pool->pending--;
+-        if (b) pool->ready.push_back(b);
+       });
+   }
+ 
+@@ -7389,13 +7410,13 @@
+     Arena& a = arenas_[slot_];
+     for (;;) {
+       if (a.chunk < a.chunks.size()) {
+-        id<MTLBuffer> b = a.chunks[a.chunk];
++        const ArenaChunk& c = a.chunks[a.chunk];
+         size_t off = (a.used + align - 1) & ~(align - 1);
+-        if (off + bytes <= b.length) {
++        if (off + bytes <= c.len) {
+           a.used = off + bytes;
+-          return {b, off, static_cast<uint8_t*>(b.contents) + off};
++          return {c.buf, off, c.cpu + off};
+         }
+-        if (a.used == 0 && bytes > b.length) {  // too small for this one: replace it
++        if (a.used == 0 && bytes > c.len) {  // too small for this one: replace it
+           if (perf_) {
+             pc_.arena_buffers++;
+             pc_.arena_bytes += std::max(bytes, kChunk);
+@@ -7407,8 +7428,8 @@
+             if (fatal) FatalF("gfx: cannot allocate %zu bytes for draw data", bytes);
+             return {nil, 0, nullptr};
+           }
+-          Keep(a.chunks[a.chunk]);
+-          a.chunks[a.chunk] = big;
++          Keep(a.chunks[a.chunk].buf);
++          a.chunks[a.chunk] = MakeArenaChunk(big);
+           continue;
+         }
+         a.chunk++;
+@@ -7417,7 +7438,7 @@
+       }
+       if (id<MTLBuffer> ready = bytes <= kChunk ? TakeSpareChunk() : nil) {
+         if (perf_) pc_.arena_ahead++;
+-        a.chunks.push_back(ready);
++        a.chunks.push_back(MakeArenaChunk(ready));
+         continue;
+       }
+       if (perf_) {
+@@ -7431,7 +7452,7 @@
+         if (fatal) FatalF("gfx: cannot allocate %zu bytes for draw data", bytes);
+         return {nil, 0, nullptr};
+       }
+-      a.chunks.push_back(fresh);
++      a.chunks.push_back(MakeArenaChunk(fresh));
+     }
+   }
+ 

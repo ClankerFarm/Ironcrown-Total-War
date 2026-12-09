@@ -227,6 +227,20 @@ int main(int argc, char** argv) {
         mfmtw::qol::DiagLog("heartbeat", "alive fps=%.1f frame_ms=%.2f", fps, frame_ms);
       }
     }
+    {
+      static bool view_dist_patched = false;
+      if (!view_dist_patched && recomp::g_proc &&
+          recomp::g_proc->mem.IsCommitted(0x0133E6E0u)) {
+        view_dist_patched = true;
+        constexpr recomp::gaddr kUnitSpriteMaxDistVa = 0x0133E6E0u;
+        constexpr uint32_t kFloat400 = 0x43C80000u;
+        constexpr uint32_t kFloat2000 = 0x44FA0000u;
+        if (recomp::Rd32(kUnitSpriteMaxDistVa) == kFloat400) {
+          recomp::Wr32(kUnitSpriteMaxDistVa, kFloat2000);
+          mfmtw::qol::DiagLog("qol", "extended unit far-cull distance (400 -> 2000)");
+        }
+      }
+    }
     if (cfg.improved_camera) {
       static bool camera_patched = false;
       if (!camera_patched) {
@@ -249,12 +263,36 @@ int main(int argc, char** argv) {
           recomp::Wr32(kStratMaxZoomVa, kFloat100);
         }
         std::fprintf(stderr,
-                     "qol: improved camera applied (battle height 0.5..150, campaign max zoom 100)\n");
+                     "qol: improved camera applied (battle height 0.5..150, campaign max zoom 100, free battle camera)\n");
       }
     }
     if (recomp::g_proc) {
       constexpr recomp::gaddr kEventCutscenesVa = 0x01639F0Cu;
+      constexpr recomp::gaddr kRestrictCameraVa = 0x01639F0Fu;
+      constexpr recomp::gaddr kLiveBattleRestrictCameraVa = 0x0193D7B9u;
+      constexpr recomp::gaddr kCampaignPtrVa = 0x02C2BF9Cu;
+      constexpr uint32_t kCampaignRestrictCameraOff = 0x3CF8u;
       constexpr recomp::gaddr kUnlimitedMenVa = 0x02C6D85Bu;
+      if (cfg.improved_camera) {
+        if (recomp::g_proc->mem.IsCommitted(kRestrictCameraVa) &&
+            recomp::Rd8(kRestrictCameraVa) != 0) {
+          recomp::Wr8(kRestrictCameraVa, 0u);
+          mfmtw::qol::DiagLog("qol", "disabled battle camera restriction (free battle camera)");
+        }
+        if (recomp::g_proc->mem.IsCommitted(kLiveBattleRestrictCameraVa) &&
+            recomp::Rd8(kLiveBattleRestrictCameraVa) != 0) {
+          recomp::Wr8(kLiveBattleRestrictCameraVa, 0u);
+          mfmtw::qol::DiagLog("qol", "disabled live battle camera restriction (free battle camera)");
+        }
+        if (recomp::g_proc->mem.IsCommitted(kCampaignPtrVa)) {
+          const uint32_t camp = recomp::Rd32(kCampaignPtrVa);
+          if (camp != 0 && recomp::g_proc->mem.IsCommitted(camp + kCampaignRestrictCameraOff) &&
+              recomp::Rd8(camp + kCampaignRestrictCameraOff) != 0) {
+            recomp::Wr8(camp + kCampaignRestrictCameraOff, 0u);
+            mfmtw::qol::DiagLog("qol", "disabled campaign save battle camera restriction");
+          }
+        }
+      }
       if (cfg.no_event_cutscenes && recomp::g_proc->mem.IsCommitted(kEventCutscenesVa) &&
           recomp::Rd8(kEventCutscenesVa) != 0) {
         recomp::Wr8(kEventCutscenesVa, 0u);

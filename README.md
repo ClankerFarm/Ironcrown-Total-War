@@ -2,7 +2,7 @@
 
 **Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
 
-> **Release `0.3.0`.** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Release `0.3.1` (pre-release).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
 
 ## Why Ironcrown?
 
@@ -16,7 +16,7 @@ Large *Medieval II: Total War* total-conversion mods are built for the Windows v
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.3.0-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.3.1-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
    - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
    - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
@@ -42,7 +42,8 @@ Your engine, SDK cache, and settings live in `~/Library/Application Support/iron
 - **Night Attacks for Any General** toggle.
 
 ### Extra (Campaign & Battle QoL)
-- **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle, and hold `⌥` mid-drag while moving left/right to rotate the formation live.
+- **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle. Hold `⌃` and left-drag to rotate a formation in place, or hold `⌃` mid-drag while moving left/right to turn it live. The **Rotate with ⌥ Option** sub-option makes `⌥` the rotate key instead and leaves `⌃` as the game's normal Control.
+- **Solid Formation Preview:** Optionally, the formation preview you see at a moving unit's destination while holding `Space` is drawn steady (no blinking), larger and in vivid magenta, clear over any terrain.
 - **360° Campaign Camera:** Freely rotate the campaign map camera.
 - **Battle Camera Q / E:** Q and E rotate the battle camera, and with WASD Camera on, A and D move it left and right.
 - **Run by Default:** Right-click move orders in battle make units run; hold `⌃ Control` while right-clicking to walk.
