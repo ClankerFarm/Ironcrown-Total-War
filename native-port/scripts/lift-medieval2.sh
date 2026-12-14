@@ -86,10 +86,10 @@ python3 -I "$PE_SYMBOLS_PY" "$GAME_EXE" --out "$SYMBOLS"
 [[ -f "$SYMBOLS/functions.tsv" ]] || printf 'entry\tmin\tmax\tchunks\tthunk\tnoreturn\tcallconv\tname\n' > "$SYMBOLS/functions.tsv"
 [[ -f "$SYMBOLS/jumptables.tsv" ]] || printf 'va\ttargets\n' > "$SYMBOLS/jumptables.tsv"
 printf '%s\n' 'replace 00D279B0' 'replace 008969B0' 'replace 00B56E70' 'replace 00C3CE50' 'replace 00C35210' 'replace 005E46C0' > "$OUT/lifter.manifest"
-printf '%s\n' 'replace 00599530' 'replace 00467C10' 'replace 00C357C0' \
+printf '%s\n' 'replace 00599530' 'replace 00C357C0' \
   'replace 004679C0' 'replace 004CB6F0' 'replace 004CB730' 'replace 0098DBA0' 'replace 0098C800' >> "$OUT/lifter.manifest"
 printf '%s\n' 'replace 00614840' 'replace 00718380' 'replace 00717E00' \
-  'replace 00717F70' 'replace 004BFF50' 'replace 004CCA50' 'replace 00595490' \
+  'replace 00717F70' 'replace 004BFF50' 'replace 00595490' \
   'replace 00C3AC70' 'replace 00C3D290' 'replace 00C1DD20' 'replace 00C3A850' \
   'replace 00B6BA50' 'replace 00B77D70' 'replace 00B77A40' \
   'replace 0097E890' 'replace 0097FA90' 'replace 0098E0B0' \
@@ -330,6 +330,11 @@ if [[ -n "$ONLY_ROOTS" ]]; then
       [[ -n "$table_va" ]] && ONLY_ROOTS+=",$table_va"
     done < <(python3 -I "$REPO_ROOT/native-port/scripts/pointer-run-roots.py" "$GAME_EXE" --stats)
   fi
+  if [[ "${MFMTW_EXE_PROLOG_ROOTS:-1}" == "1" ]]; then
+    while IFS= read -r prolog_va; do
+      [[ -n "$prolog_va" ]] && ONLY_ROOTS+=",$prolog_va"
+    done < <(python3 -I "$REPO_ROOT/native-port/scripts/exe-prolog-roots.py" "$GAME_EXE" --stats)
+  fi
 fi
 
 MODULE_ARGS=()
@@ -360,9 +365,9 @@ for module in ${LIFT_MODULES:-}; do
     while IFS= read -r reloc_va; do
       [[ -n "$reloc_va" ]] && ONLY_ROOTS+=",$reloc_va"
     done < <(python3 -I "$REPO_ROOT/native-port/scripts/dll-reloc-code-roots.py" "$module_path" --stats)
-    # MSVCR71 and Granny2 index `jmp [reg*4+table]` jump tables the lifter
-    # cannot bound; root those targets as well.
-    if [[ "$module" == "msvcr71.dll" || "$module" == "granny2.dll" ]]; then
+    # MSVCR71, MSVCP71, and Granny2 index `jmp [reg*4+table]` jump tables the
+    # lifter cannot bound; root those targets as well.
+    if [[ "$module" == "msvcr71.dll" || "$module" == "msvcp71.dll" || "$module" == "granny2.dll" ]]; then
       while IFS= read -r table_va; do
         [[ -n "$table_va" ]] && ONLY_ROOTS+=",$table_va"
       done < <(python3 -I "$REPO_ROOT/native-port/scripts/dll-jumptable-roots.py" "$module_path" --stats)
@@ -397,8 +402,9 @@ done < "$DISCOVERED_CALLBACK_ROOTS"
 
 LIFT_ARGS=()
 if [[ -n "$ONLY_ROOTS" ]]; then
-  ONLY_ROOTS="$(printf '%s' "$ONLY_ROOTS" | awk -v RS=',' '!seen[$0]++ { printf "%s%s", sep, $0; sep="," }')"
-  LIFT_ARGS+=(--only "$ONLY_ROOTS")
+  ONLY_ROOTS_FILE="$OUT/only-roots.txt"
+  printf '%s' "$ONLY_ROOTS" | awk -v RS=',' 'NF && !seen[$0]++ { print $0 }' > "$ONLY_ROOTS_FILE"
+  LIFT_ARGS+=(--only-file "$ONLY_ROOTS_FILE")
 fi
 
 if [[ -z "$RECOMP_LIFT_BIN" ]]; then

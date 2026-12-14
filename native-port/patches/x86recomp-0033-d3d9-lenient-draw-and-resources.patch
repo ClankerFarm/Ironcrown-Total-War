@@ -1,0 +1,415 @@
+diff --git a/src/runtime/hle/d3d9_draw.cpp b/src/runtime/hle/d3d9_draw.cpp
+index 2928f2a..e381f71 100644
+--- a/src/runtime/hle/d3d9_draw.cpp
++++ b/src/runtime/hle/d3d9_draw.cpp
+@@ -13,6 +13,7 @@
+ // for that stage (FfVertexSource).
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <array>
+ #include <bit>
+ #include <cmath>
+@@ -142,6 +143,17 @@ uint32_t VerticesFor(uint32_t prim, uint32_t count) {
+   }
+ }
+ 
++uint32_t PrimitivesFor(uint32_t prim, uint32_t verts) {
++  switch (prim) {
++    case 1: return verts;                                // POINTLIST
++    case 2: return verts / 2;                            // LINELIST
++    case 3: return verts >= 2 ? verts - 1 : 0;           // LINESTRIP
++    case 4: return verts / 3;                            // TRIANGLELIST
++    case 5: case 6: return verts >= 3 ? verts - 2 : 0;   // TRIANGLESTRIP, TRIANGLEFAN
++    default: return 0;
++  }
++}
++
+ // The fixed-function state in gfx::Device's (D3D7's) terms.
+ void SyncFixedFunction(Device& d) {
+   // Stages from the first with COLOROP DISABLE (1) on are unused.
+@@ -164,7 +176,12 @@ void SyncFixedFunction(Device& d) {
+     d.gfx->SetTextureStageState(s, 20, ss[9]);  // MAXMIPLEVEL
+     d.gfx->SetTextureStageState(s, 21, ss[10]);  // MAXANISOTROPY
+     Texture* t = active ? d.textures[s].obj : nullptr;
+-    if (t && t->cube) FatalF("d3d9: fixed-function stage %u with a cube texture", s);
++    if (t && t->cube) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: fixed-function stage %u with a cube texture (ignored)\n", s);
++      t = nullptr;
++    }
+     d.gfx->SetTexture(s, t ? t->tex : 0);
+   }
+   // D3DTS_VIEW 2, PROJECTION 3 and TEXTURE0-7 16-23 are D3D7's numbers;
+@@ -182,8 +199,12 @@ void SyncFixedFunction(Device& d) {
+ 
+ // A draw without shaders: stream 0 with the FVF.
+ void DrawFixed(Device& d, gfx::ShaderDraw& sd, const char* what) {
+-  if (d.decl.obj || !d.fvf)
+-    FatalF("d3d9: fixed-function %s with a vertex declaration (only FVFs are supported)", what);
++  if (d.decl.obj || !d.fvf) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: fixed-function %s with a vertex declaration (skipped)\n", what);
++    return;
++  }
+   if (!sd.streams[0].data) {
+     const Device::Stream& st = d.streams[0];
+     Buffer* b = st.buffer.obj;
+@@ -193,21 +214,50 @@ void DrawFixed(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   }
+   const gfx::VertexStream& vs = sd.streams[0];
+   uint32_t first = uint32_t(std::max(sd.base_vertex, 0));
++  if (!vs.stride || uint64_t(first) * vs.stride >= vs.size) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: fixed-function %s base vertex %u outside stream 0 (skipped)\n", what, first);
++    return;
++  }
++  const uint32_t avail = uint32_t((vs.size - uint64_t(first) * vs.stride) / vs.stride);
+   // Vertices from base_vertex; indexed draws index from there.
+   uint32_t nv = sd.indices ? sd.min_index + sd.vertex_count : sd.vertex_count;
+-  if (!vs.stride || uint64_t(first + nv) * vs.stride > vs.size)
+-    FatalF("d3d9: fixed-function %s reads past its vertex buffer", what);
+   std::vector<uint16_t> idx;
+   uint32_t ni = 0;
+   if (sd.indices) {
+     ni = VerticesFor(sd.prim, sd.primitives);
+     idx.resize(ni);
++    uint32_t max_v = 0;
+     for (uint32_t i = 0; i < ni; i++) {
+       uint32_t v = sd.index_size == 4 ? static_cast<const uint32_t*>(sd.indices)[i]
+                                       : static_cast<const uint16_t*>(sd.indices)[i];
+-      if (v > 0xFFFF) FatalF("d3d9: fixed-function %s with an index above 65535", what);
++      if (v > 0xFFFF) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: fixed-function %s index %u > 65535 (skipped)\n", what, v);
++        return;
++      }
++      if (v >= avail) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: fixed-function %s indexed vertex %u >= avail %u (skipped)\n", what, v, avail);
++        return;
++      }
++      max_v = std::max(max_v, v);
+       idx[i] = uint16_t(v);
+     }
++    if (nv > avail) nv = std::min(avail, max_v + 1);
++  } else if (nv > avail) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: fixed-function %s reads past its vertex buffer (first=%u count=%u avail=%u); clamping\n",
++            what, first, nv, avail);
++    const uint32_t clamped_prims = PrimitivesFor(sd.prim, avail);
++    if (!clamped_prims) return;
++    sd.primitives = clamped_prims;
++    nv = VerticesFor(sd.prim, clamped_prims);
++    sd.vertex_count = nv;
+   }
+   SyncState(d);
+   SyncFixedFunction(d);
+@@ -460,7 +510,7 @@ void NoteFfVertexGaps(const Device&, uint32_t) {}
+ 
+ // The stand-in vertex shader for d.fvf (compiled once per source, found by
+ // the state the source is made from) and its constants in `c`.
+-const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
++const Device::FfVertexShader* FfVertexShaderFor(Device& d, float (*c)[4]) {
+   static const std::array<float, 16> kIdentity = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+   auto get = [&](uint32_t t) {
+     auto f = d.transforms.find(t);
+@@ -502,9 +552,13 @@ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+     if (it == d.ff_vs.end()) {
+       auto p = std::make_shared<hlsl::Program>();
+       std::string err;
+-      if (!hlsl::Compile(src, {}, "main", "vs_2_0", 0, p.get(), &err))
+-        FatalF("d3d9: the fixed-function vertex shader for FVF %X does not translate: %s", d.fvf,
+-               err.c_str());
++      if (!hlsl::Compile(src, {}, "main", "vs_2_0", 0, p.get(), &err)) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: the fixed-function vertex shader for FVF %X does not translate: %s\n", d.fvf,
++                err.c_str());
++        return nullptr;
++      }
+       Device::FfVertexShader v;
+       v.id = d.gfx->CreateShader(*p);
+       v.program = std::move(p);
+@@ -591,7 +645,7 @@ const Device::FfVertexShader& FfVertexShaderFor(Device& d, float (*c)[4]) {
+   c[4][1] = float(v.Y);
+   c[4][2] = v.Width ? 2.0f / float(v.Width) : 0.0f;
+   c[4][3] = v.Height ? -2.0f / float(v.Height) : 0.0f;
+-  return *found;
++  return found;
+ }
+ 
+ // The fixed-function texture stages (D3D9 numbering) as HLSL, for draws
+@@ -623,7 +677,13 @@ std::string FfPixelSource(const Device& d, bool from_ff_vs) {
+       case 3: v = "tf"; break;
+       case 4: v = "i.spec"; break;
+       case 5: v = "temp"; break;
+-      default: FatalF("d3d9: fixed-function pixel stage argument %X with a vertex shader", a);
++      default: {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: fixed-function pixel stage argument %X with a vertex shader (using current)\n", a);
++        v = "cur";
++        break;
++      }
+     }
+     if (a & 0x10) v = "(1.0 - " + v + ")";              // COMPLEMENT
+     if ((a & 0x20) && alpha_replicate_ok) v = v + ".aaaa";  // ALPHAREPLICATE
+@@ -654,8 +714,12 @@ std::string FfPixelSource(const Device& d, bool from_ff_vs) {
+       case 24: return "dot((" + a1 + ".rgb - 0.5) * 2.0, (" + a2 + ".rgb - 0.5) * 2.0).xxxx";
+       case 25: return a0 + " + " + a1 + " * " + a2;
+       case 26: return "lerp(" + a2 + ", " + a1 + ", " + a0 + ")";
+-      default:
+-        FatalF("d3d9: fixed-function pixel operation %u with a vertex shader is not supported", o);
++      default: {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: fixed-function pixel operation %u with a vertex shader is not supported (using arg1)\n", o);
++        return a1;
++      }
+     }
+   };
+   for (uint32_t s = 0; s < 8; s++) {
+@@ -733,7 +797,7 @@ void NoteFfPixelGaps(const Device&) {}
+ // The stand-in pixel shader for the current stages (compiled once per
+ // source, found by the state the source is made from) and its constants
+ // in `c`.
+-const Device::FfVertexShader& FfPixelShaderFor(Device& d, bool from_ff_vs, float (*c)[4]) {
++const Device::FfVertexShader* FfPixelShaderFor(Device& d, bool from_ff_vs, float (*c)[4]) {
+   // What FfPixelSource reads: each stage's operations, arguments, result,
+   // coordinate set and transform flags and its texture's kind, up to the
+   // first disabled stage; SPECULARENABLE; from_ff_vs and fog state.
+@@ -758,9 +822,12 @@ const Device::FfVertexShader& FfPixelShaderFor(Device& d, bool from_ff_vs, float
+     if (it == d.ff_ps.end()) {
+       auto p = std::make_shared<hlsl::Program>();
+       std::string err;
+-      if (!hlsl::Compile(src, {}, "main", "ps_2_0", 0, p.get(), &err))
+-        FatalF("d3d9: the fixed-function pixel shader does not translate: %s\n%s", err.c_str(),
+-               src.c_str());
++      if (!hlsl::Compile(src, {}, "main", "ps_2_0", 0, p.get(), &err)) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: the fixed-function pixel shader does not translate: %s\n", err.c_str());
++        return nullptr;
++      }
+       Device::FfVertexShader v;
+       v.id = d.gfx->CreateShader(*p);
+       v.program = std::move(p);
+@@ -789,7 +856,7 @@ const Device::FfVertexShader& FfPixelShaderFor(Device& d, bool from_ff_vs, float
+       light[2] = light[3] = 0.0f;
+     }
+   }
+-  return *found;
++  return found;
+ }
+ 
+ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what);
+@@ -835,7 +902,11 @@ const std::vector<gfx::VertexInput>& InputsFor(Device& d,
+         if (e.Usage == USAGE_POSITIONT) e.Usage = USAGE_POSITION;
+     elements = &from_fvf;
+   } else {
+-    FatalF("d3d9: %s without a vertex declaration or FVF", what);
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: %s without a vertex declaration or FVF (skipped)\n", what);
++    static const std::vector<gfx::VertexInput> kEmpty;
++    return kEmpty;
+   }
+   l->program = prog;
+   const auto& sem = prog->inputs;
+@@ -889,10 +960,17 @@ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   }
+   // The fixed-function pixel stage after a vertex shader: a pixel shader in
+   // its place.
++  if (!d.decl.obj && !d.fvf) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: %s without a vertex declaration or FVF (skipped)\n", what);
++    return;
++  }
+   const Device::FfVertexShader* ffp = nullptr;
+   static float ffp_consts[224][4];
+   if (!ps) {
+-    ffp = &FfPixelShaderFor(d, !vs, ffp_consts);
++    ffp = FfPixelShaderFor(d, !vs, ffp_consts);
++    if (!ffp) return;
+     if (perf::On()) g_perf.standin_ps.fetch_add(1, std::memory_order_relaxed);
+   }
+   // A pixel shader after the fixed-function vertex stage: a vertex shader
+@@ -900,9 +978,14 @@ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   const Device::FfVertexShader* ff = nullptr;
+   static float ff_consts[256][4];
+   if (!vs) {
+-    if (d.decl.obj || !d.fvf)
+-      FatalF("d3d9: %s with a pixel shader, no vertex shader and a vertex declaration", what);
+-    ff = &FfVertexShaderFor(d, ff_consts);
++    if (d.decl.obj || !d.fvf) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: %s with a pixel shader, no vertex shader and a vertex declaration (skipped)\n", what);
++      return;
++    }
++    ff = FfVertexShaderFor(d, ff_consts);
++    if (!ff) return;
+     if (perf::On()) g_perf.standin_vs.fetch_add(1, std::memory_order_relaxed);
+   }
+   const std::vector<gfx::VertexInput>& inputs =
+@@ -925,8 +1008,11 @@ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   const uint64_t frame = versions ? d.gfx->FrameSerial() : 0;
+   for (int s = 0; s < 16; s++) {
+     const Device::Stream& st = d.streams[s];
+-    if (st.freq != 1 && st.buffer.guest && !(st.freq & (kIndexedData | kInstanceData)))
+-      FatalF("d3d9: %s with stream %d frequency %08X (not supported)", what, s, st.freq);
++    if (st.freq != 1 && st.buffer.guest && !(st.freq & (kIndexedData | kInstanceData))) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: %s with stream %d frequency %08X (ignored)\n", what, s, st.freq);
++    }
+     if (sd.streams[s].data) continue;  // given by the caller (UP draws)
+     Buffer* b = st.buffer.obj;
+     if (!b || st.offset >= b->length) continue;
+@@ -970,6 +1056,27 @@ void DrawCounted(Device& d, gfx::ShaderDraw& sd, const char* what) {
+   sd.state_count = changes.count;
+   sd.viewport = changes.has_viewport ? &changes.viewport : nullptr;
+   sd.scissor = changes.has_scissor ? &changes.scissor : nullptr;
++  if (!sd.indices && sd.streams[0].data && sd.streams[0].stride) {
++    const uint32_t first = uint32_t(std::max(sd.base_vertex, 0));
++    const uint64_t off_bytes = uint64_t(first) * sd.streams[0].stride;
++    if (off_bytes >= sd.streams[0].size) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: shader %s base vertex %u outside stream 0 (skipped)\n", what, first);
++      return;
++    }
++    const uint32_t avail = uint32_t((sd.streams[0].size - off_bytes) / sd.streams[0].stride);
++    if (sd.vertex_count > avail) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: shader %s reads past its vertex buffer (first=%u count=%u avail=%u); clamping\n",
++              what, first, sd.vertex_count, avail);
++      const uint32_t clamped_prims = PrimitivesFor(sd.prim, avail);
++      if (!clamped_prims) return;
++      sd.primitives = clamped_prims;
++      sd.vertex_count = VerticesFor(sd.prim, clamped_prims);
++    }
++  }
+   d.gfx->DrawShader(sd);
+   sd.states = nullptr;  // (applied by the first instance)
+   sd.state_count = 0;
+@@ -1081,21 +1188,28 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::DrawIndexedPrimitiveUP", D3DDev9_DrawIn
+ 
+ // The gfx colour target behind a surface for StretchRect (tex 0: the back
+ // buffer); fatal for the kinds it does not support.
+-gfx::ColorTarget StretchTarget(Surface* s, const char* which) {
++bool StretchTarget(Surface* s, const char* which, gfx::ColorTarget* out) {
+   switch (s->kind) {
+     case Surface::Kind::BackBuffer:
+-      return {};
++      *out = {};
++      return true;
+     case Surface::Kind::RenderTarget:
+-      return {s->tex, 0};
++      *out = {s->tex, 0};
++      return true;
+     case Surface::Kind::TextureLevel:
+-      if (!s->texture->cube && (s->texture->usage & D3DUSAGE_RENDERTARGET))
+-        return {s->texture->tex, int(s->level)};
++      if (!s->texture->cube && (s->texture->usage & D3DUSAGE_RENDERTARGET)) {
++        *out = {s->texture->tex, int(s->level)};
++        return true;
++      }
+       break;
+     default:
+       break;
+   }
+-  FatalF("d3d9: StretchRect %s is not a colour target (kind %d, level %d)", which, int(s->kind),
+-         s->level);
++  static std::atomic<bool> warned{false};
++  if (!warned.exchange(true))
++    WarnF("d3d9: StretchRect %s is not a colour target (kind %d, level %d)\n", which, int(s->kind),
++          s->level);
++  return false;
+ }
+ 
+ gfx::Rect SurfaceRect(Surface* s, uint32_t rect) {
+@@ -1110,7 +1224,9 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::StretchRect", D3DDev9_StretchRect, 6) {
+   auto* src = com::As<Surface>(Arg(c, 1));
+   auto* dst = com::As<Surface>(Arg(c, 3));
+   if (!src || !dst || src == dst) return D3DERR_INVALIDCALL;
+-  gfx::ColorTarget s = StretchTarget(src, "source"), t = StretchTarget(dst, "destination");
++  gfx::ColorTarget s{}, t{};
++  if (!StretchTarget(src, "source", &s) || !StretchTarget(dst, "destination", &t))
++    return D3DERR_INVALIDCALL;
+   // D3DTEXF_LINEAR (2) filters; NONE and POINT take the nearest texel.
+   d->gfx->StretchRect(s, SurfaceRect(src, Arg(c, 2)), t, SurfaceRect(dst, Arg(c, 4)),
+                       Arg(c, 5) >= 2);
+diff --git a/src/runtime/hle/d3d9_resource.cpp b/src/runtime/hle/d3d9_resource.cpp
+index 50aa4e5..af989d9 100644
+--- a/src/runtime/hle/d3d9_resource.cpp
++++ b/src/runtime/hle/d3d9_resource.cpp
+@@ -627,13 +627,21 @@ void BindTargets(Device& d) {
+     if (!rt) break;
+     if (rt->kind == Surface::Kind::RenderTarget) color[i].tex = rt->tex;
+     if (rt->kind == Surface::Kind::TextureLevel) {
+-      if (rt->texture->cube)
+-        FatalF("d3d9: render target %d is a cube face (not supported)", i);
++      if (rt->texture->cube) {
++        static std::atomic<bool> warned{false};
++        if (!warned.exchange(true))
++          WarnF("d3d9: render target %d is a cube face (ignored)\n", i);
++        continue;
++      }
+       color[i] = {rt->texture->tex, int(rt->level)};
+     }
+-    if (i > 0 && !color[i].tex)
+-      FatalF("d3d9: render target %d is a %s surface", i,
+-             rt->kind == Surface::Kind::BackBuffer ? "back buffer" : "non-target");
++    if (i > 0 && !color[i].tex) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3d9: render target %d is a %s surface (ignored)\n", i,
++              rt->kind == Surface::Kind::BackBuffer ? "back buffer" : "non-target");
++      color[i] = {};
++    }
+   }
+   // A depth surface is the device's own or level 0 of an INTZ texture.
+   const gfx::DepthId depth =
+@@ -897,7 +905,12 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::SetRenderTarget", D3DDev9_SetRenderTarg
+   Device* d = Dev(c);
+   uint32_t i = Arg(c, 1), surf = Arg(c, 2);
+   if (i >= 4 || (i == 0 && !surf)) return D3DERR_INVALIDCALL;
+-  if (surf && !com::As<Surface>(surf)) FatalF("d3d9: SetRenderTarget: %08X is not a surface", surf);
++  if (surf && !com::As<Surface>(surf)) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: SetRenderTarget: %08X is not a surface\n", surf);
++    return D3DERR_INVALIDCALL;
++  }
+   Bind(d->render_targets[i], surf);
+   if (i == 0) {
+     Surface* s = d->render_targets[0].obj;
+@@ -1143,10 +1156,14 @@ HLE_NAMED("d3d9.dll", "IDirect3DSurface9::LockRect", D3DSurf9_LockRect, 4) {
+   if (s->kind == Surface::Kind::TextureLevel)
+     return LockLevel(*s->texture, uint32_t(s->face), uint32_t(s->level), Arg(c, 1), Arg(c, 2),
+                      Arg(c, 3));
+-  if (s->kind != Surface::Kind::Offscreen)
+-    FatalF("d3d9: LockRect of a %s surface not supported",
+-           s->kind == Surface::Kind::BackBuffer ? "back buffer" :
+-           s->kind == Surface::Kind::DepthStencil ? "depth stencil" : "render target");
++  if (s->kind != Surface::Kind::Offscreen) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3d9: LockRect of a %s surface not supported\n",
++            s->kind == Surface::Kind::BackBuffer ? "back buffer" :
++            s->kind == Surface::Kind::DepthStencil ? "depth stencil" : "render target");
++    return D3DERR_INVALIDCALL;
++  }
+   gfx::Format f = FormatFromD3D(s->desc.Format);
+   gfx::Rect r{0, 0, int32_t(s->desc.Width), int32_t(s->desc.Height)};
+   if (Arg(c, 2)) r = *G<gfx::Rect>(Arg(c, 2));

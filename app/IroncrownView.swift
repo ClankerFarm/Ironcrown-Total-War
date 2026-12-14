@@ -53,6 +53,18 @@ struct IroncrownView: View {
                 selectedTab = 3
             }
         }
+        .alert("Mod Requires Extended Mode", isPresented: $vm.pendingExtendedModeConfirmation) {
+            Button("Switch to Extended Mode & Play") {
+                vm.switchToExtendedModeAndLaunch()
+            }
+            Button("Try Standard Mode Anyway") {
+                vm.launchGame(bypassCompatibilityPrompt: true)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            let details = vm.activeModCompatibility?.reasons.map { "• \($0)" }.joined(separator: "\n") ?? ""
+            Text("This mod goes beyond verified Standard Mode compatibility:\n\n\(details)\n\nSwitching to Extended / Experimental Mode ('On Your Own') enables binary limit extenders (>31 factions, >7 cultures, >500 units, >199 regions) and best-effort launch, but unsupported mod features or M2TWEOP scripts may still misbehave or crash.")
+        }
     }
 
     private var headerBar: some View {
@@ -282,10 +294,43 @@ struct IroncrownView: View {
                                 Divider()
                                 estwAddOns
                             }
+                            if let report = vm.activeModCompatibility {
+                                Divider()
+                                modCompatibilityCard(report)
+                            }
                         } else {
                             Text("Launching base Medieval II: Total War (no mod).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                        }
+                        Divider()
+                        HStack {
+                            Text("Engine Mode:")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 96, alignment: .leading)
+                            Picker("", selection: $vm.settings.compatibilityMode) {
+                                ForEach(CompatibilityModeOption.allCases) { opt in
+                                    Text(opt.label).tag(opt)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                        }
+                        if vm.settings.compatibilityMode == .standard {
+                            Text("Standard Mode: Hardened native engine for Vanilla and standard mods (≤31 factions, ≤7 cultures, ≤10 religions, ≤500 units, ≤199 regions, no M2TWEOP DLLs).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text("Extended / Experimental Mode ('On Your Own'): Enables engine limit extenders (>31 factions, >7 cultures, >500 units, >199 regions) and best-effort launch of M2TWEOP mods. Windows DLLs and EOP Lua scripts cannot run on macOS — experimental mods may misbehave or crash.")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -439,10 +484,6 @@ struct IroncrownView: View {
                 GroupBox("Campaign") {
                     VStack(alignment: .leading, spacing: 8) {
                         Toggle("Unit Health Bars", isOn: $vm.settings.unitHealthBars)
-                        Toggle("Fast AI Turns", isOn: $vm.settings.fastCampaignTurns)
-                        Text("Skips the camera follow for routine AI movement during the end turn and keeps actions against you visible.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Toggle("No Fog in Owned Territory", isOn: $vm.settings.ownedTerritoryVision)
                         Text("Keeps every region whose settlement you control fully visible. Capturing a settlement lifts fog across its region; losing it restores fog.")
                             .font(.caption)
@@ -953,5 +994,56 @@ struct IroncrownView: View {
         Label(label, systemImage: ok ? "checkmark.circle.fill" : "xmark.circle")
             .font(.caption)
             .foregroundStyle(ok ? .green : .secondary)
+    }
+
+    @ViewBuilder
+    private func modCompatibilityCard(_ report: ModCompatibilityReport) -> some View {
+        let icon: String = {
+            switch report.tier {
+            case .standard: return "checkmark.shield.fill"
+            case .requiresExtended: return "exclamationmark.triangle.fill"
+            case .experimentalEop: return "exclamationmark.octagon.fill"
+            }
+        }()
+        let tint: Color = {
+            switch report.tier {
+            case .standard: return .green
+            case .requiresExtended: return .yellow
+            case .experimentalEop: return .orange
+            }
+        }()
+        let title: String = {
+            switch report.tier {
+            case .standard: return "Standard Compatible"
+            case .requiresExtended: return "Requires Extended Mode"
+            case .experimentalEop: return "M2TWEOP / Windows DLLs Detected (Experimental)"
+            }
+        }()
+
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Label(title, systemImage: icon)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Spacer()
+                if report.requiresExtendedMode && vm.settings.compatibilityMode == .standard {
+                    Button("Use Extended Mode") {
+                        vm.settings.compatibilityMode = .extended
+                    }
+                    .controlSize(.mini)
+                }
+            }
+            Text(report.statsSummary)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+            ForEach(report.reasons, id: \.self) { reason in
+                Text("• \(reason)")
+                    .font(.caption2)
+                    .foregroundStyle(tint)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
     }
 }

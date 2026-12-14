@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Print relocated function-start targets stored in non-executable PE32 data.
+"""Print relocated code targets stored in non-executable PE32 data.
 
 DLLs with relocations (granny2.dll, msvcr71.dll, msvcp71.dll) record every
-absolute code pointer stored in .data / .rdata (for example dispatch tables
-and function-pointer globals) in the PE base relocation directory. Walking
+absolute code pointer stored in .data / .rdata (for example vtables,
+function-pointer tables, SEH scope-table filters/handlers/__finally blocks,
+and unpadded CRT/STL methods) in the PE base relocation directory. Walking
 IMAGE_DIRECTORY_ENTRY_BASERELOC for IMAGE_REL_BASED_HIGHLOW entries whose site
-lies in a non-executable section and whose 32-bit target is a strict function
-start in a file-backed executable section surfaces those indirect call targets
+lies in a non-executable section and whose 32-bit target lies in a file-backed
+executable section surfaces those linker-verified indirect call/branch targets
 without guessing.
 
 usage: dll-reloc-code-roots.py <PE image> [--stats]
@@ -54,17 +55,9 @@ def main() -> None:
                 return raw_offset + va - start, executable
         return None, False
 
-    def is_function_start(va: int) -> bool:
-        for start, end, raw_offset, executable in sections:
-            if executable and start + 3 <= va < end:
-                o = raw_offset + va - start
-                return (
-                    va % 16 == 0
-                    or data[o - 1] in (0xCC, 0x90, 0xC3)
-                    or data[o - 3] == 0xC2
-                    or data[o : o + 2] == b"\xFF\x25"
-                )
-        return False
+    def is_executable(va: int) -> bool:
+        _, target_exec = locate(va, 1)
+        return target_exec
 
     roots, sites = [], 0
     if reloc_rva and reloc_size:
@@ -85,7 +78,7 @@ def main() -> None:
                     if site_off is None or site_exec:
                         continue
                     target_va, = struct.unpack_from("<I", data, site_off)
-                    if is_function_start(target_va):
+                    if is_executable(target_va):
                         sites += 1
                         roots.append(target_va)
                 pos += block_size

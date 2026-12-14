@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.3.1"
+    static let defaultVersion = "0.3.2"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -318,9 +318,217 @@ enum LaunchModeOption: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum CompatibilityModeOption: String, Codable, CaseIterable, Identifiable {
+    case standard = "standard"
+    case extended = "extended"
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .standard: return "Standard (Verified)"
+        case .extended: return "Extended (Experimental)"
+        }
+    }
+}
+
+enum ModCompatibilityTier: Equatable {
+    case standard
+    case requiresExtended
+    case experimentalEop
+}
+
+struct ModCompatibilityReport: Equatable {
+    let modDir: String
+    let factionsCount: Int?
+    let culturesCount: Int?
+    let religionsCount: Int?
+    let unitsCount: Int?
+    let regionsCount: Int?
+    let detectedEopArtifacts: [String]
+    let reasons: [String]
+    let tier: ModCompatibilityTier
+
+    var requiresExtendedMode: Bool { tier != .standard }
+
+    var statsSummary: String {
+        var parts: [String] = []
+        if let f = factionsCount { parts.append("\(f) factions") }
+        if let c = culturesCount { parts.append("\(c) cultures") }
+        if let r = religionsCount { parts.append("\(r) religions") }
+        if let u = unitsCount { parts.append("\(u) units") }
+        if let reg = regionsCount { parts.append("\(reg) regions") }
+        return parts.isEmpty ? "Standard Medieval II mod structure" : parts.joined(separator: " · ")
+    }
+}
+
+enum ModCompatibilityAnalyzer {
+    private static func stripComment(_ line: String) -> String {
+        let s = line.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func readLines(_ url: URL) -> [String]? {
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return nil
+        }
+        return text.components(separatedBy: .newlines)
+    }
+
+    private static func countPrefix(_ lines: [String], keyword: String) -> Int {
+        var count = 0
+        for raw in lines {
+            let line = stripComment(raw)
+            if line.isEmpty { continue }
+            let lower = line.lowercased()
+            if lower == keyword || lower.hasPrefix(keyword + " ") || lower.hasPrefix(keyword + "\t") {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    private static func countReligions(_ lines: [String]) -> Int {
+        var inBlock = false
+        var blockCount = 0
+        var sectionCount = 0
+        for raw in lines {
+            let line = stripComment(raw)
+            if line.isEmpty { continue }
+            let lower = line.lowercased()
+            if !inBlock && lower == "religions" {
+                inBlock = true
+                continue
+            }
+            if inBlock {
+                if lower == "{" { continue }
+                if lower == "}" { break }
+                blockCount += 1
+            } else if lower.hasPrefix("religion ") || lower.hasPrefix("religion\t") {
+                sectionCount += 1
+            }
+        }
+        return blockCount > 0 ? blockCount : sectionCount
+    }
+
+    private static func countRegions(in dataDir: URL) -> Int? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        let baseRegions = dataDir.appendingPathComponent("world/maps/base/descr_regions.txt")
+        if fm.fileExists(atPath: baseRegions.path) {
+            candidates.append(baseRegions)
+        }
+        let campaignDir = dataDir.appendingPathComponent("world/maps/campaign", isDirectory: true)
+        if let subs = try? fm.contentsOfDirectory(at: campaignDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
+            for sub in subs {
+                let p = sub.appendingPathComponent("descr_regions.txt")
+                if fm.fileExists(atPath: p.path) {
+                    candidates.append(p)
+                }
+            }
+        }
+        var best: Int? = nil
+        for url in candidates {
+            guard let lines = readLines(url) else { continue }
+            var rgbCount = 0
+            for raw in lines {
+                let line = stripComment(raw)
+                if line.isEmpty { continue }
+                let parts = line.split(whereSeparator: { $0.isWhitespace })
+                if parts.count == 3,
+                   parts.allSatisfy({ Int($0) != nil }) {
+                    rgbCount += 1
+                }
+            }
+            if let cur = best {
+                best = max(cur, rgbCount)
+            } else {
+                best = rgbCount
+            }
+        }
+        return best
+    }
+
+    static func analyze(modDir: String) -> ModCompatibilityReport {
+        let fm = FileManager.default
+        let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
+        let dataDir = modURL.appendingPathComponent("data", isDirectory: true)
+
+        let factions = readLines(dataDir.appendingPathComponent("descr_sm_factions.txt")).map { countPrefix($0, keyword: "faction") }
+        let cultures = readLines(dataDir.appendingPathComponent("descr_cultures.txt")).map { countPrefix($0, keyword: "culture") }
+        let religions = readLines(dataDir.appendingPathComponent("descr_religions.txt")).map { countReligions($0) }
+        let units = readLines(dataDir.appendingPathComponent("export_descr_unit.txt")).map { countPrefix($0, keyword: "type") }
+        let regions = countRegions(in: dataDir)
+
+        var eopHits: [String] = []
+        if let rootEntries = try? fm.contentsOfDirectory(atPath: modURL.path) {
+            let lowerSet = Dictionary(rootEntries.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
+            for marker in ["m2tweoplibrary.dll", "d3d9.dll", "dinput8.dll", "eopdata", "youneuoy_data"] {
+                if let orig = lowerSet[marker] {
+                    eopHits.append(orig)
+                }
+            }
+            for entry in rootEntries {
+                let l = entry.lowercased()
+                if l.contains("m2tweop") && l.hasSuffix(".exe") && !eopHits.contains(entry) {
+                    eopHits.append(entry)
+                }
+            }
+        }
+
+        var reasons: [String] = []
+        var exceedsCap = false
+        if let f = factions, f > 31 {
+            exceedsCap = true
+            reasons.append("Uses \(f) factions (vanilla engine cap: 31)")
+        }
+        if let c = cultures, c > 7 {
+            exceedsCap = true
+            reasons.append("Uses \(c) cultures (vanilla engine cap: 7)")
+        }
+        if let r = religions, r > 10 {
+            exceedsCap = true
+            reasons.append("Uses \(r) religions (vanilla engine cap: 10)")
+        }
+        if let u = units, u > 500 {
+            exceedsCap = true
+            reasons.append("Uses \(u) unit types in EDU (vanilla engine cap: 500)")
+        }
+        if let reg = regions, reg > 199 {
+            exceedsCap = true
+            reasons.append("Uses \(reg) campaign regions (vanilla engine cap: 199)")
+        }
+        if !eopHits.isEmpty {
+            reasons.append("Bundles M2TWEOP / Windows DLL injectors (\(eopHits.joined(separator: ", "))) whose custom hooks & Lua scripts do not run on macOS")
+        }
+
+        let tier: ModCompatibilityTier
+        if !eopHits.isEmpty {
+            tier = .experimentalEop
+        } else if exceedsCap {
+            tier = .requiresExtended
+        } else {
+            tier = .standard
+        }
+
+        return ModCompatibilityReport(
+            modDir: modDir,
+            factionsCount: factions,
+            culturesCount: cultures,
+            religionsCount: religions,
+            unitsCount: units,
+            regionsCount: regions,
+            detectedEopArtifacts: eopHits,
+            reasons: reasons,
+            tier: tier
+        )
+    }
+}
+
 struct LauncherSettings: Codable, Equatable {
     // General
     var launchMode: LaunchModeOption = .vanilla
+    var compatibilityMode: CompatibilityModeOption = .standard
     var wasdCamera: Bool = false
     var improvedCamera: Bool = false
     var improvedCampaignAI: Bool = false
@@ -344,7 +552,6 @@ struct LauncherSettings: Codable, Equatable {
     var runByDefault: Bool = false
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = true
-    var fastCampaignTurns: Bool = false
     var ownedTerritoryVision: Bool = false
     var autoGarrisons: Bool = false
     var garrisonScope: GarrisonScopeOption = .player
@@ -397,7 +604,6 @@ struct LauncherSettings: Codable, Equatable {
         runByDefault = try c.decodeIfPresent(Bool.self, forKey: .runByDefault) ?? false
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? true
-        fastCampaignTurns = try c.decodeIfPresent(Bool.self, forKey: .fastCampaignTurns) ?? false
         ownedTerritoryVision = try c.decodeIfPresent(Bool.self, forKey: .ownedTerritoryVision) ?? false
         autoGarrisons = try c.decodeIfPresent(Bool.self, forKey: .autoGarrisons) ?? false
         garrisonScope = try c.decodeIfPresent(GarrisonScopeOption.self, forKey: .garrisonScope) ?? .player
@@ -435,6 +641,7 @@ struct LauncherSettings: Codable, Equatable {
         } else {
             launchMode = .vanilla
         }
+        compatibilityMode = try c.decodeIfPresent(CompatibilityModeOption.self, forKey: .compatibilityMode) ?? .standard
     }
 
     static func load() -> LauncherSettings {

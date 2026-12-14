@@ -16,7 +16,6 @@ struct Config {
   bool expanded_console = false;
   bool fps_overlay = false;
   bool health_bars = true;     // MFMTW_HEALTH_BARS=0 turns off unit card health bars
-  bool fast_campaign_turns = false;
   bool owned_territory_vision = false;
   bool improved_camera = false;
   bool improved_campaign_ai = false;
@@ -38,6 +37,7 @@ struct Config {
   int replenish = 0;           // MFMTW_REPLENISH: 0 off, 1 slow, 2 normal, 3 fast
   bool replenish_all = false;  // MFMTW_REPLENISH_SCOPE=all
   bool diagnostic_log = false; // MFMTW_DIAGNOSTIC_LOG: verbose structured diagnostics for issue reports
+  bool extended_compat = true; // MFMTW_COMPAT_MODE=standard disables binary limit extenders
 };
 
 void InitFromEnv();

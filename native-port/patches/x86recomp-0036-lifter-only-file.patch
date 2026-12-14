@@ -1,0 +1,41 @@
+diff --git a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+--- a/tools/lifter/main.cpp
++++ b/tools/lifter/main.cpp
+@@ -9,6 +9,7 @@
+ //            [--module <game.dll> --symbols DIR [--manifest FILE]
+ //             [--base HEX]]...
+ //            [--only VA[,VA...]]   (just these functions and their callees)
++//            [--only-file FILE]     (same, reading root VAs from a file)
+ //            [--all-flags]   (spill every flag at calls and returns)
+ //            [--flags-check] (spill every flag, report reads the analysis
+ //                             would not have spilled; see lifted.h)
+@@ -177,6 +178,29 @@
+         pos = end + 1;
+       }
+     }
++    else if (a == "--only-file") {
++      std::string path = val();
++      std::ifstream in(path);
++      if (!in) {
++        std::fprintf(stderr, "cannot open --only-file %s\n", path.c_str());
++        return 2;
++      }
++      std::string line;
++      while (std::getline(in, line)) {
++        size_t hash = line.find('#');
++        if (hash != std::string::npos) line.resize(hash);
++        for (size_t pos = 0; pos < line.size();) {
++          while (pos < line.size() &&
++                 (line[pos] == ',' || std::isspace(static_cast<unsigned char>(line[pos])))) ++pos;
++          if (pos >= line.size()) break;
++          size_t end = pos;
++          while (end < line.size() &&
++                 line[end] != ',' && !std::isspace(static_cast<unsigned char>(line[end]))) ++end;
++          only.insert(std::stoull(line.substr(pos, end - pos), nullptr, 16));
++          pos = end;
++        }
++      }
++    }
+     else {
+       std::fprintf(stderr, "unknown argument %s\n", a.c_str());
+       return 2;

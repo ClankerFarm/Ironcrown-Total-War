@@ -75,6 +75,8 @@ def main() -> None:
 
             found = []
             slot = table
+            if not near_code(u32(slot)):
+                slot = table + 4
             while near_code(value := u32(slot)):
                 found.append(value)
                 slot += 4

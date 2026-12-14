@@ -706,6 +706,22 @@ void TestDiagnosticLog() {
   unsetenv("MFMTW_DIAGNOSTIC_LOG");
 }
 
+void TestCompatMode() {
+  unsetenv("MFMTW_COMPAT_MODE");
+  InitFromEnv();
+  assert(GetConfig().extended_compat == true);
+
+  setenv("MFMTW_COMPAT_MODE", "standard", 1);
+  InitFromEnv();
+  assert(GetConfig().extended_compat == false);
+
+  setenv("MFMTW_COMPAT_MODE", "extended", 1);
+  InitFromEnv();
+  assert(GetConfig().extended_compat == true);
+
+  unsetenv("MFMTW_COMPAT_MODE");
+}
+
 int main() {
   TestWasdSdlIsolation();
   TestWasdDInputSafetyNet();
@@ -718,6 +734,7 @@ int main() {
   TestFactionsAndHistory();
   TestGarrison();
   TestDiagnosticLog();
+  TestCompatMode();
   std::cout << "qol_features_test: all assertions passed\n";
   return 0;
 }

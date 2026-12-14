@@ -1,0 +1,170 @@
+diff --git a/src/runtime/hle/kernel32_file.cpp b/src/runtime/hle/kernel32_file.cpp
+index 63cf19b..95c0616 100644
+--- a/src/runtime/hle/kernel32_file.cpp
++++ b/src/runtime/hle/kernel32_file.cpp
+@@ -15,6 +15,7 @@
+ #include <sys/clonefile.h>
+ #endif
+ 
++#include <atomic>
+ #include <cstdlib>
+ #include <cstring>
+ #include <map>
+@@ -156,7 +157,34 @@ std::string Resolve(const std::string& root, const std::vector<std::string>& com
+           if (DIR* d = opendir(cur.c_str())) {
+             entry.exists = true;
+             while (dirent* e = readdir(d)) {
+-              entry.lower_to_real.emplace(win32::Lower(e->d_name), e->d_name);
++              const std::string raw(e->d_name);
++              entry.lower_to_real.emplace(win32::Lower(raw), raw);
++              bool has_non_ascii = false;
++              for (unsigned char b : raw) {
++                if (b >= 0x80u) {
++                  has_non_ascii = true;
++                  break;
++                }
++              }
++              if (has_non_ascii) {
++                bool bad = false;
++                const std::u16string nfc = win32::NormalizeNfc(win32::Utf8ToUtf16(
++                    reinterpret_cast<const uint8_t*>(raw.data()), raw.size(), &bad));
++                if (!bad) {
++                  bool all_cp1252 = true;
++                  std::string cp;
++                  cp.reserve(nfc.size());
++                  for (char16_t ch : nfc) {
++                    bool ok = false;
++                    cp.push_back(char(win32::UnicodeToCp1252(ch, &ok)));
++                    if (!ok) {
++                      all_cp1252 = false;
++                      break;
++                    }
++                  }
++                  if (all_cp1252) entry.lower_to_real.try_emplace(win32::Lower(cp), raw);
++                }
++              }
+             }
+             closedir(d);
+           }
+@@ -339,12 +367,18 @@ std::vector<std::string> HostDirs(const std::string& guest_dir) {
+ }
+ 
+ std::string NarrowPath(const std::u16string& path) {
+-  for (char16_t ch : path) {
+-    bool ok;
++  const std::u16string nfc = win32::NormalizeNfc(path);
++  for (char16_t ch : nfc) {
++    bool ok = false;
+     win32::UnicodeToCp1252(ch, &ok);
+-    if (!ok) FatalF("path with a character outside Windows-1252 (U+%04X): not supported", unsigned(ch));
++    if (!ok) {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("kernel32: path with character outside Windows-1252 (U+%04X); substituting '?'\n",
++              unsigned(ch));
++    }
+   }
+-  return win32::Narrow(path);
++  return win32::Narrow(nfc);
+ }
+ 
+ uint32_t NewHandle(std::shared_ptr<KObject> obj) {
+@@ -1033,8 +1067,11 @@ void FillFindData(uint32_t fd, const std::string& host_dir, const std::string& n
+   Wr32(fd + 28, uint32_t(uint64_t(st.st_size) >> 32));
+   Wr32(fd + 32, uint32_t(st.st_size));
+   if (wide) {  // cFileName; the block is zeroed, so it stays NUL-terminated
+-    const std::u16string w = win32::Widen(name.substr(0, 259));
+-    for (size_t i = 0; i < w.size(); i++) Wr16(fd + 44 + 2 * uint32_t(i), w[i]);
++    bool bad = false;
++    std::u16string w = win32::Utf8ToUtf16(reinterpret_cast<const uint8_t*>(name.data()), name.size(), &bad);
++    if (bad) w = win32::Widen(name);
++    const size_t n = std::min<size_t>(w.size(), 259);
++    for (size_t i = 0; i < n; i++) Wr16(fd + 44 + 2 * uint32_t(i), w[i]);
+   } else {
+     PutStr(fd + 44, name.substr(0, 259));
+   }
+diff --git a/src/runtime/hle/win32.h b/src/runtime/hle/win32.h
+index 0530666..83c7df5 100644
+--- a/src/runtime/hle/win32.h
++++ b/src/runtime/hle/win32.h
+@@ -97,6 +97,80 @@ inline std::u16string Widen(const std::string& s) {
+   return w;
+ }
+ 
++// Combines common macOS NFD Latin base + combining mark pairs into
++// precomposed Unicode codepoints representable in Windows-1252.
++inline char16_t CombineLatinNfd(char16_t base, char16_t comb) {
++  switch (comb) {
++    case 0x0300:  // grave
++      switch (base) {
++        case u'A': return 0x00C0; case u'E': return 0x00C8; case u'I': return 0x00CC;
++        case u'O': return 0x00D2; case u'U': return 0x00D9; case u'a': return 0x00E0;
++        case u'e': return 0x00E8; case u'i': return 0x00EC; case u'o': return 0x00F2;
++        case u'u': return 0x00F9; default: return 0;
++      }
++    case 0x0301:  // acute
++      switch (base) {
++        case u'A': return 0x00C1; case u'E': return 0x00C9; case u'I': return 0x00CD;
++        case u'O': return 0x00D3; case u'U': return 0x00DA; case u'Y': return 0x00DD;
++        case u'a': return 0x00E1; case u'e': return 0x00E9; case u'i': return 0x00ED;
++        case u'o': return 0x00F3; case u'u': return 0x00FA; case u'y': return 0x00FD;
++        default: return 0;
++      }
++    case 0x0302:  // circumflex
++      switch (base) {
++        case u'A': return 0x00C2; case u'E': return 0x00CA; case u'I': return 0x00CE;
++        case u'O': return 0x00D4; case u'U': return 0x00DB; case u'a': return 0x00E2;
++        case u'e': return 0x00EA; case u'i': return 0x00EE; case u'o': return 0x00F4;
++        case u'u': return 0x00FB; default: return 0;
++      }
++    case 0x0303:  // tilde
++      switch (base) {
++        case u'A': return 0x00C3; case u'N': return 0x00D1; case u'O': return 0x00D5;
++        case u'a': return 0x00E3; case u'n': return 0x00F1; case u'o': return 0x00F5;
++        default: return 0;
++      }
++    case 0x0308:  // diaeresis
++      switch (base) {
++        case u'A': return 0x00C4; case u'E': return 0x00CB; case u'I': return 0x00CF;
++        case u'O': return 0x00D6; case u'U': return 0x00DC; case u'Y': return 0x0178;
++        case u'a': return 0x00E4; case u'e': return 0x00EB; case u'i': return 0x00EF;
++        case u'o': return 0x00F6; case u'u': return 0x00FC; case u'y': return 0x00FF;
++        default: return 0;
++      }
++    case 0x030A:  // ring above
++      switch (base) {
++        case u'A': return 0x00C5; case u'a': return 0x00E5; default: return 0;
++      }
++    case 0x030C:  // caron
++      switch (base) {
++        case u'S': return 0x0160; case u's': return 0x0161;
++        case u'Z': return 0x017D; case u'z': return 0x017E; default: return 0;
++      }
++    case 0x0327:  // cedilla
++      switch (base) {
++        case u'C': return 0x00C7; case u'c': return 0x00E7; default: return 0;
++      }
++    default: return 0;
++  }
++}
++
++inline std::u16string NormalizeNfc(const std::u16string& in) {
++  std::u16string out;
++  out.reserve(in.size());
++  for (char16_t ch : in) {
++    if (!out.empty() && ch >= 0x0300 && ch <= 0x036F) {
++      if (char16_t pre = CombineLatinNfd(out.back(), ch)) {
++        out.back() = pre;
++        continue;
++      }
++      // Drop uncombined diacritic marks on non-CP1252 base characters (e.g. macOS NFD s+0327).
++      continue;
++    }
++    out.push_back(ch);
++  }
++  return out;
++}
++
+ inline std::string Narrow(const std::u16string& w) {
+   std::string s;
+   s.reserve(w.size());

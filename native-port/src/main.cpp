@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
     };
   }
   // Tamriel Enhanced: accept/cancel button icons (see hle_compat.cpp).
-  if (g_is_tamriel_enhanced) {
+  if (qcfg.extended_compat && g_is_tamriel_enhanced) {
     g_prev_read_redirect = game.read_redirect;
     game.read_redirect = [](const std::string& guest_path) -> std::string {
       std::string r = mfmtw::te_ui::RedirectSharedPage(guest_path);
@@ -238,6 +238,16 @@ int main(int argc, char** argv) {
         if (recomp::Rd32(kUnitSpriteMaxDistVa) == kFloat400) {
           recomp::Wr32(kUnitSpriteMaxDistVa, kFloat2000);
           mfmtw::qol::DiagLog("qol", "extended unit far-cull distance (400 -> 2000)");
+        }
+      }
+      static bool border_vb_patched = false;
+      if (!border_vb_patched && recomp::g_proc &&
+          recomp::g_proc->mem.IsCommitted(0x016236E4u)) {
+        border_vb_patched = true;
+        constexpr recomp::gaddr kBorderVbMaxVertsVa = 0x016236E4u;
+        if (recomp::Rd32(kBorderVbMaxVertsVa) == 40000u) {
+          recomp::Wr32(kBorderVbMaxVertsVa, 262144u);
+          mfmtw::qol::DiagLog("compat", "expanded strat-map border vertex buffer cap (40000 -> 262144)");
         }
       }
     }
