@@ -5,7 +5,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.3.2"
+    static let defaultVersion = "0.3.3"
 
     static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -449,28 +449,51 @@ enum ModCompatibilityAnalyzer {
         return best
     }
 
-    static func analyze(modDir: String) -> ModCompatibilityReport {
+    static func analyze(modDir: String, overlayDir: String? = nil) -> ModCompatibilityReport {
         let fm = FileManager.default
         let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
         let dataDir = modURL.appendingPathComponent("data", isDirectory: true)
+        let overlayURL: URL? = overlayDir.flatMap { dir in
+            dir.isEmpty ? nil : URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        let overlayDataDir = overlayURL?.appendingPathComponent("data", isDirectory: true)
 
-        let factions = readLines(dataDir.appendingPathComponent("descr_sm_factions.txt")).map { countPrefix($0, keyword: "faction") }
-        let cultures = readLines(dataDir.appendingPathComponent("descr_cultures.txt")).map { countPrefix($0, keyword: "culture") }
-        let religions = readLines(dataDir.appendingPathComponent("descr_religions.txt")).map { countReligions($0) }
-        let units = readLines(dataDir.appendingPathComponent("export_descr_unit.txt")).map { countPrefix($0, keyword: "type") }
-        let regions = countRegions(in: dataDir)
+        func resolveDataFile(_ relPath: String) -> URL {
+            if let overlayDataDir {
+                let candidate = overlayDataDir.appendingPathComponent(relPath)
+                if fm.fileExists(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+            return dataDir.appendingPathComponent(relPath)
+        }
+
+        let factions = readLines(resolveDataFile("descr_sm_factions.txt")).map { countPrefix($0, keyword: "faction") }
+        let cultures = readLines(resolveDataFile("descr_cultures.txt")).map { countPrefix($0, keyword: "culture") }
+        let religions = readLines(resolveDataFile("descr_religions.txt")).map { countReligions($0) }
+        let units = readLines(resolveDataFile("export_descr_unit.txt")).map { countPrefix($0, keyword: "type") }
+        let baseRegions = countRegions(in: dataDir)
+        let overlayRegions = overlayDataDir.flatMap { countRegions(in: $0) }
+        let regions: Int? = switch (baseRegions, overlayRegions) {
+        case let (b?, o?): max(b, o)
+        case let (b?, nil): b
+        case let (nil, o?): o
+        case (nil, nil): nil
+        }
 
         var eopHits: [String] = []
-        if let rootEntries = try? fm.contentsOfDirectory(atPath: modURL.path) {
+        var eopSeen: Set<String> = []
+        for rootURL in [modURL, overlayURL].compactMap({ $0 }) {
+            guard let rootEntries = try? fm.contentsOfDirectory(atPath: rootURL.path) else { continue }
             let lowerSet = Dictionary(rootEntries.map { ($0.lowercased(), $0) }, uniquingKeysWith: { a, _ in a })
             for marker in ["m2tweoplibrary.dll", "d3d9.dll", "dinput8.dll", "eopdata", "youneuoy_data"] {
-                if let orig = lowerSet[marker] {
+                if let orig = lowerSet[marker], eopSeen.insert(orig.lowercased()).inserted {
                     eopHits.append(orig)
                 }
             }
             for entry in rootEntries {
                 let l = entry.lowercased()
-                if l.contains("m2tweop") && l.hasSuffix(".exe") && !eopHits.contains(entry) {
+                if l.contains("m2tweop") && l.hasSuffix(".exe") && eopSeen.insert(l).inserted {
                     eopHits.append(entry)
                 }
             }
