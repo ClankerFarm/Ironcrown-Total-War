@@ -125,7 +125,8 @@ final class IroncrownViewModel: ObservableObject {
 
     func refreshModCompatibility(force: Bool = false) {
         let dir = (settings.launchMode == .mod) ? activeModDir : ""
-        let key = "\(settings.launchMode.rawValue)|\(dir)"
+        let overlay = (settings.launchMode == .mod) ? activeOverlayDir : nil
+        let key = "\(settings.launchMode.rawValue)|\(dir)|\(overlay ?? "")"
         if !force && key == lastAnalyzedModKey { return }
         lastAnalyzedModKey = key
         compatAnalysisTask?.cancel()
@@ -142,10 +143,10 @@ final class IroncrownViewModel: ObservableObject {
 
         compatAnalysisTask = Task { [weak self] in
             let report = await Task.detached(priority: .utility) {
-                ModCompatibilityAnalyzer.analyze(modDir: dir)
+                ModCompatibilityAnalyzer.analyze(modDir: dir, overlayDir: overlay)
             }.value
             guard !Task.isCancelled, let self else { return }
-            if self.activeModDir == dir && self.settings.launchMode == .mod {
+            if self.activeModDir == dir && self.activeOverlayDir == overlay && self.settings.launchMode == .mod {
                 self.activeModCompatibility = report
             }
         }
@@ -611,6 +612,20 @@ final class IroncrownViewModel: ObservableObject {
         return activeModIsOriginalESTW ? settings.estwEdition : .original
     }
 
+    var activeOverlayDir: String? {
+        switch activeESTWEdition {
+        case .original:
+            return nil
+        case .unofficialPatch:
+            guard let patch = estwFolder(.unofficialPatch), ESTWAddOn.unofficialPatch.matches(patch) else {
+                return nil
+            }
+            return patch.path
+        case .enhanced:
+            return estwFolder(.enhancedUpdate)?.path
+        }
+    }
+
     func estwFolder(_ addOn: ESTWAddOn) -> URL? {
         let selected: String?
         switch addOn {
@@ -772,7 +787,7 @@ final class IroncrownViewModel: ObservableObject {
         }
 
         if !bypassCompatibilityPrompt && settings.launchMode == .mod && settings.compatibilityMode == .standard {
-            let report = activeModCompatibility ?? ModCompatibilityAnalyzer.analyze(modDir: activeModDir)
+            let report = activeModCompatibility ?? ModCompatibilityAnalyzer.analyze(modDir: activeModDir, overlayDir: activeOverlayDir)
             activeModCompatibility = report
             if report.requiresExtendedMode {
                 pendingExtendedModeConfirmation = true
@@ -1044,6 +1059,25 @@ final class IroncrownViewModel: ObservableObject {
         let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
         let updateURL = updateDir.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
         try ModOverlay.syncModEntry(modDir: modURL, updateDir: updateURL, savesDir: savesDir, at: linkURL)
+
+        let fm = FileManager.default
+        let writeModDir = AppConstants.appSupportDir
+            .appendingPathComponent("install-writes", isDirectory: true)
+            .appendingPathComponent("mods", isDirectory: true)
+            .appendingPathComponent(modFolderName, isDirectory: true)
+        let sourceMarker = writeModDir.appendingPathComponent(".ironcrown-source")
+        let normalizedMod = modURL.standardizedFileURL.path
+        let normalizedUpdate = updateURL?.standardizedFileURL.path ?? ""
+        let fingerprint = "\(normalizedMod)|\(normalizedUpdate)"
+        let existingFingerprint = try? String(contentsOf: sourceMarker, encoding: .utf8)
+        let writeDataDir = writeModDir.appendingPathComponent("data", isDirectory: true)
+        if existingFingerprint != fingerprint {
+            if fm.fileExists(atPath: writeDataDir.path) {
+                try? fm.removeItem(at: writeDataDir)
+            }
+            try? fm.createDirectory(at: writeModDir, withIntermediateDirectories: true)
+            try? fingerprint.write(to: sourceMarker, atomically: true, encoding: .utf8)
+        }
     }
 
     func openAppSupportSubfolder(_ name: String?) {
