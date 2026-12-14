@@ -4,9 +4,14 @@ import Foundation
 @MainActor
 final class IroncrownViewModel: ObservableObject {
     @Published var settings: LauncherSettings {
-        didSet { settings.save() }
+        didSet {
+            settings.save()
+            refreshModCompatibility()
+        }
     }
     @Published var manifest: BuildManifest?
+    @Published var activeModCompatibility: ModCompatibilityReport?
+    @Published var pendingExtendedModeConfirmation: Bool = false
     @Published var isRunning: Bool = false
     @Published var launchError: String?
 
@@ -53,6 +58,8 @@ final class IroncrownViewModel: ObservableObject {
     private var buildTask: Task<Void, Never>?
     private var extractProcess: Process?
     private var extractTask: Task<Void, Never>?
+    private var lastAnalyzedModKey: String = ""
+    private var compatAnalysisTask: Task<Void, Never>?
 
     @Published private(set) var isPreparingESTW = false
     @Published private(set) var estwPreparationError: String?
@@ -112,6 +119,35 @@ final class IroncrownViewModel: ObservableObject {
            let cached = ModInstallerExtractor.findCachedExtraction(for: exeURL) {
             settings.customModDir = cached.path
             settings.customModCfg = ModDiscovery.discoverConfigs(in: cached.path).first ?? ""
+        }
+        refreshModCompatibility(force: true)
+    }
+
+    func refreshModCompatibility(force: Bool = false) {
+        let dir = (settings.launchMode == .mod) ? activeModDir : ""
+        let key = "\(settings.launchMode.rawValue)|\(dir)"
+        if !force && key == lastAnalyzedModKey { return }
+        lastAnalyzedModKey = key
+        compatAnalysisTask?.cancel()
+
+        guard !dir.isEmpty else {
+            activeModCompatibility = nil
+            return
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+            activeModCompatibility = nil
+            return
+        }
+
+        compatAnalysisTask = Task { [weak self] in
+            let report = await Task.detached(priority: .utility) {
+                ModCompatibilityAnalyzer.analyze(modDir: dir)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            if self.activeModDir == dir && self.settings.launchMode == .mod {
+                self.activeModCompatibility = report
+            }
         }
     }
 
@@ -704,7 +740,13 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    func launchGame() {
+    func switchToExtendedModeAndLaunch() {
+        settings.compatibilityMode = .extended
+        pendingExtendedModeConfirmation = false
+        launchGame(bypassCompatibilityPrompt: true)
+    }
+
+    func launchGame(bypassCompatibilityPrompt: Bool = false) {
         guard !isRunning && !isBuilding && !isExtractingMod && !isPreparingESTW else { return }
         if !activeESTWEdition.launchesNatively {
             prepareESTWExport()
@@ -727,6 +769,15 @@ final class IroncrownViewModel: ObservableObject {
         if settings.launchMode == .mod && activeModDir.isEmpty {
             launchError = "Choose a mod folder or switch Launch Target to Base Game (Vanilla)."
             return
+        }
+
+        if !bypassCompatibilityPrompt && settings.launchMode == .mod && settings.compatibilityMode == .standard {
+            let report = activeModCompatibility ?? ModCompatibilityAnalyzer.analyze(modDir: activeModDir)
+            activeModCompatibility = report
+            if report.requiresExtendedMode {
+                pendingExtendedModeConfirmation = true
+                return
+            }
         }
 
         if settings.launchMode == .mod,
@@ -787,6 +838,7 @@ final class IroncrownViewModel: ObservableObject {
 
         var env = ProcessInfo.processInfo.environment
         env["MFMTW_WASD"] = settings.wasdCamera ? "1" : "0"
+        env["MFMTW_COMPAT_MODE"] = settings.compatibilityMode.rawValue
         env["MFMTW_CMD_DRAG"] = settings.cmdDragFormation ? "1" : "0"
         env["MFMTW_DRAG_ROTATE_OPTION"] = settings.dragRotateWithOption ? "1" : "0"
         env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = settings.campaignRotateCamera ? "1" : "0"
@@ -799,7 +851,6 @@ final class IroncrownViewModel: ObservableObject {
         env["MFMTW_RUN_DEFAULT"] = settings.runByDefault ? "1" : "0"
         env["MFMTW_EXPANDED_CONSOLE"] = settings.expandedConsole ? "1" : "0"
         env["MFMTW_HEALTH_BARS"] = settings.unitHealthBars ? "1" : "0"
-        env["MFMTW_FAST_CAMPAIGN_TURNS"] = settings.fastCampaignTurns ? "1" : "0"
         env["MFMTW_OWNED_TERRITORY_VISION"] = settings.ownedTerritoryVision ? "1" : "0"
         env["MFMTW_IMPROVED_CAMERA"] = settings.improvedCamera ? "1" : "0"
         env["MFMTW_IMPROVED_CAMPAIGN_AI"] = settings.improvedCampaignAI ? "1" : "0"
@@ -947,7 +998,7 @@ final class IroncrownViewModel: ObservableObject {
             "=== Ironcrown Launch ===",
             "Timestamp (UTC): \(launchedAt)",
             "App Version: \(bundledVersion) | Built Engine Version: \(manifest?.version ?? "unknown")",
-            "Mode: \(settings.launchMode.rawValue) | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
+            "Mode: \(settings.launchMode.rawValue) | Compatibility: \(settings.compatibilityMode.rawValue) | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
             "Binary: \(engineURL.path)",
             "Game Dir: \(gameDir)",
             "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",

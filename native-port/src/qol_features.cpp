@@ -114,7 +114,6 @@ void InitFromEnv() {
   g_cfg.fps_overlay = EnvFlag("MFMTW_FPS_OVERLAY");
   g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
   if (const char* v = std::getenv("MFMTW_HEALTH_BARS")) g_cfg.health_bars = std::string(v) != "0";
-  g_cfg.fast_campaign_turns = EnvFlag("MFMTW_FAST_CAMPAIGN_TURNS");
   g_cfg.owned_territory_vision = EnvFlag("MFMTW_OWNED_TERRITORY_VISION");
   g_cfg.improved_camera = EnvFlag("MFMTW_IMPROVED_CAMERA");
   g_cfg.improved_campaign_ai = EnvFlag("MFMTW_IMPROVED_CAMPAIGN_AI");
@@ -145,6 +144,16 @@ void InitFromEnv() {
   g_cfg.drag_rotate_option = EnvFlag("MFMTW_DRAG_ROTATE_OPTION");
   g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
   g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
+  if (const char* cm = std::getenv("MFMTW_COMPAT_MODE"); cm && *cm) {
+    const std::string lower = ToLower(cm);
+    if (lower == "standard" || lower == "0" || lower == "off" || lower == "safe") {
+      g_cfg.extended_compat = false;
+    } else if (lower == "extended" || lower == "1" || lower == "on") {
+      g_cfg.extended_compat = true;
+    }
+  } else {
+    g_cfg.extended_compat = true;
+  }
   {
     const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
     g_cfg.garrison_all = scope && std::strcmp(scope, "all") == 0;
@@ -176,11 +185,12 @@ void InitFromEnv() {
                g_cfg.pop_on_disband ? "on" : "off",
                g_cfg.no_event_cutscenes ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off");
-  std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s\n",
+  std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
                g_cfg.clear_formation_markers ? "on" : "off",
                g_cfg.run_by_default ? "on" : "off",
-               g_cfg.drag_rotate_option ? "option" : "control");
+               g_cfg.drag_rotate_option ? "option" : "control",
+               g_cfg.extended_compat ? "extended" : "standard");
 }
 
 const Config& GetConfig() { return g_cfg; }

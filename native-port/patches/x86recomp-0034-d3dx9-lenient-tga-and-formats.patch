@@ -1,0 +1,308 @@
+diff --git a/src/runtime/hle/d3dx9.cpp b/src/runtime/hle/d3dx9.cpp
+index fd532b5..3ea6eb5 100644
+--- a/src/runtime/hle/d3dx9.cpp
++++ b/src/runtime/hle/d3dx9.cpp
+@@ -12,6 +12,7 @@
+ // the translation placed the uniforms in.
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <array>
+ #include <cmath>
+ #include <cstdio>
+@@ -149,6 +150,164 @@ bool ParseDds(const uint8_t* p, uint32_t size, Image* img, std::string* why) {
+   return true;
+ }
+ 
++uint16_t Le16(const uint8_t* p) { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); }
++
++uint32_t DecodeTgaPixel(const uint8_t* px, uint8_t bpp, bool grey) {
++  if (grey) {
++    uint8_t g = px[0];
++    uint8_t a = bpp == 16 ? px[1] : 0xFF;
++    return (uint32_t(a) << 24) | (uint32_t(g) << 16) | (uint32_t(g) << 8) | g;
++  }
++  switch (bpp) {
++    case 15:
++    case 16: {
++      uint16_t v = Le16(px);
++      uint8_t r = uint8_t(((v >> 10) & 0x1F) * 255 / 31);
++      uint8_t g = uint8_t(((v >> 5) & 0x1F) * 255 / 31);
++      uint8_t b = uint8_t((v & 0x1F) * 255 / 31);
++      uint8_t a = (bpp == 15 || (v & 0x8000)) ? 0xFF : 0x00;
++      return (uint32_t(a) << 24) | (uint32_t(r) << 16) | (uint32_t(g) << 8) | b;
++    }
++    case 24:
++      return 0xFF000000u | (uint32_t(px[2]) << 16) | (uint32_t(px[1]) << 8) | px[0];
++    case 32:
++      return (uint32_t(px[3]) << 24) | (uint32_t(px[2]) << 16) | (uint32_t(px[1]) << 8) | px[0];
++    default:
++      return 0;
++  }
++}
++
++bool ParseTga(const uint8_t* p, uint32_t size, Image* img, std::vector<uint8_t>* owned,
++              std::string* why) {
++  if (size < 18) {
++    *why = "too small for TGA";
++    return false;
++  }
++  const uint8_t id_len = p[0];
++  const uint8_t cmap_type = p[1];
++  const uint8_t img_type = p[2];
++  const uint16_t cmap_first = Le16(p + 3);
++  const uint16_t cmap_len = Le16(p + 5);
++  const uint8_t cmap_bpp = p[7];
++  const uint16_t w = Le16(p + 12);
++  const uint16_t h = Le16(p + 14);
++  const uint8_t bpp = p[16];
++  const uint8_t desc = p[17];
++  if (w == 0 || h == 0 || w > 16384 || h > 16384) {
++    *why = "invalid TGA dimensions";
++    return false;
++  }
++  const bool indexed = (img_type == 1 || img_type == 9);
++  const bool truecolor = (img_type == 2 || img_type == 10);
++  const bool grey = (img_type == 3 || img_type == 11);
++  const bool rle = (img_type == 9 || img_type == 10 || img_type == 11);
++  if (!indexed && !truecolor && !grey) {
++    *why = "unsupported TGA image type";
++    return false;
++  }
++  if (cmap_type > 1 || (indexed && (!cmap_type || cmap_len == 0)) ||
++      (cmap_type && cmap_bpp != 15 && cmap_bpp != 16 && cmap_bpp != 24 && cmap_bpp != 32)) {
++    *why = "invalid TGA palette";
++    return false;
++  }
++  if (indexed && bpp != 8 && bpp != 16) {
++    *why = "unsupported indexed TGA bpp";
++    return false;
++  }
++  if (truecolor && bpp != 16 && bpp != 24 && bpp != 32) {
++    *why = "unsupported RGB TGA bpp";
++    return false;
++  }
++  if (grey && bpp != 8 && bpp != 16) {
++    *why = "unsupported greyscale TGA bpp";
++    return false;
++  }
++  size_t off = 18u + size_t(id_len);
++  const uint32_t cmap_bpe = cmap_type ? uint32_t((cmap_bpp + 7) / 8) : 0u;
++  const size_t cmap_bytes = size_t(cmap_len) * cmap_bpe;
++  if (off + cmap_bytes > size) {
++    *why = "truncated TGA header/palette";
++    return false;
++  }
++  const uint8_t* cmap_ptr = p + off;
++  off += cmap_bytes;
++
++  const uint32_t bpp_bytes = uint32_t((bpp + 7) / 8);
++  const size_t total_px = size_t(w) * h;
++  std::vector<uint32_t> argb(total_px);
++
++  auto read_pixel = [&](const uint8_t* src) -> uint32_t {
++    if (indexed) {
++      uint32_t idx = (bpp == 8) ? src[0] : Le16(src);
++      if (idx < cmap_first || idx >= uint32_t(cmap_first) + cmap_len) return 0xFF000000u;
++      return DecodeTgaPixel(cmap_ptr + (idx - cmap_first) * cmap_bpe, cmap_bpp, false);
++    }
++    return DecodeTgaPixel(src, bpp, grey);
++  };
++
++  if (!rle) {
++    if (off + total_px * bpp_bytes > size) {
++      *why = "truncated uncompressed TGA";
++      return false;
++    }
++    for (size_t i = 0; i < total_px; i++) {
++      argb[i] = read_pixel(p + off + i * bpp_bytes);
++    }
++  } else {
++    size_t out_idx = 0;
++    while (out_idx < total_px) {
++      if (off >= size) {
++        *why = "truncated RLE TGA";
++        return false;
++      }
++      const uint8_t hdr = p[off++];
++      const size_t count = size_t(hdr & 0x7Fu) + 1u;
++      if (out_idx + count > total_px) {
++        *why = "corrupt RLE TGA packet";
++        return false;
++      }
++      if (hdr & 0x80u) {
++        if (off + bpp_bytes > size) {
++          *why = "truncated RLE TGA pixel";
++          return false;
++        }
++        const uint32_t val = read_pixel(p + off);
++        off += bpp_bytes;
++        for (size_t k = 0; k < count; k++) argb[out_idx++] = val;
++      } else {
++        if (off + count * bpp_bytes > size) {
++          *why = "truncated RLE TGA literal";
++          return false;
++        }
++        for (size_t k = 0; k < count; k++) {
++          argb[out_idx++] = read_pixel(p + off);
++          off += bpp_bytes;
++        }
++      }
++    }
++  }
++
++  owned->resize(total_px * 4u);
++  const bool top_down = (desc & 0x20u) != 0;
++  const bool right_left = (desc & 0x10u) != 0;
++  for (uint32_t y = 0; y < h; y++) {
++    const uint32_t sy = top_down ? y : (h - 1u - y);
++    for (uint32_t x = 0; x < w; x++) {
++      const uint32_t sx = right_left ? (w - 1u - x) : x;
++      const uint32_t px = argb[size_t(sy) * w + sx];
++      std::memcpy(owned->data() + (size_t(y) * w + x) * 4u, &px, 4);
++    }
++  }
++  img->width = w;
++  img->height = h;
++  img->levels = 1;
++  img->format = D3DFMT_A8R8G8B8;
++  img->cube = false;
++  img->data = owned->data();
++  img->size = uint32_t(owned->size());
++  return true;
++}
++
+ // The next mip level of an uncompressed image: each pixel the average of
+ // the 2x2 (or 2x1 / 1x2 at the edges of odd sizes) block above it, per
+ // channel, through A8R8G8B8.
+@@ -182,21 +341,38 @@ uint32_t CreateFromMemory(Ctx& c, bool cube, uint32_t device, uint32_t src, uint
+   if (!EnsureReadable(c, src, size)) return D3DERR_INVALIDCALL;
+   const uint8_t* p = reinterpret_cast<const uint8_t*>(GPtr(src));
+   Image img;
++  std::vector<uint8_t> tga_owned;
++  std::vector<uint8_t> conv_owned;
+   std::string why;
++  bool is_tga = false;
+   if (!ParseDds(p, size, &img, &why)) {
+-    char magic[5] = {};
+-    std::memcpy(magic, p, std::min<uint32_t>(4, size));
+-    for (char& ch : magic)
+-      if (ch && (ch < 32 || ch > 126)) ch = '.';
+-    FatalF("d3dx9: texture from memory: %s (%u bytes, starts \"%s\"): not supported yet",
+-           why.c_str(), size, magic);
+-  }
+-  if (img.cube != cube)
+-    FatalF("d3dx9: a %s DDS for a %s texture", img.cube ? "cube" : "2D",
+-           cube ? "cube" : "2D");
++    std::string tga_why;
++    if (!cube && ParseTga(p, size, &img, &tga_owned, &tga_why)) {
++      is_tga = true;
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3dx9: loaded TGA payload via texture-from-memory fallback (%ux%u, %u bytes)\n",
++              img.width, img.height, size);
++    } else {
++      char magic[5] = {};
++      std::memcpy(magic, p, std::min<uint32_t>(4, size));
++      for (char& ch : magic)
++        if (ch && (ch < 32 || ch > 126)) ch = '.';
++      WarnF("d3dx9: unsupported texture from memory: %s (%u bytes, starts \"%s\")\n",
++            why.c_str(), size, magic);
++      return D3DXERR_INVALIDDATA;
++    }
++  }
++  if (img.cube != cube) {
++    WarnF("d3dx9: a %s image for a %s texture (rejected)\n", img.cube ? "cube" : "2D",
++          cube ? "cube" : "2D");
++    return D3DXERR_INVALIDDATA;
++  }
+   if (info) {
++    constexpr uint32_t D3DXIFF_TGA = 3;
+     *G<D3DXIMAGE_INFO>(info) = {img.width, img.height, 1, img.levels, img.format,
+-                                cube ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE, D3DXIFF_DDS};
++                                cube ? D3DRTYPE_CUBETEXTURE : D3DRTYPE_TEXTURE,
++                                is_tga ? D3DXIFF_TGA : D3DXIFF_DDS};
+   }
+   auto from_file = [](uint32_t v) {
+     return v == 0 || v == D3DX_DEFAULT || v == D3DX_DEFAULT_NONPOW2 || v == D3DX_FROM_FILE;
+@@ -204,13 +380,46 @@ uint32_t CreateFromMemory(Ctx& c, bool cube, uint32_t device, uint32_t src, uint
+   uint32_t w = from_file(width) ? img.width : width;
+   uint32_t h = from_file(height) ? img.height : height;
+   if (cube) h = w;
+-  if (w != img.width || h != img.height)
+-    FatalF("d3dx9: resizing a %ux%u image to %ux%u not supported yet", img.width,
+-           img.height, w, h);
++  if (w != img.width || h != img.height) {
++    static std::atomic<bool> warned{false};
++    if (!warned.exchange(true))
++      WarnF("d3dx9: requested texture resize %ux%u -> %ux%u (keeping source size)\n",
++            img.width, img.height, w, h);
++    w = img.width;
++    h = img.height;
++  }
+   uint32_t fmt = (format == D3DFMT_UNKNOWN || format == D3DX_DEFAULT ||
+                   format == D3DFMT_FROM_FILE) ? img.format : format;
+-  if (fmt != img.format)
+-    FatalF("d3dx9: converting format %X to %X not supported yet", img.format, fmt);
++  if (fmt != img.format) {
++    const gfx::Format src_f = FormatFromD3D(img.format);
++    const gfx::Format dst_f = FormatFromD3D(fmt);
++    if (!cube && img.levels == 1 && !gfx::IsCompressed(src_f) && !gfx::IsCompressed(dst_f) &&
++        dst_f != gfx::Format::Unknown && dst_f != gfx::Format::P8 && !IsDepthFormat(dst_f) &&
++        !gfx::IsFloat(dst_f)) {
++      const uint32_t sbpp = gfx::BitsPerPixel(src_f) / 8;
++      const uint32_t spitch = gfx::RowPitch(src_f, w);
++      const uint32_t dbpp = gfx::BitsPerPixel(dst_f) / 8;
++      const uint32_t dpitch = gfx::RowPitch(dst_f, w);
++      conv_owned.resize(size_t(dpitch) * h);
++      for (uint32_t y = 0; y < h; y++) {
++        for (uint32_t x = 0; x < w; x++) {
++          uint32_t px = gfx::DecodePixel(img.data + size_t(y) * spitch + size_t(x) * sbpp, src_f);
++          if (color_key && ((px & 0x00FFFFFFu) == (color_key & 0x00FFFFFFu))) px = 0;
++          gfx::EncodePixel(conv_owned.data() + size_t(y) * dpitch + size_t(x) * dbpp, dst_f, px);
++        }
++      }
++      img.data = conv_owned.data();
++      img.size = uint32_t(conv_owned.size());
++      img.format = fmt;
++      color_key = 0;
++    } else {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3dx9: converting format %X to %X not supported (using %X)\n", img.format, fmt,
++              img.format);
++      fmt = img.format;
++    }
++  }
+   gfx::Format f = FormatFromD3D(fmt);
+   uint32_t full = 1;
+   for (uint32_t s = std::max(w, h); s > 1; s >>= 1) full++;
+@@ -223,8 +432,26 @@ uint32_t CreateFromMemory(Ctx& c, bool cube, uint32_t device, uint32_t src, uint
+           img.levels, want, img.levels);
+     want = img.levels;
+   }
+-  if (color_key)
+-    FatalF("d3dx9: colour key %08X on a texture from memory not supported yet", color_key);
++  if (color_key) {
++    if (!cube && img.levels == 1 && !gfx::IsCompressed(f)) {
++      const uint32_t bpp = gfx::BitsPerPixel(f) / 8;
++      const uint32_t pitch = gfx::RowPitch(f, w);
++      conv_owned.assign(img.data, img.data + img.size);
++      for (uint32_t y = 0; y < h; y++) {
++        for (uint32_t x = 0; x < w; x++) {
++          uint8_t* dst_px = conv_owned.data() + size_t(y) * pitch + size_t(x) * bpp;
++          uint32_t px = gfx::DecodePixel(dst_px, f);
++          if ((px & 0x00FFFFFFu) == (color_key & 0x00FFFFFFu))
++            gfx::EncodePixel(dst_px, f, 0);
++        }
++      }
++      img.data = conv_owned.data();
++    } else {
++      static std::atomic<bool> warned{false};
++      if (!warned.exchange(true))
++        WarnF("d3dx9: colour key %08X on compressed/cube texture ignored\n", color_key);
++    }
++  }
+ 
+   Device* d = DeviceOf(device);
+   uint32_t tex;

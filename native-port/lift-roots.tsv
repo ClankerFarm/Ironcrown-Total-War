@@ -751,3 +751,31 @@ medieval2.exe	0141C2E4	0141C2EC
 medieval2.exe	013EAAD4	013EAADC
 # Top-level crash reporter filter reached indirectly from SEH scope 013F09C0.
 medieval2.exe	00F0E520
+
+# Main EXE: remaining .data single-pointer-per-struct callbacks not matched by
+# contiguous run scanners (BATTLEFIELD::Config helper at 01646F1C, and the 23
+# sibling stride-0x88 callbacks in 01650304..016512F4 alongside 00E640A0).
+medieval2.exe	00D7A250
+medieval2.exe	00E63FE0
+medieval2.exe	00E64070
+medieval2.exe	00E640F0
+medieval2.exe	00E64120
+medieval2.exe	00E64180
+medieval2.exe	00E64200
+medieval2.exe	00E64290
+medieval2.exe	00E64310
+medieval2.exe	00E64340
+medieval2.exe	00E643A0
+medieval2.exe	00E643D0
+medieval2.exe	00E64420
+medieval2.exe	00E64450
+medieval2.exe	00E644B0
+medieval2.exe	00E64530
+medieval2.exe	00E64560
+medieval2.exe	00E645C0
+medieval2.exe	00E64640
+medieval2.exe	00E64670
+medieval2.exe	00E646D0
+medieval2.exe	00E64700
+medieval2.exe	00E64750
+medieval2.exe	00E647E0

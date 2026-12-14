@@ -47,8 +47,6 @@ void f_00C35210_lifted(::recomp::Ctx& c);
 void f_00C1DD20_lifted(::recomp::Ctx& c);
 void f_005E46C0_lifted(::recomp::Ctx& c);
 void f_00599530_lifted(::recomp::Ctx& c);
-void f_00467C10_lifted(::recomp::Ctx& c);
-void f_004CCA50_lifted(::recomp::Ctx& c);
 void f_00595490_lifted(::recomp::Ctx& c);
 void f_004679C0_lifted(::recomp::Ctx& c);
 void f_004CB6F0_lifted(::recomp::Ctx& c);
@@ -1525,6 +1523,19 @@ constexpr uint32_t kStockEduCap = 500u;
 constexpr uint32_t kEduEntryStride = 0x3E4u;
 constexpr uint32_t kRelocEduBase = 0x28000000u;
 
+inline bool ExtendedCompatEnabled() {
+  return mfmtw::qol::GetConfig().extended_compat;
+}
+
+inline void PatchStratBorderVbCapacity() {
+  constexpr uint32_t kBorderVbMaxVertsVa = 0x016236E4u;
+  if (recomp::g_proc && recomp::g_proc->mem.IsCommitted(kBorderVbMaxVertsVa) &&
+      SafeRd32(kBorderVbMaxVertsVa) == 40000u) {
+    SafeWr32(kBorderVbMaxVertsVa, 262144u);
+    mfmtw::qol::DiagLog("compat", "expanded strat-map border vertex buffer cap (40000 -> 262144)");
+  }
+}
+
 std::mutex g_extender_mutex;
 std::unordered_map<uint32_t, std::array<uint64_t, 4>> g_edu_ownership;
 std::set<uint32_t> g_homeless_factions;
@@ -1968,7 +1979,8 @@ void f_00D491B0(::recomp::Ctx& c) {
   }
 
   // Consume optional `no_destroy` directive before `levels` in export_descr_buildings.txt.
-  if (return_address == 0x008AC14Au && IsLexerAtKeyword(c.ecx, "no_destroy")) {
+  if (ExtendedCompatEnabled() && return_address == 0x008AC14Au &&
+      IsLexerAtKeyword(c.ecx, "no_destroy")) {
     const auto saved = c;
     c.ecx = saved.ecx;
     recomp::CallGuest(c, 0x00D48FA0u, {});
@@ -1976,7 +1988,7 @@ void f_00D491B0(::recomp::Ctx& c) {
   }
 
   // Parse extra resources (IDs 29..31, e.g. `livestock`) in descr_sm_resources.txt (f_008E3CE0).
-  if (return_address == 0x008E3E7Eu) {
+  if (ExtendedCompatEnabled() && return_address == 0x008E3E7Eu) {
     const uint32_t lexer = c.ecx;
     while (IsLexerAtKeyword(lexer, "type")) {
       const auto saved = c;
@@ -2069,7 +2081,8 @@ void f_00D491B0(::recomp::Ctx& c) {
   }
 
   // Consume `can_homeless yes/no` in descr_sm_factions.txt (f_008D3C80).
-  if (return_address >= 0x008D3C80u && return_address <= 0x008D4B00u) {
+  if (ExtendedCompatEnabled() && return_address >= 0x008D3C80u &&
+      return_address <= 0x008D4B00u) {
     const uint32_t parser = c.ecx;
     while (IsLexerAtKeyword(parser, "can_homeless")) {
       const auto saved = c;
@@ -2092,7 +2105,8 @@ void f_00D491B0(::recomp::Ctx& c) {
   }
 
   // Parse `hidden_resources` in export_descr_buildings.txt (f_008AC7F0) beyond stock 64 cap.
-  if (return_address >= 0x008AC7F0u && return_address <= 0x008AD500u) {
+  if (ExtendedCompatEnabled() && return_address >= 0x008AC7F0u &&
+      return_address <= 0x008AD500u) {
     const uint32_t parser = c.ecx;
     if (IsLexerAtKeyword(parser, "hidden_resources")) {
       const auto saved = c;
@@ -2153,8 +2167,9 @@ void f_00D491B0(::recomp::Ctx& c) {
   }
 
   // Consume optional `seasons ...` line after `timescale`/`turns_per_year` in descr_strat.txt.
-  if (return_address == 0x0047EF9Du || return_address == 0x00D054A9u ||
-      return_address == 0x00CE3CA0u) {
+  if (ExtendedCompatEnabled() &&
+      (return_address == 0x0047EF9Du || return_address == 0x00D054A9u ||
+       return_address == 0x00CE3CA0u)) {
     while (IsLexerAtKeyword(c.ecx, "seasons")) {
       const auto saved = c;
       recomp::CallGuest(c, 0x00D48FA0u, {});
@@ -2771,54 +2786,6 @@ void f_00599530(::recomp::Ctx& c) {
     recomp::Wr32(cost, 0);
   }
   f_00599530_lifted(c);
-}
-
-namespace {
-bool FastAiTurn() {
-  if (!mfmtw::qol::GetConfig().fast_campaign_turns) return false;
-  const uint32_t factions = SafeRd32(kFactionTableMgrVa);
-  const uint32_t battle = SafeRd32(0x02BB706Cu);
-  const uint32_t active_faction = SafeRd32(factions + 0x340u);
-  return active_faction && Mapped(active_faction + 0xD4u) &&
-      SafeRd32(active_faction + 0xD4u) == 0 &&
-      Mapped(battle + 0x4Eu, 1) && SafeRd32(battle + 0x20u) != 3 &&
-      !(recomp::Rd8(0x01B63C18u) && recomp::Rd8(battle + 0x4Eu));
-}
-}  // namespace
-
-void f_004CCA50(::recomp::Ctx& c) {
-  // Native "move without presentation" path. The stock routine takes it
-  // for unseen movement, while the fast-turn option also uses it for
-  // visible movement with no player target.
-  const uint32_t factions = SafeRd32(kFactionTableMgrVa);
-  const uint32_t options = SafeRd32(0x02C2BF24u);
-  const uint32_t actor = SafeRd32(c.esp + 4u);
-  if (actor && options && Mapped(options + 0x362u, 1) && FastAiTurn() &&
-      !recomp::Rd8(options + 0x362u) &&
-      SafeRd32(SafeRd32(actor + 0x84u)) == SafeRd32(factions + 0x340u)) {
-    const auto entry = c;
-    const bool targets_player =
-        (recomp::CallGuest(c, 0x004C6CA0u, {actor}) & 0xFFu) != 0;
-    c = entry;
-    if (!targets_player) {
-      recomp::Wr8(options + 0x361u, 1);
-      c.eax = (c.eax & ~0xFFu) | 1u;
-      c.esp += 16u;
-      return;
-    }
-  }
-  f_004CCA50_lifted(c);
-}
-
-void f_00467C10(::recomp::Ctx& c) {
-  const uint32_t options = c.ecx;
-  if (FastAiTurn() && Mapped(options + 0x362u, 1) &&
-      recomp::Rd8(options + 0x361u) && !recomp::Rd8(options + 0x362u)) {
-    recomp::x87::LoadI32(c.fpu, 99);
-    c.esp += 4u;
-    return;
-  }
-  f_00467C10_lifted(c);
 }
 
 namespace {
@@ -3912,14 +3879,21 @@ void f_008E2ED0(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
   f_008E2ED0_lifted(c);
   if (ret == 0x00411E0Cu && c.eax > 10u) {
-    mfmtw::qol::DiagLog("extender", "allowing %u religions past stock 10-religion guard", c.eax);
-    c.eax = 10u;
+    if (ExtendedCompatEnabled()) {
+      mfmtw::qol::DiagLog("extender", "allowing %u religions past stock 10-religion guard", c.eax);
+      c.eax = 10u;
+    } else {
+      std::fprintf(stderr,
+                   "compat: Standard Mode blocks >10 religions (%u found); switch to Extended Mode\n",
+                   c.eax);
+    }
   }
 }
 
 void f_008BC120(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
-  if (ret == 0x008BD204u && SafeRd32(c.esp + 0x34u) > SafeRd32(kCultureCountVa)) {
+  if (ExtendedCompatEnabled() && ret == 0x008BD204u &&
+      SafeRd32(c.esp + 0x34u) > SafeRd32(kCultureCountVa)) {
     const auto saved = c;
     c.ecx = kCultureVecVa;
     recomp::CallGuest(c, 0x008BC5E0u, {saved.ecx});
@@ -3930,7 +3904,8 @@ void f_008BC120(::recomp::Ctx& c) {
 
 void f_008D2CB0(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
-  if (ret == 0x008D4A03u && SafeRd32(c.esp + 0x38u) > SafeRd32(kFactionCountVa)) {
+  if (ExtendedCompatEnabled() && ret == 0x008D4A03u &&
+      SafeRd32(c.esp + 0x38u) > SafeRd32(kFactionCountVa)) {
     const auto saved = c;
     c.ecx = kFactionVecVa;
     recomp::CallGuest(c, 0x008D39A0u, {saved.ecx});
@@ -4143,7 +4118,7 @@ void f_008EEF20(::recomp::Ctx& c) {
 void f_00408130(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
   if (ret == 0x008EFC4Fu && SafeRd32(c.esp + 12u) == kStockEduCap) {
-    SafeWr32(c.esp + 12u, kMaxEduEntries);
+    SafeWr32(c.esp + 12u, ExtendedCompatEnabled() ? kMaxEduEntries : kStockEduCap);
   }
   f_00408130_lifted(c);
 }
@@ -4151,12 +4126,13 @@ void f_00408130(::recomp::Ctx& c) {
 void f_008EC9E0(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
   if (ret == 0x008EFCCBu && SafeRd32(c.esp + 12u) == kStockEduCap) {
-    SafeWr32(c.esp + 12u, kMaxEduEntries);
+    SafeWr32(c.esp + 12u, ExtendedCompatEnabled() ? kMaxEduEntries : kStockEduCap);
   }
   f_008EC9E0_lifted(c);
 }
 
 void f_008F32E0(::recomp::Ctx& c) {
+  PatchStratBorderVbCapacity();
   const uint32_t db = c.ecx;
   const uint32_t lexer = SafeRd32(c.esp + 4u);
   if (!db || !lexer) {
@@ -4168,11 +4144,19 @@ void f_008F32E0(::recomp::Ctx& c) {
   const uint32_t scratch = c.esp - 0x20u;
   c.esp = scratch;
 
+  const uint32_t max_edu = ExtendedCompatEnabled() ? kMaxEduEntries : kStockEduCap;
   bool ok = true;
   while (SafeRd32(lexer + 0x10u) < SafeRd32(lexer + 0x08u)) {
     const uint32_t idx = SafeRd32(db + 0x79954u);
-    if (idx >= kMaxEduEntries) {
-      mfmtw::qol::DiagLog("extender", "EDU max records (%u) exceeded", kMaxEduEntries);
+    if (idx >= max_edu) {
+      if (!ExtendedCompatEnabled()) {
+        std::fprintf(stderr,
+                     "compat: Standard Mode hit vanilla %u-unit EDU cap; switch to Extended Mode in Ironcrown\n",
+                     kStockEduCap);
+        mfmtw::qol::DiagLog("compat", "Standard Mode blocked EDU entry %u (vanilla cap=%u)", idx, kStockEduCap);
+      } else {
+        mfmtw::qol::DiagLog("extender", "EDU max records (%u) exceeded", kMaxEduEntries);
+      }
       ok = false;
       break;
     }
@@ -5282,7 +5266,7 @@ std::unordered_map<std::string, uint32_t> g_extra_ui_textures;
 void f_00C98A70(::recomp::Ctx& c) {
   const uint32_t mgr = c.ecx;
   const uint32_t count = SafeRd32(mgr + 0x1EDC4u);
-  if (count < 400u) {
+  if (count < 400u || !ExtendedCompatEnabled()) {
     f_00C98A70_lifted(c);
     return;
   }
@@ -5514,6 +5498,7 @@ std::unordered_map<std::string, uint32_t> g_cuf_font_strings;
 void f_00D493C0(::recomp::Ctx& c) {
   const uint32_t ret = SafeRd32(c.esp);
   f_00D493C0_lifted(c);
+  if (!ExtendedCompatEnabled()) return;
   if (ret == 0x00C445D8u) {
     g_active_font_name = ToLowerAscii(ReadGuestCString(c.eax));
   } else if (ret == 0x00C44067u) {
@@ -8124,7 +8109,7 @@ void hook_00D94B13(::recomp::Ctx& c) {
     SafeWr32(c.esp, 0x00D94B16u);
     ::recomp::Dispatch(c, fn, 0x00D94B13u);
   }
-  if (c.eax == 4u && SafeRd32(c.esp + 0x8u) == 0x22u) {
+  if (ExtendedCompatEnabled() && c.eax == 4u && SafeRd32(c.esp + 0x8u) == 0x22u) {
     g_geography_db_v22 = true;
     SafeWr32(c.esp + 0x8u, 0x1Eu);
     mfmtw::qol::DiagLog("extender", "loading v0x22 descr_geography_new.db");

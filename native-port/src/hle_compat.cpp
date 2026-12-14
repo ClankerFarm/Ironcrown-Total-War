@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -53,6 +54,107 @@ uint32_t SteamUserObject() {
   return object;
 }
 
+uint32_t EmptyGuestString() {
+  using namespace recomp::hle;
+  static uint32_t empty = 0;
+  if (!empty) empty = recomp::HeapAllocProcess(4, true);
+  return empty;
+}
+
+uint32_t SteamAppsObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(16 * 4, true);
+    const uint32_t noop0 = ThunkFor("steam_api.dll", "ISteamApps::Stub0");
+    for (uint32_t i = 0; i < 16; ++i) Wr32(vtable + i * 4, noop0);
+    Wr32(vtable + 0x18, ThunkFor("steam_api.dll", "ISteamApps::BIsSubscribedApp"));
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+  }
+  return object;
+}
+
+uint32_t SteamFriendsObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(32 * 4, true);
+    const uint32_t empty_fn = ThunkFor("steam_api.dll", "ISteamFriends::GetEmptyString");
+    for (uint32_t i = 0; i < 32; ++i) Wr32(vtable + i * 4, empty_fn);
+    Wr32(vtable + 0x1C, ThunkFor("steam_api.dll", "ISteamFriends::GetFriendPersonaName"));
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+  }
+  return object;
+}
+
+uint32_t SteamNetworkingObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(16 * 4, true);
+    Wr32(vtable + 0x00, ThunkFor("steam_api.dll", "ISteamNetworking::SendP2PPacket"));
+    Wr32(vtable + 0x04, ThunkFor("steam_api.dll", "ISteamNetworking::IsP2PPacketAvailable"));
+    Wr32(vtable + 0x08, ThunkFor("steam_api.dll", "ISteamNetworking::ReadP2PPacket"));
+    Wr32(vtable + 0x0C, ThunkFor("steam_api.dll", "ISteamNetworking::CloseP2PSessionWithUser"));
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+  }
+  return object;
+}
+
+uint32_t SteamGameServerObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(32 * 4, true);
+    const uint32_t noop0 = ThunkFor("steam_api.dll", "ISteamGameServer::Stub0");
+    for (uint32_t i = 0; i < 32; ++i) Wr32(vtable + i * 4, noop0);
+    Wr32(vtable + 0x10, ThunkFor("steam_api.dll", "ISteamGameServer::GetSteamID"));
+    Wr32(vtable + 0x44, ThunkFor("steam_api.dll", "ISteamGameServer::SetKeyValue"));
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+  }
+  return object;
+}
+
+uint32_t SteamMatchmakingObject() {
+  using namespace recomp;
+  using namespace recomp::hle;
+  static uint32_t object = 0;
+  if (!object) {
+    const uint32_t vtable = HeapAllocProcess(32 * 4, true);
+    const uint32_t noop0 = ThunkFor("steam_api.dll", "ISteamMatchmaking::Stub0");
+    for (uint32_t i = 0; i < 32; ++i) Wr32(vtable + i * 4, noop0);
+    Wr32(vtable + 0x10, ThunkFor("steam_api.dll", "ISteamMatchmaking::RequestLobbyList"));
+    Wr32(vtable + 0x14, ThunkFor("steam_api.dll", "ISteamMatchmaking::AddRequestLobbyListStringFilter"));
+    Wr32(vtable + 0x24, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyByIndex"));
+    Wr32(vtable + 0x28, ThunkFor("steam_api.dll", "ISteamMatchmaking::CreateLobby"));
+    Wr32(vtable + 0x2C, ThunkFor("steam_api.dll", "ISteamMatchmaking::JoinLobby"));
+    Wr32(vtable + 0x30, ThunkFor("steam_api.dll", "ISteamMatchmaking::LeaveLobby"));
+    Wr32(vtable + 0x38, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetNumLobbyMembers"));
+    Wr32(vtable + 0x3C, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyMemberByIndex"));
+    Wr32(vtable + 0x40, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyData"));
+    Wr32(vtable + 0x44, ThunkFor("steam_api.dll", "ISteamMatchmaking::SetLobbyData"));
+    Wr32(vtable + 0x48, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyDataCount"));
+    Wr32(vtable + 0x4C, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyDataByIndex"));
+    Wr32(vtable + 0x54, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyMemberData"));
+    Wr32(vtable + 0x58, ThunkFor("steam_api.dll", "ISteamMatchmaking::SetLobbyMemberData"));
+    Wr32(vtable + 0x5C, ThunkFor("steam_api.dll", "ISteamMatchmaking::SendLobbyChatMsg"));
+    Wr32(vtable + 0x60, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyChatEntry"));
+    Wr32(vtable + 0x68, ThunkFor("steam_api.dll", "ISteamMatchmaking::SetLobbyGameServer"));
+    Wr32(vtable + 0x6C, ThunkFor("steam_api.dll", "ISteamMatchmaking::GetLobbyGameServer"));
+    object = HeapAllocProcess(4, true);
+    Wr32(object, vtable);
+  }
+  return object;
+}
+
 }  // namespace
 
 // The user wants the single-player game to work without a Steam client.
@@ -68,6 +170,15 @@ HLE("steam_api.dll", SteamAPI_RunCallbacks, 0) { return 0; }
 HLE("steam_api.dll", SteamAPI_Shutdown, 0) { return 0; }
 HLE("steam_api.dll", SteamClient, 0) { return SteamClientObject(); }
 HLE("steam_api.dll", SteamUser, 0) { return SteamUserObject(); }
+HLE("steam_api.dll", SteamApps, 0) { return SteamAppsObject(); }
+HLE("steam_api.dll", SteamFriends, 0) { return SteamFriendsObject(); }
+HLE("steam_api.dll", SteamNetworking, 0) { return SteamNetworkingObject(); }
+HLE("steam_api.dll", SteamGameServerNetworking, 0) { return SteamNetworkingObject(); }
+HLE("steam_api.dll", SteamGameServer, 0) { return SteamGameServerObject(); }
+HLE("steam_api.dll", SteamMatchmaking, 0) { return SteamMatchmakingObject(); }
+HLE("steam_api.dll", SteamGameServer_Init, recomp::hle::kCdecl) { return 0; }
+HLE("steam_api.dll", SteamGameServer_RunCallbacks, 0) { return 0; }
+HLE("steam_api.dll", SteamGameServer_Shutdown, 0) { return 0; }
 
 // Accept Steam listener registration for offline single-player startup. With
 // no Steam event source, RunCallbacks intentionally dispatches no guest events.
@@ -97,6 +208,81 @@ HLE_NAMED("steam_api.dll", "ISteamUser::GetSteamID", SteamUser_GetSteamID, 1) {
   recomp::Wr32(out + 4, 0x01100001u);
   return out;
 }
+
+HLE_NAMED("steam_api.dll", "ISteamApps::Stub0", SteamApps_Stub0, 0) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamApps::BIsSubscribedApp", SteamApps_BIsSubscribedApp, 1) { return 1; }
+HLE_NAMED("steam_api.dll", "ISteamFriends::GetEmptyString", SteamFriends_Empty, 0) { return EmptyGuestString(); }
+HLE_NAMED("steam_api.dll", "ISteamFriends::GetFriendPersonaName", SteamFriends_GetFriendPersonaName, 2) {
+  return EmptyGuestString();
+}
+HLE_NAMED("steam_api.dll", "ISteamNetworking::SendP2PPacket", SteamNet_SendP2PPacket, 5) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamNetworking::IsP2PPacketAvailable", SteamNet_IsP2PAvail, 1) {
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 0))) recomp::Wr32(p, 0);
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamNetworking::ReadP2PPacket", SteamNet_ReadP2PPacket, 4) {
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 2))) recomp::Wr32(p, 0);
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamNetworking::CloseP2PSessionWithUser", SteamNet_CloseP2P, 2) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamGameServer::Stub0", SteamGS_Stub0, 0) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamGameServer::GetSteamID", SteamGS_GetSteamID, 1) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  if (out) {
+    recomp::Wr32(out, 0x00000001u);
+    recomp::Wr32(out + 4, 0x01100001u);
+  }
+  return out;
+}
+HLE_NAMED("steam_api.dll", "ISteamGameServer::SetKeyValue", SteamGS_SetKeyValue, 2) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::Stub0", SteamMM_Stub0, 0) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::RequestLobbyList", SteamMM_RequestLobbyList, 0) {
+  c.edx = 0;
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::AddRequestLobbyListStringFilter", SteamMM_AddStrFilter, 3) {
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyByIndex", SteamMM_GetLobbyByIndex, 2) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  if (out) {
+    recomp::Wr32(out, 0);
+    recomp::Wr32(out + 4, 0);
+  }
+  return out;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::CreateLobby", SteamMM_CreateLobby, 2) {
+  c.edx = 0;
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::JoinLobby", SteamMM_JoinLobby, 2) {
+  c.edx = 0;
+  return 0;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::LeaveLobby", SteamMM_LeaveLobby, 2) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetNumLobbyMembers", SteamMM_GetNumMembers, 2) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyMemberByIndex", SteamMM_GetMemberByIdx, 4) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 0));
+  if (out) {
+    recomp::Wr32(out, 0);
+    recomp::Wr32(out + 4, 0);
+  }
+  return out;
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyData", SteamMM_GetLobbyData, 3) {
+  return EmptyGuestString();
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::SetLobbyData", SteamMM_SetLobbyData, 4) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyDataCount", SteamMM_GetLobbyDataCount, 2) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyDataByIndex", SteamMM_GetLobbyDataByIndex, 7) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyMemberData", SteamMM_GetLobbyMemberData, 5) {
+  return EmptyGuestString();
+}
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::SetLobbyMemberData", SteamMM_SetLobbyMemberData, 4) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::SendLobbyChatMsg", SteamMM_SendLobbyChatMsg, 4) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyChatEntry", SteamMM_GetLobbyChatEntry, 7) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::SetLobbyGameServer", SteamMM_SetLobbyGameServer, 6) { return 0; }
+HLE_NAMED("steam_api.dll", "ISteamMatchmaking::GetLobbyGameServer", SteamMM_GetLobbyGameServer, 5) { return 0; }
 
 namespace {
 
@@ -1684,6 +1870,195 @@ HLE("d3dx9_30.dll", D3DXLoadSurfaceFromSurface, 8) {
   HeapFreeProcess(scratch);
   return result;
 }
+
+// ---- Engine-wide safe Win32 / D3DX9 / WinSock / DbgHelp / AVI / VfW shims ----
+
+HLE("d3dx9_30.dll", D3DXCreateRenderToSurface, 7) {
+  const uint32_t pp_out = uint32_t(recomp::hle::Arg(c, 6));
+  if (pp_out) recomp::Wr32(pp_out, 0u);
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true))
+    recomp::WarnF("d3dx9_30.dll!D3DXCreateRenderToSurface: not implemented (returning E_NOTIMPL)\n");
+  return 0x80004001u;  // E_NOTIMPL
+}
+
+HLE("d3dx9_30.dll", D3DXSaveTextureToFileA, 4) {
+  static std::atomic<bool> warned{false};
+  if (!warned.exchange(true))
+    recomp::WarnF("d3dx9_30.dll!D3DXSaveTextureToFileA: not implemented (returning E_NOTIMPL)\n");
+  return 0x80004001u;
+}
+
+HLE("user32.dll", GetWindowDC, 1) {
+  return recomp::CallGuest(c, recomp::hle::ThunkFor("user32.dll", "GetDC"),
+                           {recomp::hle::Arg(c, 0)});
+}
+
+HLE("gdi32.dll", BitBlt, 9) { return 1; }
+
+HLE_NAMED("msvfw32.dll", "#2", VideoForWindowsVersion, 0) {
+  // VideoForWindowsVersion(): major.minor in high word (>= 0x010A required by M2TW).
+  return 0x040003B6u;
+}
+
+// Offline WinSock 1.1 ordinal stubs (TCP/UDP socket creation fails cleanly).
+HLE_NAMED("wsock32.dll", "#2", wsock_bind, 3) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#3", wsock_closesocket, 1) { return 0; }
+HLE_NAMED("wsock32.dll", "#16", wsock_recv, 4) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#17", wsock_recvfrom, 6) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#18", wsock_select, 5) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#20", wsock_sendto, 6) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#21", wsock_setsockopt, 5) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#23", wsock_socket, 3) { return 0xFFFFFFFFu; }
+HLE_NAMED("wsock32.dll", "#111", wsock_WSAGetLastError, 0) { return 10050u; }  // WSAENETDOWN
+
+// Video recording (avifil32.dll): safe failure stubs.
+HLE("avifil32.dll", AVIFileInit, 0) { return 0; }
+HLE("avifil32.dll", AVIFileRelease, 1) { return 0; }
+HLE("avifil32.dll", AVIStreamRelease, 1) { return 0; }
+HLE("avifil32.dll", AVIFileOpenA, 4) {
+  if (const uint32_t pp = uint32_t(recomp::hle::Arg(c, 0))) recomp::Wr32(pp, 0u);
+  return 0x80004005u;
+}
+HLE("avifil32.dll", AVIFileCreateStreamA, 3) {
+  if (const uint32_t pp = uint32_t(recomp::hle::Arg(c, 1))) recomp::Wr32(pp, 0u);
+  return 0x80004005u;
+}
+HLE("avifil32.dll", AVIStreamSetFormat, 4) { return 0x80004005u; }
+HLE("avifil32.dll", AVIStreamWrite, 8) { return 0x80004005u; }
+
+// Crash/stack-walk symbol helpers (dbghelp.dll): safe failure stubs.
+// 64-bit variants take DWORD64 (2 stack dwords each on x86) and return DWORD64 in EDX:EAX.
+HLE("dbghelp.dll", StackWalk64, 9) { return 0; }
+HLE("dbghelp.dll", SymEnumSymbols, 6) { return 0; }
+HLE("dbghelp.dll", SymFromAddr, 5) { return 0; }
+HLE("dbghelp.dll", SymFunctionTableAccess64, 3) { return 0; }
+HLE("dbghelp.dll", SymGetLineFromAddr64, 5) { return 0; }
+HLE("dbghelp.dll", SymGetModuleBase64, 3) {
+  c.edx = 0;
+  return 0;
+}
+HLE("dbghelp.dll", SymGetTypeInfo, 6) { return 0; }
+HLE("dbghelp.dll", SymLoadModule64, 7) {
+  c.edx = 0;
+  return 0;
+}
+HLE("dbghelp.dll", SymSetContext, 3) { return 0; }
+
+// Kernel32 helpers referenced by medieval2.exe and msvcr71.dll.
+HLE("kernel32.dll", IsBadStringPtrA, 2) {
+  const uint32_t ptr = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t max_chars = uint32_t(recomp::hle::Arg(c, 1));
+  if (!ptr || !recomp::g_proc) return 1;
+  if (max_chars == 0) return 0;
+  for (uint32_t i = 0; i < max_chars; ++i) {
+    if (!recomp::g_proc->mem.IsCommitted(ptr + i)) return 1;
+    if (recomp::Rd8(ptr + i) == 0) return 0;
+  }
+  return 0;
+}
+
+HLE("kernel32.dll", GlobalHandle, 1) { return uint32_t(recomp::hle::Arg(c, 0)); }
+HLE("kernel32.dll", GetThreadLocale, 0) { return 0x0409u; }  // en-US LCID
+HLE("kernel32.dll", Beep, 2) { return 1; }
+
+HLE("kernel32.dll", GetDiskFreeSpaceA, 5) {
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 1))) recomp::Wr32(p, 8u);
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 2))) recomp::Wr32(p, 512u);
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 3))) recomp::Wr32(p, 10000000u);
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 4))) recomp::Wr32(p, 20000000u);
+  return 1;
+}
+
+HLE("kernel32.dll", GetLogicalDrives, 0) { return 0x4u; }  // C:\
+
+HLE("kernel32.dll", LocalFileTimeToFileTime, 2) {
+  const uint32_t src = uint32_t(recomp::hle::Arg(c, 0));
+  const uint32_t dst = uint32_t(recomp::hle::Arg(c, 1));
+  if (!src || !dst) return 0;
+  recomp::Wr32(dst, recomp::Rd32(src));
+  recomp::Wr32(dst + 4u, recomp::Rd32(src + 4u));
+  return 1;
+}
+
+HLE("kernel32.dll", LockFile, 5) { return 1; }
+HLE("kernel32.dll", UnlockFile, 5) { return 1; }
+
+HLE("kernel32.dll", MoveFileW, 2) {
+  return recomp::CallGuest(c, recomp::hle::ThunkFor("kernel32.dll", "MoveFileExW"),
+                           {recomp::hle::Arg(c, 0), recomp::hle::Arg(c, 1), 0u});
+}
+
+HLE("kernel32.dll", HeapValidate, 3) { return 1; }
+HLE("kernel32.dll", HeapCompact, 2) { return 0; }
+HLE("kernel32.dll", HeapWalk, 2) {
+  recomp::hle::SetLastError(259u);  // ERROR_NO_MORE_ITEMS
+  return 0;
+}
+HLE("kernel32.dll", SetLocalTime, 1) { return 0; }
+
+HLE("kernel32.dll", CreatePipe, 4) {
+  recomp::hle::SetLastError(120u);  // ERROR_CALL_NOT_IMPLEMENTED
+  return 0;
+}
+HLE("kernel32.dll", CreateProcessW, 10) {
+  recomp::hle::SetLastError(2u);  // ERROR_FILE_NOT_FOUND
+  return 0;
+}
+HLE("kernel32.dll", GetExitCodeProcess, 2) {
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 1))) recomp::Wr32(p, 0u);
+  return 1;
+}
+HLE("kernel32.dll", PeekNamedPipe, 6) { return 0; }
+HLE("kernel32.dll", ReadConsoleA, 5) { return 0; }
+HLE("kernel32.dll", ReadConsoleW, 5) { return 0; }
+HLE("kernel32.dll", ReadConsoleInputA, 4) { return 0; }
+HLE("kernel32.dll", ReadConsoleInputW, 4) { return 0; }
+HLE("kernel32.dll", PeekConsoleInputA, 4) { return 0; }
+HLE("kernel32.dll", GetNumberOfConsoleInputEvents, 2) {
+  if (const uint32_t p = uint32_t(recomp::hle::Arg(c, 1))) recomp::Wr32(p, 0u);
+  return 1;
+}
+HLE("kernel32.dll", SetConsoleMode, 2) { return 1; }
+
+// User32 / PSAPI / ComDlg32 shims referenced by lifted diagnostic, dialog, and string code paths.
+HLE("user32.dll", CharLowerW, 1) {
+  const auto lower16 = [](uint16_t ch) -> uint16_t {
+    if (ch >= u'A' && ch <= u'Z') return uint16_t(ch + (u'a' - u'A'));
+    if (ch >= 0xC0u && ch <= 0xDEu && ch != 0xD7u) return uint16_t(ch + 0x20u);
+    return ch;
+  };
+  const uint32_t p = uint32_t(recomp::hle::Arg(c, 0));
+  if ((p & 0xFFFF0000u) == 0u) return lower16(uint16_t(p & 0xFFFFu));
+  for (uint32_t cur = p;; cur += 2u) {
+    const uint16_t ch = recomp::Rd16(cur);
+    if (!ch) break;
+    recomp::Wr16(cur, lower16(ch));
+  }
+  return p;
+}
+
+HLE("user32.dll", GetDialogBaseUnits, 0) { return 0x00100008u; }
+HLE("user32.dll", DrawTextW, 5) { return 16; }
+HLE("user32.dll", DialogBoxIndirectParamA, 5) { return 0xFFFFFFFFu; }
+HLE("user32.dll", GetDlgItem, 2) { return 0; }
+HLE("user32.dll", CheckDlgButton, 3) { return 0; }
+HLE("user32.dll", GetSystemMenu, 2) { return 0; }
+HLE("user32.dll", EnableMenuItem, 3) { return 0xFFFFFFFFu; }
+HLE("user32.dll", EndDialog, 2) { return 1; }
+HLE("user32.dll", IsDlgButtonChecked, 2) { return 0; }
+
+HLE("psapi.dll", GetModuleInformation, 4) {
+  const uint32_t out = uint32_t(recomp::hle::Arg(c, 2));
+  const uint32_t cb = uint32_t(recomp::hle::Arg(c, 3));
+  if (!out || cb < 12u || !recomp::g_proc) return 0;
+  recomp::Wr32(out + 0u, recomp::g_proc->img.image_base);
+  recomp::Wr32(out + 4u, recomp::g_proc->img.image_size);
+  recomp::Wr32(out + 8u, recomp::g_proc->img.image_base);
+  return 1;
+}
+
+HLE("comdlg32.dll", GetOpenFileNameA, 1) { return 0; }
 
 // (pDestSurface, pDestPalette, pDestRect, pSrcMemory, SrcFormat, SrcPitch,
 //  pSrcPalette, pSrcRect, Filter, ColorKey)
