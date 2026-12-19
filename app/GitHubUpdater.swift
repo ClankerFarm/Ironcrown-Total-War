@@ -48,6 +48,7 @@ final class GitHubUpdater: ObservableObject {
     @Published var status: UpdateStatus = .idle
     @Published var currentVersion: String
     @Published var latestRelease: GitHubReleaseInfo?
+    @Published var availableReleases: [GitHubReleaseInfo] = []
     @Published var logLines: [String] = []
 
     init(currentVersion: String? = nil) {
@@ -64,9 +65,9 @@ final class GitHubUpdater: ObservableObject {
         logLines.append(line)
     }
 
-    func checkForUpdates() async {
+    func checkForUpdates(includePrereleases: Bool = false) async {
         status = .checking
-        let apiURL = URL(string: "https://api.github.com/repos/\(AppConstants.repoSlug)/releases?per_page=20")!
+        let apiURL = URL(string: "https://api.github.com/repos/\(AppConstants.repoSlug)/releases?per_page=30")!
         var req = URLRequest(url: apiURL)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("\(AppConstants.appName)/\(currentVersion)", forHTTPHeaderField: "User-Agent")
@@ -120,7 +121,10 @@ final class GitHubUpdater: ObservableObject {
                 )
             }
 
-            guard let best = candidates.max(by: { $0.version < $1.version }) else {
+            availableReleases = candidates.sorted { $0.version > $1.version }
+            let eligible = includePrereleases ? candidates : candidates.filter { !$0.prerelease }
+
+            guard let best = eligible.max(by: { $0.version < $1.version }) else {
                 latestRelease = nil
                 status = .noReleasesYet
                 return

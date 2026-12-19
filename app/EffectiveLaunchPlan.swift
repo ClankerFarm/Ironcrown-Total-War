@@ -164,7 +164,7 @@ struct EffectiveLaunchPlan: Equatable {
             resolvedMode = .stockBaseGame
         }
 
-        let needsExtender = input.m2exMode || !extras.isEmpty || input.diagnosticLogging
+        let needsExtender = input.m2exMode || !extras.isEmpty || input.diagnosticLogging || input.overrideDisplayFullscreen == false
         let enableConsoleShell: Bool? = (input.expandedConsole || input.m2exMode) ? true : nil
         let resetKeysetToClassic = input.wasdCamera
         let enableEventMovies = input.m2exMode

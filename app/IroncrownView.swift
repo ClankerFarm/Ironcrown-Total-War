@@ -7,6 +7,7 @@ struct IroncrownView: View {
     @State private var selectedTab: Int = 0
     @State private var showMergeConfirm: Bool = false
     @State private var showMigrationNotice: Bool = false
+    @State private var selectedReleaseID: Int? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -56,7 +57,15 @@ struct IroncrownView: View {
                 selectedTab = 3
             }
             if updater.status == .idle {
-                Task { await updater.checkForUpdates() }
+                Task { await updater.checkForUpdates(includePrereleases: vm.settings.enableBetaUpdates) }
+            }
+        }
+        .onChange(of: vm.settings.enableBetaUpdates) { _, newValue in
+            Task { await updater.checkForUpdates(includePrereleases: newValue) }
+        }
+        .onChange(of: updater.availableReleases) { _, releases in
+            if selectedReleaseID == nil || !releases.contains(where: { $0.id == selectedReleaseID }) {
+                selectedReleaseID = releases.first?.id
             }
         }
         .sheet(isPresented: $showMigrationNotice) {
@@ -433,7 +442,9 @@ struct IroncrownView: View {
                             }
                         }
                         .disabled(!vm.settings.replenishEnabled)
-                        Toggle("Keep regions you control visible", isOn: $vm.settings.ownedTerritoryVision)
+                        feature("Keep regions you control visible",
+                                "Removes fog of war across regions whose settlements you control.",
+                                isOn: $vm.settings.ownedTerritoryVision)
                         feature("Unit health bars",
                                 "See how many soldiers each unit has left.",
                                 isOn: $vm.settings.unitHealthBars)
@@ -449,7 +460,9 @@ struct IroncrownView: View {
                         feature("Skip battle cutscenes",
                                 "Keeps the camera with you during sieges and generals’ deaths.",
                                 isOn: $vm.settings.disableBattleCutscenes)
-                        Toggle("Remove reinforcement limit", isOn: $vm.settings.unlimitedReinforcements)
+                        feature("Remove reinforcement limit",
+                                "Allows all reinforcing armies to enter the battlefield at once.",
+                                isOn: $vm.settings.unlimitedReinforcements)
                     }
 
                     section("Camera and Controls") {
@@ -521,9 +534,10 @@ struct IroncrownView: View {
                             Text("\u{2303} Control").tag(false)
                             Text("\u{2325} Option").tag(true)
                         }
+                        .pickerStyle(.menu)
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(maxWidth: 140, alignment: .leading)
+                        .frame(maxWidth: 160, alignment: .leading)
                         Spacer()
                     }
                     .padding(.leading, 20)
@@ -540,9 +554,10 @@ struct IroncrownView: View {
                                 Text(opt.label).tag(opt)
                             }
                         }
+                        .pickerStyle(.menu)
                         .labelsHidden()
                         .controlSize(.small)
-                        .frame(width: 120, alignment: .trailing)
+                        .frame(maxWidth: 160, alignment: .trailing)
                         .help("Limit the frame rate to reduce power use and heat.")
                     }
                     Divider().opacity(0.55)
@@ -852,9 +867,46 @@ struct IroncrownView: View {
                         }
                         Spacer()
                         Button("Check for Updates") {
-                            Task { await updater.checkForUpdates() }
+                            Task { await updater.checkForUpdates(includePrereleases: vm.settings.enableBetaUpdates) }
                         }
                         .disabled(isUpdating)
+                    }
+
+                    Divider()
+                    settingsSwitchRow(
+                        "Enable beta updates",
+                        "Receive pre-release update notifications and choose which launcher version to install.",
+                        isOn: $vm.settings.enableBetaUpdates
+                    )
+
+                    if vm.settings.enableBetaUpdates && !updater.availableReleases.isEmpty {
+                        HStack(spacing: 10) {
+                            Text("Version")
+                                .font(.callout)
+                            Picker("", selection: Binding<Int>(
+                                get: { selectedReleaseID ?? updater.availableReleases.first?.id ?? 0 },
+                                set: { selectedReleaseID = $0 }
+                            )) {
+                                ForEach(updater.availableReleases) { rel in
+                                    let betaSuffix = rel.prerelease ? " (Beta)" : ""
+                                    let curSuffix = SemVer(updater.currentVersion) == rel.version ? " — Installed" : ""
+                                    Text("\(rel.tagName)\(betaSuffix)\(curSuffix)").tag(rel.id)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .controlSize(.small)
+                            .frame(maxWidth: 260, alignment: .leading)
+                            Spacer()
+                            if let chosen = updater.availableReleases.first(where: { $0.id == (selectedReleaseID ?? updater.availableReleases.first?.id) }) {
+                                Button("Install Selected Version") {
+                                    Task { await updater.installAppUpdate(release: chosen) }
+                                }
+                                .controlSize(.small)
+                                .disabled(isUpdating)
+                            }
+                        }
+                        .padding(.leading, 20)
                     }
 
                     Divider()

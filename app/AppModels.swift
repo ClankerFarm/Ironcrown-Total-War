@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.0"
+    static let defaultVersion = "0.4.1"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -708,6 +708,7 @@ struct LauncherSettings: Codable, Equatable {
     var diagnosticLogging: Bool = false
     var extraArgs: String = ""
     var hasSeenFeralMigrationNotice: Bool = false
+    var enableBetaUpdates: Bool = false
 
     // Mod selection & ESTW Add-Ons
     var customModDir: String?
@@ -751,6 +752,7 @@ struct LauncherSettings: Codable, Equatable {
         diagnosticLogging = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogging) ?? false
         extraArgs = try c.decodeIfPresent(String.self, forKey: .extraArgs) ?? ""
         hasSeenFeralMigrationNotice = try c.decodeIfPresent(Bool.self, forKey: .hasSeenFeralMigrationNotice) ?? false
+        enableBetaUpdates = try c.decodeIfPresent(Bool.self, forKey: .enableBetaUpdates) ?? false
 
         customModDir = try c.decodeIfPresent(String.self, forKey: .customModDir)
         customModCfg = try c.decodeIfPresent(String.self, forKey: .customModCfg)
