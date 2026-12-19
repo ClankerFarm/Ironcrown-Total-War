@@ -162,8 +162,11 @@ void LogCorruption(int idx, const char* block, const uint8_t* live, const uint8_
   while (last > first && live[last - 1] == good[last - 1]) --last;
   char hex[3 * 32 + 1];
   size_t n = 0;
-  for (size_t i = first; i < len && i < first + 32; ++i) {
-    n += static_cast<size_t>(std::snprintf(hex + n, sizeof(hex) - n, "%02x ", live[i]));
+  for (size_t i = first; i < len && i < first + 32 && n + 1 < sizeof(hex); ++i) {
+    int wrote = std::snprintf(hex + n, sizeof(hex) - n, "%02x ", live[i]);
+    if (wrote <= 0) break;
+    size_t step = static_cast<size_t>(wrote);
+    n = (step >= sizeof(hex) - n) ? sizeof(hex) - 1 : n + step;
   }
   hex[n] = '\0';
   std::fprintf(stderr,
