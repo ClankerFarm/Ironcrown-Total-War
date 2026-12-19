@@ -67,3 +67,28 @@ Faction lists come from the mod's `data/descr_sm_factions.txt`, so the
 
 `garrison_info <settlement>` shows a settlement's automatic garrison
 (see [garrisons.md](garrisons.md)).
+
+## M2EX Mode commands
+
+Available in any campaign while **M2EX Mode** is on (no Extra toggle needed);
+`m2ex_help` lists them in game. They follow the REX/M2EX command reference.
+Names with spaces go in quotes. Every command validates its arguments and
+answers `err: …` instead of acting on bad input; the commands that change the
+campaign refuse during a battle and in restricted hotseat games.
+
+| Command | Does |
+| --- | --- |
+| `set_population <settlement> <amount>` | Sets the population to an exact amount (1 to 2,000,000,000). |
+| `go_to_capital [faction]` | Moves the campaign camera to a faction's capital (default: yours). |
+| `go_to_sett <settlement>` | Moves the camera to a settlement. |
+| `go_to_pos <x> <y>` | Moves the camera to campaign-map tile (x, y). |
+| `show_counter <name>` | Shows a script counter (`set_counter`/`inc_counter`). |
+| `show_counters` | Lists every script counter with its value. |
+| `give_settlement <faction> <settlement>` | Gives the settlement to any faction (`player` = you), the same transfer as vanilla `capture_settlement`; not a diplomatic transgression. |
+| `kill_army <character>` | Destroys the army led by that character, the character included. A character without an army is killed alone. |
+| `replen_soldiers <character \| settlement> <percent>` | Refills each unit of the character's army or the settlement's garrison by `percent` (1–100) of its full size. Generals' bodyguards are skipped. |
+| `adjust_treasury [faction] <multiplier>` | Multiplies the treasury (`1.05` = 105%, 0–1000). |
+| `m2ex_status` | Shows the M2EX settings read from `descr_ex.txt`. |
+
+Character names are matched like vanilla `kill_character`: your faction first,
+then every other faction.

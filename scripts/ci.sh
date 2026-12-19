@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# CI for Ironcrown. Runs anywhere with python3, bash and a C++20 clang:
-# the full engine build needs the user's own game files, so it is not run here.
+# CI for Ironcrown Feral. Runs locally with python3, bash, swiftc, and C++20 clang++.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "== shell scripts parse"
-for script in native-port/scripts/*.sh scripts/*.sh; do
+for script in scripts/*.sh; do
   bash -n "$script"
 done
 
@@ -17,47 +16,130 @@ app_version="$(sed -nE 's/.*defaultVersion[[:space:]]*=[[:space:]]*"([^"]+)".*/\
 }
 echo "   version $app_version"
 
+echo "== isolation check (no legacy ironcrown-tw leftovers in app/ or scripts/)"
+if grep -rnE --exclude=ci.sh 'ironcrown-tw' app/ scripts/; then
+  echo "Found legacy ironcrown-tw identifiers in app/ or scripts/" >&2
+  exit 1
+fi
+
 echo "== python scripts compile"
 python3 - <<'PY'
 import pathlib
-for directory in ["native-port/scripts", "scripts"]:
-    for path in sorted(pathlib.Path(directory).glob("*.py")):
-        compile(path.read_text(), str(path), "exec")
-        print("  ", path)
+for path in sorted(pathlib.Path("scripts").glob("*.py")):
+    compile(path.read_text(), str(path), "exec")
+    print("  ", path)
 PY
 
-echo "== upstream patches are well-formed"
-for patch in native-port/patches/*.patch; do
-  grep -q '^diff --git ' "$patch" || { echo "not a git diff: $patch" >&2; exit 1; }
-done
-
-echo "== shader assembler unit test"
-out="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-ci.XXXXXX")"
+out="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-feral-ci.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
-"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
-  native-port/src/shader_asm.cpp native-port/tests/shader_asm_test.cpp -o "$out/shader_asm_test"
-"$out/shader_asm_test"
 
-echo "== cursor file decoder unit test"
-"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
-  native-port/src/cursor_files.cpp native-port/tests/cursor_files_test.cpp -o "$out/cursor_files_test"
-"$out/cursor_files_test"
-
-echo "== Campaign mesh weld parity test"
-"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
-  native-port/tests/mesh_weld_test.cpp -o "$out/mesh_weld_test"
-"$out/mesh_weld_test"
-
-echo "== QoL features unit test"
-"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I native-port/src \
-  native-port/src/qol_features.cpp native-port/src/garrison.cpp native-port/tests/qol_features_test.cpp -o "$out/qol_features_test"
+echo "== QoL, M2EX config & garrison unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/feralex_config.cpp \
+  feral-extender/src/garrison.cpp \
+  feral-extender/tests/qol_features_test.cpp \
+  -o "$out/qol_features_test"
 "$out/qol_features_test"
 
+echo "== Granny legacy anim -> GR2 converter unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/src/granny_anim_convert.cpp \
+  feral-extender/tests/granny_anim_convert_test.cpp \
+  -o "$out/granny_anim_convert_test"
+"$out/granny_anim_convert_test"
+
+echo "== x86_64 hook engine unit test (Rosetta 2)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/hook_engine.cpp \
+  feral-extender/tests/hook_engine_test.cpp \
+  -o "$out/hook_engine_test"
+"$out/hook_engine_test"
+
+echo "== Campaign loading, movie input and end-turn regression tests (Rosetta 2)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/hook_engine.cpp \
+  feral-extender/src/hooks_campaign_safety.cpp \
+  feral-extender/tests/campaign_safety_test.cpp \
+  -o "$out/campaign_safety_test"
+"$out/campaign_safety_test" </dev/null
+
+echo "== Feral extender dylib compiles for x86_64"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I feral-extender/src \
+  feral-extender/src/input_cocoa.mm \
+  -o "$out/input_cocoa.o"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I feral-extender/src \
+  feral-extender/src/fps_overlay.mm \
+  -o "$out/fps_overlay.o"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  "$out/input_cocoa.o" \
+  "$out/fps_overlay.o" \
+  feral-extender/src/feral_extender_entry.cpp \
+  feral-extender/src/hook_engine.cpp \
+  feral-extender/src/hooks_input_battle.cpp \
+  feral-extender/src/granny_anim_convert.cpp \
+  feral-extender/src/hooks_granny_anim.cpp \
+  feral-extender/src/hooks_camera_speed.cpp \
+  feral-extender/src/hooks_campaign_ui.cpp \
+  feral-extender/src/hooks_garrison.cpp \
+  feral-extender/src/hooks_combat_fixes.cpp \
+  feral-extender/src/hooks_battle_terrain.cpp \
+  feral-extender/src/hooks_cas_fix.cpp \
+  feral-extender/src/hooks_limits.cpp \
+  feral-extender/src/hooks_regions.cpp \
+  feral-extender/src/hooks_factions.cpp \
+  feral-extender/src/hooks_campaign_safety.cpp \
+  feral-extender/src/hooks_feralex_campaign.cpp \
+  feral-extender/src/hooks_feralex_caps.cpp \
+  feral-extender/src/hooks_feralex_console.cpp \
+  feral-extender/src/feralex_config.cpp \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/garrison.cpp \
+  -framework AppKit -framework Foundation \
+  -o "$out/libironcrown_feral.dylib"
+dylib_arch="$(file "$out/libironcrown_feral.dylib")"
+echo "   $dylib_arch"
+[[ "$dylib_arch" == *"x86_64"* ]] || {
+  echo "Expected x86_64 dylib architecture, got: $dylib_arch" >&2
+  exit 1
+}
+
 if command -v swiftc >/dev/null 2>&1; then
+  echo "== Swift Phase 2 translator & preferences unit test"
+  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+    -module-cache-path "$out/swift-modcache" \
+    app/AppModels.swift \
+    app/ESTWAddOns.swift \
+    app/EffectiveLaunchPlan.swift \
+    app/FeralPackReader.swift \
+    app/FeralPreferencesStore.swift \
+    app/FeralModTranslator.swift \
+    tests/phase2_translator_test.swift \
+    -framework Foundation \
+    -o "$out/phase2_translator_test"
+  "$out/phase2_translator_test"
+
+  echo "== Swift M2EX mode, migration & stock-launch test"
+  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+    -module-cache-path "$out/swift-modcache" \
+    app/AppModels.swift \
+    app/ESTWAddOns.swift \
+    app/EffectiveLaunchPlan.swift \
+    app/FeralPreferencesStore.swift \
+    tests/feralex_mode_test.swift \
+    -framework Foundation \
+    -o "$out/feralex_mode_test"
+  "$out/feralex_mode_test"
+
   echo "== Swift Ironcrown app compiles"
   swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
     -module-cache-path "$out/swift-modcache" \
     app/*.swift \
-    -framework AppKit -framework SwiftUI -framework CryptoKit \
+    -framework AppKit -framework SwiftUI \
     -o "$out/Ironcrown"
 fi

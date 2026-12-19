@@ -1,0 +1,292 @@
+import Foundation
+
+private func fail(_ message: String, file: StaticString = #file, line: UInt = #line) -> Never {
+    fputs("FAIL [\(file):\(line)]: \(message)\n", stderr)
+    exit(1)
+}
+
+private func expect(_ condition: @autoclosure () -> Bool, _ message: String, file: StaticString = #file, line: UInt = #line) {
+    if !condition() {
+        fail(message, file: file, line: line)
+    }
+}
+
+@main
+struct M2exModeTests {
+    static func main() throws {
+        testFreshDefaults()
+        testFourStateMatrix()
+        testModCompatibilityWarningWithoutSilentActivation()
+        testLegacyMigrationAndIdempotence()
+        testLegacyDisabledExtenderZerosDormantExtras()
+        testRemovedOverlapsCannotVetoM2ex()
+        testExtraToggleRoundTrip()
+        try testStaleVFSOverrideCleanup()
+        try testNoGhostUIReferences()
+
+        print("feralex_mode_test: all assertions passed")
+    }
+
+    private static func testFreshDefaults() {
+        let s = LauncherSettings()
+        expect(s.settingsSchemaVersion == 2, "fresh schema version must be 2")
+        expect(s.m2exMode == false, "fresh m2exMode must default to false")
+        expect(s.displayMode == .feralDefault, "fresh displayMode must default to .feralDefault")
+        expect(s.skipIntroMovies == false, "fresh skipIntroMovies must default to false")
+        expect(s.unitHealthBars == false, "fresh unitHealthBars must default to false")
+        expect(s.showFpsOverlay == false, "fresh showFpsOverlay must default to false")
+        expect(s.fpsLimit == .off, "fresh fpsLimit must default to .off")
+        expect(s.hasSeenFeralMigrationNotice == false, "fresh hasSeenFeralMigrationNotice must default to false")
+        if let encoded = try? JSONEncoder().encode(s),
+           let decoded = try? JSONDecoder().decode(LauncherSettings.self, from: encoded) {
+            expect(decoded.hasSeenFeralMigrationNotice == false, "hasSeenFeralMigrationNotice must round-trip as false")
+        } else {
+            fail("LauncherSettings round-trip JSON coding failed")
+        }
+        let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(plan.isStockBaseGame, "fresh settings must resolve to stock base game")
+        expect(!plan.needsExtender, "fresh stock base game must not need extender")
+        expect(plan.extenderEnvironment.isEmpty, "fresh stock base game must emit zero MFMTW_*/IRONCROWN_* env vars")
+        expect(!plan.shouldStageAIOverrides, "fresh stock base game must not stage AI overrides")
+        expect(!plan.shouldApplyFeralPreferences, "fresh stock base game must not mutate Feral Preferences Data")
+        expect(plan.shouldClearStaleVFSOverride, "fresh stock base game must clear stale Ironcrown VFS override")
+    }
+
+    private static func testFourStateMatrix() {
+        // 1. M2EX off + Extras off (base game)
+        var s = LauncherSettings()
+        let p1 = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(p1.resolvedMode == .stockBaseGame, "state 1 must be stockBaseGame")
+        expect(!p1.needsExtender && p1.extenderEnvironment.isEmpty, "state 1 must not inject extender")
+
+        // 2. M2EX off + Extras on
+        s.autoGarrisons = true
+        s.ownedTerritoryVision = true
+        s.dragRotateWithOption = true
+        let p2 = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(p2.resolvedMode == .extrasOnly, "state 2 must be extrasOnly")
+        expect(p2.needsExtender, "state 2 must load extender for active extras")
+        expect(p2.extenderEnvironment["MFMTW_M2EX_MODE"] == "0", "state 2 must keep MFMTW_M2EX_MODE=0")
+        expect(p2.extenderEnvironment["MFMTW_COMPAT_MODE"] == "standard", "state 2 must keep compat standard")
+        expect(p2.extenderEnvironment["MFMTW_GARRISONS"] == "1", "state 2 must enable garrisons")
+        expect(p2.extenderEnvironment["MFMTW_OWNED_TERRITORY_VISION"] == "1", "state 2 must enable owned vision")
+        for m2exKey in [
+            "MFMTW_EXTENDED_LIMITS", "MFMTW_EXTENDED_REGIONS", "MFMTW_EXTENDED_FACTIONS",
+            "MFMTW_FIX_PIKEMEN", "MFMTW_FIX_TWO_HANDERS", "MFMTW_FIX_GUNPOWDER",
+            "MFMTW_IMPROVED_CAMERA", "MFMTW_CAMPAIGN_ROTATE_CAMERA",
+            "MFMTW_IMPROVED_CAMPAIGN_AI", "MFMTW_IMPROVED_BATTLE_AI",
+            "MFMTW_UNIVERSAL_ARMOUR", "MFMTW_POP_ON_DISBAND", "MFMTW_EASY_NIGHTFIGHT",
+            "MFMTW_BATTLE_SPEED_12X", "MFMTW_CMD_DRAG", "MFMTW_DRAG_ROTATE_OPTION"
+        ] {
+            expect(p2.extenderEnvironment[m2exKey] == "0", "state 2 allowlist leak: \(m2exKey) must be 0")
+        }
+        expect(!p2.shouldStageAIOverrides, "state 2 must not stage M2EX AI overrides")
+
+        // 3. M2EX on + Extras off
+        var s3 = LauncherSettings()
+        s3.m2exMode = true
+        s3.dragRotateWithOption = true
+        let p3 = EffectiveLaunchPlan.resolve(s3.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(p3.resolvedMode == .m2exOnly, "state 3 must be m2exOnly")
+        expect(p3.needsExtender && p3.m2exMode && p3.activeExtras.isEmpty, "state 3 must be M2EX only")
+        expect(p3.extenderEnvironment["MFMTW_M2EX_MODE"] == "1", "state 3 must set MFMTW_M2EX_MODE=1")
+        expect(p3.extenderEnvironment["MFMTW_COMPAT_MODE"] == "extended", "state 3 must set extended compat")
+        expect(p3.extenderEnvironment["MFMTW_FIX_PIKEMEN"] == "1", "state 3 must enable pike fix")
+        expect(p3.extenderEnvironment["MFMTW_POP_ON_DISBAND"] == "0", "state 3 must default MFMTW_POP_ON_DISBAND to 0 for Windows M2EX parity")
+        expect(p3.extenderEnvironment["MFMTW_EASY_NIGHTFIGHT"] == "0", "state 3 must default MFMTW_EASY_NIGHTFIGHT to 0 for Windows M2EX parity")
+        expect(p3.extenderEnvironment["MFMTW_BATTLE_SPEED_12X"] == "1", "state 3 must absorb 12x speed into M2EX Mode")
+        expect(p3.extenderEnvironment["MFMTW_CMD_DRAG"] == "1", "state 3 must absorb formation drag into M2EX Mode")
+        expect(p3.extenderEnvironment["MFMTW_DRAG_ROTATE_OPTION"] == "1", "state 3 must honor dragRotateWithOption under M2EX Mode")
+        expect(p3.extenderEnvironment["MFMTW_GARRISONS"] == "0", "state 3 must keep garrisons off")
+        expect(p3.shouldStageAIOverrides, "state 3 must stage M2EX AI overrides")
+
+        // 4. M2EX on + Extras on
+        s3.autoGarrisons = true
+        s3.replenishEnabled = true
+        s3.replenish = .fast
+        let p4 = EffectiveLaunchPlan.resolve(s3.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(p4.resolvedMode == .m2exWithExtras, "state 4 must be m2exWithExtras")
+        expect(p4.extenderEnvironment["MFMTW_M2EX_MODE"] == "1", "state 4 must keep M2EX on")
+        expect(p4.extenderEnvironment["MFMTW_GARRISONS"] == "1", "state 4 must enable garrisons")
+        expect(p4.extenderEnvironment["MFMTW_REPLENISH"] == "3", "state 4 must pass custom fast replenish")
+    }
+
+    private static func testModCompatibilityWarningWithoutSilentActivation() {
+        let compat = ModCompatibilityReport(
+            modDir: "/tmp/fake-mod",
+            factionsCount: 38,
+            culturesCount: 10,
+            religionsCount: 14,
+            unitsCount: 572,
+            regionsCount: 224,
+            geographyDbVersion: 0x22,
+            detectedEopArtifacts: [],
+            reasons: [],
+            tier: .exceedsStockLimits
+        )
+        var s = LauncherSettings()
+        s.launchMode = .mod
+        s.m2exMode = false
+        let planOff = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: true, modCompatibility: compat))
+        expect(planOff.resolvedMode == .stockMod, "mod with M2EX off must resolve to stockMod")
+        expect(!planOff.m2exMode && !planOff.needsExtender, "must NOT silently activate M2EX for extended mod")
+        expect(!planOff.extendedLimits && !planOff.extendedRegions && !planOff.extendedFactions, "extended caps must stay off when M2EX off")
+        expect(planOff.warnings.count == 1, "show one M2EX Mode warning when both compatibility checks apply")
+
+        s.m2exMode = true
+        let planOn = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: true, modCompatibility: compat))
+        expect(planOn.extendedLimits && planOn.extendedRegions && planOn.extendedFactions, "M2EX on must enable needed cap extenders")
+        expect(planOn.warnings.isEmpty, "no missing-M2EX warning when M2EX is on")
+    }
+
+    private static func testLegacyMigrationAndIdempotence() {
+        let legacyJSON = """
+        {
+          "enableExtender": true,
+          "autoGarrisons": true,
+          "garrisonScope": "all",
+          "replenishEnabled": true,
+          "replenish": 3,
+          "fixPikemen": false,
+          "fixTwoHanders": false,
+          "fixGunpowder": false,
+          "improvedCampaignAI": false,
+          "improvedBattleAI": false,
+          "universalArmourUpgrades": false,
+          "displayMode": "windowed"
+        }
+        """.data(using: .utf8)!
+        let decoded = try! JSONDecoder().decode(LauncherSettings.self, from: legacyJSON)
+        expect(decoded.settingsSchemaVersion == 2, "migration must bump schema to 2")
+        expect(decoded.m2exMode == false, "migration must never infer m2exMode consent from enableExtender")
+        expect(decoded.autoGarrisons == true && decoded.garrisonScope == .all, "unique extra must be preserved")
+        expect(decoded.replenishEnabled == true && decoded.replenish == .fast, "replenish rate must be preserved")
+        expect(decoded.displayMode == .windowed, "legacy explicit displayMode must be preserved")
+
+        let reencoded = try! JSONEncoder().encode(decoded)
+        let redecoded = try! JSONDecoder().decode(LauncherSettings.self, from: reencoded)
+        expect(redecoded == decoded, "migration round-trip must be idempotent")
+    }
+
+    private static func testLegacyDisabledExtenderZerosDormantExtras() {
+        let legacyJSON = """
+        {
+          "enableExtender": false,
+          "autoGarrisons": true,
+          "replenishEnabled": true,
+          "ownedTerritoryVision": true,
+          "unitHealthBars": true,
+          "runByDefault": true,
+          "battleSpeed12x": true,
+          "cmdDragFormation": true,
+          "dragRotateWithOption": true,
+          "clearFormationMarkers": true,
+          "disableBattleCutscenes": true,
+          "unlimitedReinforcements": true,
+          "wasdCamera": true,
+          "expandedConsole": true,
+          "fpsLimit": 60,
+          "showFpsOverlay": true,
+          "skipIntroMovies": true
+        }
+        """.data(using: .utf8)!
+        let decoded = try! JSONDecoder().decode(LauncherSettings.self, from: legacyJSON)
+        expect(decoded.m2exMode == false, "disabled legacy extender must migrate with m2exMode=false")
+        let plan = EffectiveLaunchPlan.resolve(decoded.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(plan.isStockBaseGame, "dormant extras from disabled legacy extender must stay inactive")
+        expect(plan.activeExtras.isEmpty, "zero dormant extras may activate")
+    }
+
+    private static func testRemovedOverlapsCannotVetoM2ex() {
+        let legacyJSON = """
+        {
+          "enableExtender": true,
+          "fixPikemen": false,
+          "fixTwoHanders": false,
+          "fixGunpowder": false,
+          "improvedCampaignAI": false,
+          "improvedBattleAI": false,
+          "universalArmourUpgrades": false,
+          "populationOnDisband": false,
+          "easyNightFight": false,
+          "improvedCamera": false,
+          "campaignRotateCamera": false
+        }
+        """.data(using: .utf8)!
+        var s = try! JSONDecoder().decode(LauncherSettings.self, from: legacyJSON)
+        s.m2exMode = true
+        let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        for key in [
+            "MFMTW_FIX_PIKEMEN", "MFMTW_FIX_TWO_HANDERS", "MFMTW_FIX_GUNPOWDER",
+            "MFMTW_IMPROVED_CAMERA", "MFMTW_CAMPAIGN_ROTATE_CAMERA",
+            "MFMTW_IMPROVED_CAMPAIGN_AI", "MFMTW_IMPROVED_BATTLE_AI",
+            "MFMTW_BATTLE_SPEED_12X", "MFMTW_CMD_DRAG"
+        ] {
+            expect(plan.extenderEnvironment[key] == "1", "stale legacy false must not veto \(key)")
+        }
+        expect(plan.extenderEnvironment["MFMTW_POP_ON_DISBAND"] == "0", "MFMTW_POP_ON_DISBAND must default to 0 in M2EX mode")
+        expect(plan.extenderEnvironment["MFMTW_EASY_NIGHTFIGHT"] == "0", "MFMTW_EASY_NIGHTFIGHT must default to 0 in M2EX mode")
+    }
+
+    private static func testExtraToggleRoundTrip() {
+        var s = LauncherSettings()
+        s.m2exMode = true
+        let baseline = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        s.autoGarrisons = true
+        s.wasdCamera = true
+        let withExtras = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(withExtras.resolvedMode == .m2exWithExtras, "must switch to m2exWithExtras")
+        s.autoGarrisons = false
+        s.wasdCamera = false
+        let restored = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(restored == baseline, "turning extras back off must restore exact M2EX baseline")
+    }
+
+    private static func testStaleVFSOverrideCleanup() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("ironcrown-vfs-clean-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let prefsURL = tmp.appendingPathComponent("Preferences Data")
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <registry>
+            <key name="HKEY_CURRENT_USER">
+                <key name="Software">
+                    <key name="Original Developer">
+                        <key name="Medieval II Total War">
+                            <key name="Setup">
+                                <value name="FullScreen" type="integer">1</value>
+                                <value name="VFSConfigPrefsOverride" type="string">\(AppConstants.feralVFSOverrideFileName)</value>
+                            </key>
+                        </key>
+                    </key>
+                </key>
+            </key>
+        </registry>
+        """
+        try xml.write(to: prefsURL, atomically: true, encoding: .utf8)
+        FeralPreferencesStore.clearStaleIroncrownVFSOverrideIfPresent(at: prefsURL)
+        let after = try String(contentsOf: prefsURL, encoding: .utf8)
+        expect(!after.contains("VFSConfigPrefsOverride"), "stale Ironcrown VFS override must be removed")
+        expect(after.contains("FullScreen"), "unrelated native Feral preference must be preserved")
+    }
+
+    private static func testNoGhostUIReferences() throws {
+        let viewURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("app/IroncrownView.swift")
+        guard FileManager.default.fileExists(atPath: viewURL.path) else { return }
+        let src = try String(contentsOf: viewURL, encoding: .utf8)
+        for forbidden in [
+            "enableExtender", "extenderOffNotice", "M2EXModePreview",
+            "fixPikemen", "fixTwoHanders", "fixGunpowder",
+            "improvedCampaignAI", "improvedBattleAI",
+            "universalArmourUpgrades", "populationOnDisband",
+            "easyNightFight", "improvedCamera", "campaignRotateCamera",
+            "battleSpeed12x", "cmdDragFormation",
+            "Combat Fixes"
+        ] {
+            expect(!src.contains(forbidden), "ghost UI reference found in IroncrownView.swift: \(forbidden)")
+        }
+    }
+}

@@ -3,10 +3,9 @@ import Foundation
 enum DiagnosticReportExporter {
     static func exportReport(
         bundledVersion: String,
-        bundledSDKDir: URL?,
+        extenderDylibURL: URL?,
         settings: LauncherSettings,
-        manifest: BuildManifest?,
-        buildLog: String,
+        validation: FeralInstallValidation,
         activeGameDir: String = "",
         activeModDir: String = "",
         activeModCfg: String = ""
@@ -20,44 +19,36 @@ enum DiagnosticReportExporter {
         fileFormatter.locale = Locale(identifier: "en_US_POSIX")
         fileFormatter.timeZone = TimeZone(secondsFromGMT: 0)
         fileFormatter.dateFormat = "yyyyMMdd-HHmmss"
-        let fileName = "ironcrown-diagnostic-\(fileFormatter.string(from: now)).log"
+        let fileName = "ironcrown-feral-diagnostic-\(fileFormatter.string(from: now)).log"
         let outputURL = dir.appendingPathComponent(fileName)
 
         let lastLaunch = LastLaunchContext.load()
-        let resolvedGameDir = firstNonEmpty(activeGameDir, lastLaunch?.gameDir ?? "", manifest?.gameDir ?? "")
+        let resolvedGameDir = firstNonEmpty(activeGameDir, lastLaunch?.gameDir ?? "", validation.resolvedInstallDir)
         let resolvedModDir = firstNonEmpty(
             activeModDir,
             lastLaunch?.modDir ?? "",
-            settings.launchMode == .mod ? (settings.customModDir ?? manifest?.modDir ?? "") : ""
+            settings.launchMode == .mod ? (settings.customModDir ?? "") : ""
         )
         let resolvedModCfg = firstNonEmpty(
             activeModCfg,
             lastLaunch?.modCfg ?? "",
-            settings.launchMode == .mod ? (settings.customModCfg ?? manifest?.modCfg ?? "") : ""
+            settings.launchMode == .mod ? (settings.customModCfg ?? "") : ""
         )
 
-        let crashesDir = AppConstants.appSupportDir.appendingPathComponent("crashes", isDirectory: true)
-        let hangsDir = AppConstants.appSupportDir.appendingPathComponent("hangs", isDirectory: true)
+        let crashesDir = AppConstants.crashesDir
         let macDiagnosticDir = fm.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/DiagnosticReports", isDirectory: true)
-        let latestLaunchURL = AppConstants.appSupportDir.appendingPathComponent("latest-launch.log")
+        let latestLaunchURL = AppConstants.latestLaunchLogURL
 
         let crashFiles = sortedFiles(in: crashesDir)
-        let hangFiles = sortedFiles(in: hangsDir)
         let macCrashFiles = sortedFiles(in: macDiagnosticDir) { url in
             let lower = url.lastPathComponent.lowercased()
-            return (lower.contains("ironcrown_tw") || lower.contains("ironcrown"))
-                && (lower.hasSuffix(".ips") || lower.hasSuffix(".crash"))
+            let matchesApp = lower.contains("medieval ii")
+                || lower.contains("medieval2")
+                || lower.contains("feral")
+                || lower.contains("ironcrown")
+            return matchesApp && (lower.hasSuffix(".ips") || lower.hasSuffix(".crash"))
         }
-
-        let sdkManifestURL: URL? = {
-            if let bundledSDKDir {
-                let candidate = bundledSDKDir.appendingPathComponent("sdk-manifest.json")
-                if fm.fileExists(atPath: candidate.path) { return candidate }
-            }
-            let cached = AppConstants.sdkManifestURL(for: bundledVersion)
-            return fm.fileExists(atPath: cached.path) ? cached : nil
-        }()
 
         var out: [String] = []
         func section(_ title: String) {
@@ -67,23 +58,22 @@ enum DiagnosticReportExporter {
             out.append("================================================================================")
         }
 
-        // 1. Header & AI Quick Triage Summary
         out.append("================================================================================")
-        out.append("# IRONCROWN DIAGNOSTIC REPORT (AI TRIAGE READY)")
+        out.append("# IRONCROWN FERAL DIAGNOSTIC REPORT (AI TRIAGE READY)")
         out.append("================================================================================")
         out.append("Generated (UTC):        \(isoTimestamp(now))")
-        out.append("Ironcrown App Version:  \(bundledVersion)")
-        if let manifest {
-            let mismatch = manifest.version != bundledVersion
-            out.append("Built Engine Version:   \(manifest.version)\(mismatch ? "  [MISMATCH - Rebuild Native Engine in Setup]" : " (matches app)")")
-            if mismatch {
-                out.append("ACTION NEEDED:          Built engine (v\(manifest.version)) differs from Ironcrown.app (v\(bundledVersion)). Rebuild Native Engine in Setup.")
-            }
-        } else {
-            out.append("Built Engine Version:   not built (missing build-manifest.json)")
-        }
-        out.append("Engine Binary Exists:   \(fm.isExecutableFile(atPath: AppConstants.engineBinaryURL.path) ? "yes (\(AppConstants.engineBinaryURL.path))" : "no (\(AppConstants.engineBinaryURL.path))")")
-        out.append("SDK Status:             \(bundledSDKDir != nil ? "bundled in app" : (sdkManifestURL != nil ? "cached locally" : "missing"))")
+        out.append("Launcher Version:       \(bundledVersion) (\(AppConstants.bundleIdentifier))")
+        out.append("Feral Game Version:     \(validation.feralVersion ?? "unknown") (\(validation.bundleIdentifier ?? "unknown"))")
+        out.append("Extender Dylib:         \(extenderDylibURL.map { fm.fileExists(atPath: $0.path) ? $0.path : "missing (\($0.path))" } ?? "not found")")
+        let plan = EffectiveLaunchPlan.resolve(
+            settings.makeLaunchInput(
+                hasActiveMod: settings.launchMode == .mod && !resolvedModDir.isEmpty,
+                modCompatibility: nil
+            )
+        )
+        out.append("M2EX Mode:              \(plan.m2exMode ? "ON" : "off")")
+        out.append("Resolved Launch Mode:   \(plan.resolvedMode.rawValue)")
+        out.append("Active Extras:          \(plan.activeExtras.isEmpty ? "(none)" : plan.activeExtras.map(\.rawValue).joined(separator: ", "))")
         out.append("Full Diag Log (Now):    \(settings.diagnosticLogging ? "ENABLED" : "disabled")")
         if let lastLaunch {
             out.append("Full Diag Log (Launch): \(lastLaunch.diagnosticLogging ? "ENABLED" : "disabled") at \(lastLaunch.launchedAt)")
@@ -92,13 +82,13 @@ enum DiagnosticReportExporter {
         }
 
         section("1. AI QUICK TRIAGE SUMMARY")
-        out.append("Engine Crash Dumps (crashes/): \(crashFiles.count)")
+        out.append("Extender Crash Logs (crashes/): \(crashFiles.count)")
         if let newestCrash = crashFiles.first {
             out.append("  Newest crash: \(newestCrash.lastPathComponent) (\(modifiedString(newestCrash)))")
             let crashText = readTextLossy(newestCrash, maxBytes: 64 * 1024) ?? ""
             let highlights = extractCrashHighlights(crashText)
             if highlights.isEmpty {
-                out.append("  (No FATAL/guest-fault marker lines extracted; see full crash section below.)")
+                out.append("  (No FATAL/signal marker lines extracted; see full crash section below.)")
             } else {
                 for line in highlights {
                     out.append("  > \(line)")
@@ -106,12 +96,7 @@ enum DiagnosticReportExporter {
             }
         }
 
-        out.append("Engine Hang Reports (hangs/):  \(hangFiles.count)")
-        if let newestHang = hangFiles.first {
-            out.append("  Newest hang:  \(newestHang.lastPathComponent) (\(modifiedString(newestHang)))")
-        }
-
-        out.append("macOS DiagnosticReports:       \(macCrashFiles.count)")
+        out.append("macOS DiagnosticReports (.ips): \(macCrashFiles.count)")
         if let newestMac = macCrashFiles.first {
             out.append("  Newest .ips/.crash: \(newestMac.lastPathComponent) (\(modifiedString(newestMac)))")
         }
@@ -119,49 +104,33 @@ enum DiagnosticReportExporter {
         if fm.fileExists(atPath: latestLaunchURL.path) {
             let launchText = readTextLossy(latestLaunchURL, maxBytes: 1024 * 1024) ?? ""
             let matches = extractLaunchErrorLines(launchText, limit: 40)
-            out.append("latest-launch.log:             present (\(fileSizeString(latestLaunchURL)), modified \(modifiedString(latestLaunchURL)))")
-            out.append("  Error/Fatal marker lines found: \(matches.totalCount)\(matches.totalCount > 40 ? " (showing last 40)" : "")")
+            out.append("latest-launch.log:              present (\(fileSizeString(latestLaunchURL)), modified \(modifiedString(latestLaunchURL)))")
+            out.append("  Error/Fatal marker lines: \(matches.totalCount)\(matches.totalCount > 40 ? " (showing last 40)" : "")")
             for item in matches.lines {
                 out.append("  L\(item.lineNumber): \(item.text)")
             }
         } else {
-            out.append("latest-launch.log:             missing")
+            out.append("latest-launch.log:              missing")
         }
 
         if resolvedGameDir.isEmpty {
-            out.append("Active Game Install:           not configured")
+            out.append("Active Feral Install:           not configured")
         } else {
-            let val = GameInstallValidation.validate(selectedPath: resolvedGameDir)
-            out.append("Active Game Install:           \(val.resolvedGameDir)")
-            out.append("  Files: medieval2.exe=\(okStr(val.hasExe)) msvcp71.dll=\(okStr(val.hasMsvcp71)) msvcr71.dll=\(okStr(val.hasMsvcr71)) granny2.dll=\(okStr(val.hasGranny2))")
+            let val = FeralInstallValidation.validate(selectedPath: resolvedGameDir)
+            out.append("Active Feral Install:           \(val.resolvedInstallDir)")
+            out.append("  Components: .app=\(okStr(val.hasAppBundle)) binary=\(okStr(val.hasExecutable)) Medieval2Data=\(okStr(val.hasDataDir)) Metal=\(okStr(val.hasMetalLib))")
         }
 
-        // 2. System & Toolchain Environment
-        section("2. SYSTEM & TOOLCHAIN ENVIRONMENT")
+        section("2. SYSTEM & ENVIRONMENT")
         let physGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824.0
         out.append("macOS Version:      \(ProcessInfo.processInfo.operatingSystemVersionString)")
         out.append(String(format: "Memory / Cores:     %.1f GB RAM, %d logical cores", physGB, ProcessInfo.processInfo.processorCount))
         out.append("Hardware Model:     \(runQuickCommand("/usr/sbin/sysctl", ["-n", "hw.model"]) ?? "unavailable")")
         out.append("CPU Brand:          \(runQuickCommand("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]) ?? "unavailable")")
         out.append("Kernel (uname -a):  \(runQuickCommand("/usr/bin/uname", ["-a"]) ?? "unavailable")")
-        out.append("xcode-select -p:    \(runQuickCommand("/usr/bin/xcode-select", ["-p"]) ?? "not configured")")
-        if let clangOut = runQuickCommand("/usr/bin/clang++", ["--version"]) {
-            let firstTwo = clangOut.split(separator: "\n", omittingEmptySubsequences: false).prefix(2).joined(separator: " | ")
-            out.append("clang++ --version:  \(firstTwo)")
-        } else {
-            out.append("clang++ --version:  unavailable")
-        }
         out.append("innoextract binary: \(ModInstallerExtractor.findInnoextractBinary()?.path ?? "not found")")
 
-        // 3. Installation, Manifests, Settings & Mod Configuration
-        section("3. INSTALLATION, MANIFESTS, SETTINGS & MOD CONFIGURATION")
-        appendFileBlock(&out, title: "build-manifest.json", url: AppConstants.engineManifestURL, maxBytes: 32 * 1024)
-        if let sdkManifestURL {
-            appendFileBlock(&out, title: "sdk-manifest.json (\(sdkManifestURL.path))", url: sdkManifestURL, maxBytes: 32 * 1024)
-        } else {
-            out.append("--- sdk-manifest.json ---")
-            out.append("(not found)")
-        }
+        section("3. SETTINGS, LAUNCH CONTEXT & MOD CONFIGURATION")
         appendFileBlock(&out, title: "last-launch-context.json", url: AppConstants.lastLaunchContextURL, maxBytes: 32 * 1024)
         appendFileBlock(&out, title: "launcher-settings.json", url: AppConstants.launcherSettingsURL, maxBytes: 32 * 1024)
 
@@ -172,6 +141,22 @@ enum DiagnosticReportExporter {
             let cfgURL = URL(fileURLWithPath: resolvedModDir).appendingPathComponent(resolvedModCfg)
             appendFileBlock(&out, title: "Active mod .cfg (\(cfgURL.path))", url: cfgURL, maxBytes: 16 * 1024)
         }
+        if let translatedCfgPath = lastLaunch?.translatedCfgPath, !translatedCfgPath.isEmpty {
+            let translatedURL = URL(fileURLWithPath: translatedCfgPath)
+            appendFileBlock(&out, title: "Translated Feral .cfg (\(translatedURL.path))", url: translatedURL, maxBytes: 16 * 1024)
+        }
+        appendFileBlock(
+            &out,
+            title: "ironcrown-vfs-config.xml (\(AppConstants.feralVFSOverrideURL.path))",
+            url: AppConstants.feralVFSOverrideURL,
+            maxBytes: 16 * 1024
+        )
+        appendFileBlock(
+            &out,
+            title: "Feral Preferences Data (\(AppConstants.feralPreferencesDataURL.path))",
+            url: AppConstants.feralPreferencesDataURL,
+            maxBytes: 16 * 1024
+        )
 
         let receipts = sortedFiles(in: AppConstants.installedModsDir) { $0.path.hasSuffix(".receipt.json") }
         out.append("--- Extracted Mod Receipts (installed-mods/*.receipt.json): \(receipts.count) ---")
@@ -179,29 +164,13 @@ enum DiagnosticReportExporter {
             appendFileBlock(&out, title: r.lastPathComponent, url: r, maxBytes: 8 * 1024)
         }
 
-        let overlayModsDir = AppConstants.appSupportDir
-            .appendingPathComponent("install", isDirectory: true)
-            .appendingPathComponent("mods", isDirectory: true)
-        out.append("--- Overlay Mod Symlinks (install/mods/) ---")
-        if let modEntries = try? fm.contentsOfDirectory(at: overlayModsDir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]),
-           !modEntries.isEmpty {
-            for entry in modEntries.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                if let dest = try? fm.destinationOfSymbolicLink(atPath: entry.path) {
-                    let exists = fm.fileExists(atPath: dest)
-                    out.append("  \(entry.lastPathComponent) -> \(dest) (target exists: \(exists ? "yes" : "NO"))")
-                } else {
-                    out.append("  \(entry.lastPathComponent) (directory/file, not symlink)")
-                }
-            }
-        } else {
-            out.append("  (none)")
-        }
+        out.append("--- Staged Mods (\(AppConstants.stagedModsDir.path)) ---")
+        out.append(contentsOf: listDirectorySummary(AppConstants.stagedModsDir))
 
         out.append("--- Application Support Inventory (\(AppConstants.appSupportDir.path)) ---")
         out.append(contentsOf: listDirectorySummary(AppConstants.appSupportDir))
 
-        // 4. Engine Crash Reports (crashes/)
-        section("4. ENGINE CRASH REPORTS (crashes/)")
+        section("4. EXTENDER CRASH REPORTS (crashes/)")
         if crashFiles.isEmpty {
             out.append("(none)")
         } else {
@@ -210,50 +179,36 @@ enum DiagnosticReportExporter {
             }
         }
 
-        // 5. macOS Crash Reports
-        section("5. MACOS CRASH REPORTS (~/Library/Logs/DiagnosticReports)")
-        if let newestMac = macCrashFiles.first {
-            appendFileBlock(&out, title: "\(newestMac.lastPathComponent) (\(modifiedString(newestMac)), \(fileSizeString(newestMac)))", url: newestMac, maxBytes: 64 * 1024)
+        section("5. MACOS DIAGNOSTIC REPORTS (~/Library/Logs/DiagnosticReports)")
+        if macCrashFiles.isEmpty {
+            out.append("(no matching Medieval II / Feral / Ironcrown .ips or .crash reports found)")
         } else {
-            out.append("(no matching ironcrown_tw / Ironcrown .ips or .crash reports found)")
-        }
-
-        // 6. Engine Hang Reports
-        section("6. ENGINE HANG REPORTS (hangs/)")
-        if hangFiles.isEmpty {
-            out.append("(none)")
-        } else {
-            for url in hangFiles.prefix(2) {
+            for url in macCrashFiles.prefix(2) {
                 appendFileBlock(&out, title: "\(url.lastPathComponent) (\(modifiedString(url)), \(fileSizeString(url)))", url: url, maxBytes: 64 * 1024)
             }
         }
 
-        // 7. Latest Engine Launch Log
-        section("7. LATEST ENGINE LAUNCH LOG (latest-launch.log)")
+        section("6. LATEST LAUNCH LOG (latest-launch.log)")
         if fm.fileExists(atPath: latestLaunchURL.path) {
             out.append(readHeadAndTail(latestLaunchURL, fullLimit: 512 * 1024, headBytes: 64 * 1024, tailBytes: 384 * 1024))
         } else {
             out.append("(missing)")
         }
 
-        // 8. Medieval II Internal Game Logs
-        section("8. MEDIEVAL II GAME LOGS (system.log.txt & mod logs)")
-        let gameLogs = collectGameLogFiles(activeGameDir: resolvedGameDir, activeModDir: resolvedModDir)
+        section("7. FERAL & MOD GAME LOGS")
+        let gameLogs = collectGameLogFiles(
+            activeGameDir: resolvedGameDir,
+            activeModDir: resolvedModDir,
+            stagedModPath: lastLaunch?.stagedModPath
+        )
         if gameLogs.isEmpty {
-            out.append("(no internal game logs found)")
+            out.append("(no Feral or mod game logs found)")
         } else {
-            for url in gameLogs.prefix(4) {
+            for url in gameLogs.prefix(6) {
                 let tailText = readTail(url, maxBytes: 128 * 1024)
                 out.append("--- \(url.path) (\(modifiedString(url)), \(fileSizeString(url))) ---")
                 out.append(tailText)
             }
-        }
-
-        // 9. Launcher Build Log
-        let trimmedBuildLog = buildLog.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedBuildLog.isEmpty {
-            section("9. LAUNCHER SESSION BUILD LOG")
-            out.append(tailString(trimmedBuildLog, maxBytes: 64 * 1024))
         }
 
         let reportText = out.joined(separator: "\n") + "\n"
@@ -330,7 +285,7 @@ enum DiagnosticReportExporter {
             includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
-            return ["  (unable to read directory)"]
+            return ["  (not present)"]
         }
         if items.isEmpty { return ["  (empty)"] }
         return items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).map { url in
@@ -343,23 +298,45 @@ enum DiagnosticReportExporter {
         }
     }
 
-    private static func collectGameLogFiles(activeGameDir: String, activeModDir: String) -> [URL] {
+    private static func collectGameLogFiles(
+        activeGameDir: String,
+        activeModDir: String,
+        stagedModPath: String? = nil
+    ) -> [URL] {
         let fm = FileManager.default
         var candidateDirs: [URL] = []
-        let installDir = AppConstants.appSupportDir.appendingPathComponent("install", isDirectory: true)
-        candidateDirs.append(installDir.appendingPathComponent("logs", isDirectory: true))
+
+        let feralSupport = AppConstants.feralAppSupportDir
+        candidateDirs.append(feralSupport.appendingPathComponent("VFS/Local/logs", isDirectory: true))
+        candidateDirs.append(feralSupport.appendingPathComponent("VFS/Local/persistent_logs", isDirectory: true))
+        candidateDirs.append(feralSupport.appendingPathComponent("logs", isDirectory: true))
+
+        if let stagedModPath, !stagedModPath.isEmpty {
+            let stageURL = URL(fileURLWithPath: stagedModPath, isDirectory: true)
+            candidateDirs.append(stageURL.appendingPathComponent("logs", isDirectory: true))
+            candidateDirs.append(stageURL.appendingPathComponent("log", isDirectory: true))
+        }
+
         if !activeModDir.isEmpty {
             let modFolder = URL(fileURLWithPath: activeModDir).lastPathComponent
             candidateDirs.append(
-                installDir
-                    .appendingPathComponent("mods", isDirectory: true)
+                AppConstants.stagedModsDir
                     .appendingPathComponent(modFolder, isDirectory: true)
                     .appendingPathComponent("logs", isDirectory: true)
             )
+            candidateDirs.append(
+                AppConstants.stagedModsDir
+                    .appendingPathComponent(modFolder, isDirectory: true)
+                    .appendingPathComponent("log", isDirectory: true)
+            )
             candidateDirs.append(URL(fileURLWithPath: activeModDir).appendingPathComponent("logs", isDirectory: true))
+            candidateDirs.append(URL(fileURLWithPath: activeModDir).appendingPathComponent("log", isDirectory: true))
         }
         if !activeGameDir.isEmpty {
-            candidateDirs.append(URL(fileURLWithPath: activeGameDir).appendingPathComponent("logs", isDirectory: true))
+            candidateDirs.append(
+                URL(fileURLWithPath: activeGameDir)
+                    .appendingPathComponent("Medieval2Data/logs", isDirectory: true)
+            )
         }
 
         var seenDirs = Set<String>()
@@ -448,22 +425,15 @@ enum DiagnosticReportExporter {
             + tail
     }
 
-    private static func tailString(_ text: String, maxBytes: Int) -> String {
-        let utf8 = Data(text.utf8)
-        if utf8.count <= maxBytes { return text }
-        let tailData = utf8.suffix(maxBytes)
-        return "[... truncated \(utf8.count - maxBytes) leading bytes ...]\n"
-            + String(decoding: tailData, as: UTF8.self)
-    }
-
     private static func extractCrashHighlights(_ text: String) -> [String] {
         var matches: [String] = []
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("FATAL:")
-                || line.contains("pending guest access violation:")
-                || line.hasPrefix("guest thread")
-                || line.hasPrefix("eip=")
+                || line.contains("SIGSEGV")
+                || line.contains("SIGBUS")
+                || line.contains("SIGABRT")
+                || line.contains("unslid")
                 || line.hasPrefix("Exception") {
                 matches.append(line)
                 if matches.count >= 12 { break }
@@ -487,8 +457,7 @@ enum DiagnosticReportExporter {
             "sigbus",
             "sigabrt",
             "missing",
-            "not found",
-            "d3dxassembleshader failed"
+            "not found"
         ]
         var all: [(lineNumber: Int, text: String)] = []
         let split = text.components(separatedBy: .newlines)

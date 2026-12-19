@@ -1,0 +1,84 @@
+#pragma once
+
+#include <string>
+
+#include "hook_engine.h"
+
+namespace mfmtw::feral {
+
+// Called each polled input frame (~once per rendered frame) to keep runtime
+// config flags (free camera, event cutscenes disabled) enforced even after
+// saves load or scripts mutate game_options.
+void RefreshCameraAndCutsceneFlags();
+void TouchWatchdogHeartbeat();
+
+// Cross-module callbacks exposed by hooks_garrison.cpp & hooks_campaign_ui.cpp.
+bool ReadGameDataText(const char* relative_filename, std::string* out_text);
+void* FindFactionByNameOrPlayer(const std::string& faction_name, char* err_out, size_t err_cap);
+void* LookupPlayerFaction();
+void SyncGarrisonCardLock(void* card);
+std::string HandleGarrisonInfo(const std::string& settlement_name);
+void SetUnlimitedMovementFaction(void* faction);
+void* GetUnlimitedMovementFaction();
+// Treasury sanity guard (hooks_limits.cpp): while > 0, the extender's own deliberate
+// treasury changes (console add_money/set_money) bypass the per-transaction cap.
+extern thread_local int g_treasury_guard_bypass;
+
+// Phase 5A EDU / 64-bit database limit extender callbacks.
+void OnGameMainEnter();
+void OnGameMainEnterRegions();
+void OnGameMainEnterFactions();
+bool IsExtendedFactionsActive();
+void RecordCampaignHeaderMask(uint64_t caller, uint64_t mask);
+void OnParseEduEntryBegin(void* edu);
+void OnParseEduEntryEnd(void* edu, uint8_t ok);
+void* GetLiveEduDbPtr();
+uint32_t GetLiveEduCount();
+bool IsEduOwnedByFaction64(void* edu_entry, uint32_t faction_index);
+int EduFactionPopcount64(void* edu_entry);
+uint32_t FactionCountLive();
+uint64_t AllFactionsMask64Live();
+void SetLiveRegionsDbBase(uintptr_t base_addr);
+uintptr_t GetLiveRegionsDbBase();
+void SetFactionMask64(const uint32_t* ptr, uint64_t mask64);
+uint64_t GetFactionMask64(const uint32_t* ptr);
+bool HasTrackedFactionMask64(const uint32_t* ptr);
+void ClearStackFactionMask64(const uint32_t* ptr);
+uint64_t ConsumeBattleAllianceMask64();
+
+// Module installers (each returns number of hooks installed & failed).
+HookStats InstallCasOverflowFixHooks();
+HookStats InstallUiTexturePageCapHooks();
+HookStats InstallTextureRegistryCapHooks();
+HookStats InstallLimitExtenderHooks();
+HookStats InstallExtendedRegionsHooks();
+HookStats InstallExtendedFactionsHooks();
+HookStats InstallCampaignHeaderChecks();
+HookStats InstallBattleAllianceSafetyHooks();
+HookStats InstallMovieInputHooks();
+HookStats InstallInputBattleHooks();
+HookStats InstallGrannyAnimFixHooks();
+HookStats InstallSuspendUnfreezeHooks();
+HookStats InstallCameraSpeedHooks();
+HookStats InstallCampaignUiHooks();
+HookStats InstallGarrisonHooks();
+HookStats InstallCombatFixHooks();
+HookStats InstallBattleTerrainGuardHooks();
+HookStats InstallM2exEngineHooks();
+void OnM2exCampaignTurnStart(void* faction);
+bool TryHandleM2exConsoleCommand(const std::string& cmdline, std::string* out_message);
+
+int32_t LookupFactionIdxExact(const char* name);
+
+// FeralEx caps (hooks_feralex_caps.cpp): descr_difficulty fatigue table, battle clock
+// multiplier and population_on_recruit. Returns immediately unless cfg.m2ex_mode.
+HookStats InstallM2exCapsHooks();
+
+// M2EX-UX (UX-02): battle right-click drag threshold in pixels from descr_ex.txt
+// min_rightclick_drag (hooks_input_battle.cpp); written as px^2 into BATTLE_MENU+0x2A4.
+float M2exRightClickDragPixels();
+
+// Step battle speed using M2EX 9-point preset table (hooks_camera_speed.cpp).
+void TriggerBattleSpeedStep(bool accel, bool fine_step);
+
+}  // namespace mfmtw::feral

@@ -17,14 +17,6 @@ enum ESTWEdition: String, Codable, Identifiable {
     var launchesNatively: Bool {
         true
     }
-
-    var runtimeNote: String {
-        switch self {
-        case .original: ""
-        case .unofficialPatch: "Runs natively in Ironcrown. Ironcrown overlays the Unofficial Patch folder on top of The Elder Scrolls without modifying either folder (M2TWEOP-only features are not active on macOS)."
-        case .enhanced: "Runs natively in Ironcrown. Select the optional Enhanced v2.02 update folder above to overlay v2.02 on top of Enhanced v2."
-        }
-    }
 }
 
 enum ESTWAddOn {

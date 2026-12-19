@@ -9,53 +9,46 @@ final class IroncrownViewModel: ObservableObject {
             refreshModCompatibility()
         }
     }
-    @Published var manifest: BuildManifest?
     @Published var activeModCompatibility: ModCompatibilityReport?
-    @Published var pendingExtendedModeConfirmation: Bool = false
     @Published var isRunning: Bool = false
     @Published var launchError: String?
 
-    // Engine setup & build state
+    // Feral game install & default mod state
     @Published var gameInputPath: String {
         didSet {
-            UserDefaults.standard.set(gameInputPath, forKey: "ironcrown.gameInputPath")
-            validation = GameInstallValidation.validate(selectedPath: gameInputPath)
+            UserDefaults.standard.set(gameInputPath, forKey: "ironcrownFeral.gameInputPath")
+            validation = FeralInstallValidation.validate(selectedPath: gameInputPath)
         }
     }
     @Published var modDirPath: String {
         didSet {
-            UserDefaults.standard.set(modDirPath, forKey: "ironcrown.modDirPath")
+            UserDefaults.standard.set(modDirPath, forKey: "ironcrownFeral.modDirPath")
             refreshModConfigs()
+            refreshModCompatibility()
         }
     }
     @Published var availableConfigs: [String] = []
     @Published var selectedCfg: String {
-        didSet { UserDefaults.standard.set(selectedCfg, forKey: "ironcrown.selectedCfg") }
+        didSet { UserDefaults.standard.set(selectedCfg, forKey: "ironcrownFeral.selectedCfg") }
     }
-    @Published var useMod: Bool = false
-    @Published var cleanRebuild: Bool = false
-    @Published var validation: GameInstallValidation
-    @Published var hasCommandLineTools: Bool = true
-    @Published var isBuilding: Bool = false
-    @Published var progress: Double = 0
-    @Published var stageText: String = "Ready to build"
-    @Published var logText: String = ""
-    @Published var buildError: String?
+    @Published var useDefaultMod: Bool = false
+    @Published var validation: FeralInstallValidation
 
     // Mod installer extraction state
     @Published var isExtractingMod: Bool = false
     @Published var modExtractProgress: Double = 0
     @Published var modExtractStatus: String = ""
     @Published var modExtractError: String?
+    @Published private(set) var isUninstallingMod: Bool = false
+    @Published var modUninstallMessage: String?
 
-    // Diagnostic export state
+    // Diagnostic & cache state
     @Published var lastExportedDiagnosticURL: URL?
     @Published var diagnosticExportMessage: String?
     @Published var diagnosticExportError: String?
+    @Published var cacheRebuildMessage: String?
 
     private var gameProcess: Process?
-    private var buildProcess: Process?
-    private var buildTask: Task<Void, Never>?
     private var extractProcess: Process?
     private var extractTask: Task<Void, Never>?
     private var lastAnalyzedModKey: String = ""
@@ -65,53 +58,30 @@ final class IroncrownViewModel: ObservableObject {
     @Published private(set) var estwPreparationError: String?
 
     init() {
-        AppConstants.migrateLegacyAppSupportIfNeeded()
-        let loadedManifest = BuildManifest.load()
-        self.manifest = loadedManifest
-        let hasSavedSettings = FileManager.default.fileExists(atPath: AppConstants.launcherSettingsURL.path)
-        var loadedSettings = LauncherSettings.load()
-        if !hasSavedSettings, let loadedManifest, !loadedManifest.modDir.isEmpty {
-            loadedSettings.launchMode = .mod
-        }
+        let loadedSettings = LauncherSettings.load()
         self.settings = loadedSettings
 
         let fm = FileManager.default
-        let savedGame = UserDefaults.standard.string(forKey: "ironcrown.gameInputPath")
-            ?? UserDefaults.standard.string(forKey: "builder.gameInputPath")
-            ?? ""
-        let savedMod = UserDefaults.standard.string(forKey: "ironcrown.modDirPath")
-            ?? UserDefaults.standard.string(forKey: "builder.modDirPath")
-            ?? ""
-        let savedCfg = UserDefaults.standard.string(forKey: "ironcrown.selectedCfg")
-            ?? UserDefaults.standard.string(forKey: "builder.selectedCfg")
-            ?? ""
+        let savedGame = UserDefaults.standard.string(forKey: "ironcrownFeral.gameInputPath") ?? ""
+        let savedMod = UserDefaults.standard.string(forKey: "ironcrownFeral.modDirPath") ?? ""
+        let savedCfg = UserDefaults.standard.string(forKey: "ironcrownFeral.selectedCfg") ?? ""
 
-        var initialGame = !savedGame.isEmpty ? savedGame : (loadedManifest?.gameDir ?? "")
-        var initialMod = !savedMod.isEmpty ? savedMod : (loadedManifest?.modDir ?? "")
-        let initialCfg = !savedCfg.isEmpty ? savedCfg : (loadedManifest?.modCfg ?? "")
-
-        if initialGame.isEmpty || !fm.fileExists(atPath: initialGame) {
-            let parent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-            let nearbyGame = parent.appendingPathComponent("Medieval II Total War").path
-            if fm.fileExists(atPath: nearbyGame) {
-                initialGame = nearbyGame
+        var initialGame = savedGame
+        if initialGame.isEmpty || !FeralInstallValidation.validate(selectedPath: initialGame).isValid {
+            if let detected = Self.detectFeralInstallPath() {
+                initialGame = detected
             }
         }
-        if initialMod.isEmpty || !fm.fileExists(atPath: initialMod) {
-            let parent = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
-            let nearbyMod = parent.appendingPathComponent("The_Elder_Scrolls").path
-            if fm.fileExists(atPath: nearbyMod) {
-                initialMod = nearbyMod
-            }
-        }
+
+        let initialMod = (!savedMod.isEmpty && fm.fileExists(atPath: savedMod)) ? savedMod : ""
 
         self.gameInputPath = initialGame
         self.modDirPath = initialMod
-        self.selectedCfg = initialCfg
-        self.validation = GameInstallValidation.validate(selectedPath: initialGame)
+        self.selectedCfg = savedCfg
+        self.useDefaultMod = !initialMod.isEmpty
+        self.validation = FeralInstallValidation.validate(selectedPath: initialGame)
 
         refreshModConfigs()
-        checkToolchain()
 
         if settings.launchMode == .mod,
            let custom = settings.customModDir, !custom.isEmpty,
@@ -123,6 +93,24 @@ final class IroncrownViewModel: ObservableObject {
         refreshModCompatibility(force: true)
     }
 
+    static func detectFeralInstallPath() -> String? {
+        for cand in FeralInstallValidation.autoDetectCandidates(bundleURL: Bundle.main.bundleURL) {
+            let check = FeralInstallValidation.validate(selectedPath: cand.path)
+            if check.isValid {
+                return check.resolvedInstallDir
+            }
+        }
+        return nil
+    }
+
+    func autoDetectGameInstall() {
+        if let detected = Self.detectFeralInstallPath() {
+            gameInputPath = detected
+        } else {
+            launchError = "Couldn’t find Medieval II: Total War. Choose the game folder in Setup."
+        }
+    }
+
     func refreshModCompatibility(force: Bool = false) {
         let dir = (settings.launchMode == .mod) ? activeModDir : ""
         let overlay = (settings.launchMode == .mod) ? activeOverlayDir : nil
@@ -130,6 +118,7 @@ final class IroncrownViewModel: ObservableObject {
         if !force && key == lastAnalyzedModKey { return }
         lastAnalyzedModKey = key
         compatAnalysisTask?.cancel()
+        activeModCompatibility = nil
 
         guard !dir.isEmpty else {
             activeModCompatibility = nil
@@ -152,62 +141,72 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
+    var activeLaunchPlan: EffectiveLaunchPlan {
+        EffectiveLaunchPlan.resolve(
+            settings.makeLaunchInput(
+                hasActiveMod: settings.launchMode == .mod && !activeModDir.isEmpty,
+                modCompatibility: activeModCompatibility
+            )
+        )
+    }
+
     var isEngineReady: Bool {
-        FileManager.default.isExecutableFile(atPath: AppConstants.engineBinaryURL.path) && manifest != nil
+        validation.isValid
     }
 
     var bundledVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? AppConstants.defaultVersion
     }
 
-    var isEngineOutdated: Bool {
-        guard isEngineReady, let manifest else { return false }
-        return manifest.version != bundledVersion
-    }
-
-    var bundledSDKDirURL: URL? {
-        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("sdk", isDirectory: true),
-              FileManager.default.fileExists(atPath: dir.appendingPathComponent("sdk-manifest.json").path) else {
-            return nil
-        }
-        return dir
-    }
-
-    var hasBundledSDK: Bool {
-        bundledSDKDirURL != nil
-    }
-
-    var isSDKReady: Bool {
-        hasBundledSDK || FileManager.default.fileExists(atPath: AppConstants.sdkManifestURL(for: bundledVersion).path)
-    }
-
-    var portSourceRootURL: URL? {
+    var bundledExtenderDylibURL: URL? {
         let fm = FileManager.default
-        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("port", isDirectory: true),
-           fm.fileExists(atPath: bundled.appendingPathComponent("scripts/build-engine.sh").path) {
-            return bundled
+        if let resDylib = Bundle.main.resourceURL?
+            .appendingPathComponent("extender/libironcrown_feral.dylib"),
+           fm.fileExists(atPath: resDylib.path) {
+            return resDylib
         }
         var cur = Bundle.main.bundleURL.deletingLastPathComponent()
         for _ in 0..<5 {
-            if fm.fileExists(atPath: cur.appendingPathComponent("scripts/build-engine.sh").path) {
-                return cur
+            let distDylib = cur.appendingPathComponent(
+                "dist/Ironcrown.app/Contents/Resources/extender/libironcrown_feral.dylib"
+            )
+            if fm.fileExists(atPath: distDylib.path) {
+                return distDylib
             }
             cur = cur.deletingLastPathComponent()
         }
         return nil
     }
 
+    var hasBundledExtender: Bool {
+        bundledExtenderDylibURL != nil
+    }
+
+    var hasInnoextract: Bool {
+        ModInstallerExtractor.findInnoextractBinary() != nil
+    }
+
+    var isSteamInstalled: Bool {
+        let fm = FileManager.default
+        let systemSteam = "/Applications/Steam.app"
+        let userSteam = fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Steam.app").path
+        return fm.fileExists(atPath: systemSteam) || fm.fileExists(atPath: userSteam)
+    }
+
+    var isSteamRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier == "com.valvesoftware.steam"
+        }
+    }
+
     var activeGameDir: String {
-        manifest?.gameDir ?? validation.resolvedGameDir
+        validation.resolvedInstallDir
     }
 
     var activeModDir: String {
         guard settings.launchMode == .mod else { return "" }
         if let custom = settings.customModDir, !custom.isEmpty {
             return custom
-        }
-        if let builtMod = manifest?.modDir, !builtMod.isEmpty {
-            return builtMod
         }
         return modDirPath
     }
@@ -219,9 +218,6 @@ final class IroncrownViewModel: ObservableObject {
         }
         if !activeModDir.isEmpty && settings.customModDir != nil {
             return ModDiscovery.discoverConfigs(in: activeModDir).first ?? ""
-        }
-        if let builtCfg = manifest?.modCfg, !builtCfg.isEmpty {
-            return builtCfg
         }
         return selectedCfg
     }
@@ -255,47 +251,33 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    func checkToolchain() {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
-        proc.arguments = ["-p"]
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else {
-                hasCommandLineTools = false
-                return
+    private func defaultModsDirectory() -> URL? {
+        let fm = FileManager.default
+        var cur = Bundle.main.bundleURL.deletingLastPathComponent()
+        for _ in 0..<6 {
+            for rel in ["local-mods", "Mods"] {
+                let candidate = cur.appendingPathComponent(rel, isDirectory: true)
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+                    return candidate
+                }
             }
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let devDir = String(data: data, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let fm = FileManager.default
-            let clangOK = fm.isExecutableFile(atPath: "/usr/bin/clang++")
-                || (!devDir.isEmpty && fm.isExecutableFile(atPath: "\(devDir)/usr/bin/clang++"))
-            let pyOK = fm.isExecutableFile(atPath: "/usr/bin/python3")
-                || (!devDir.isEmpty && fm.isExecutableFile(atPath: "\(devDir)/usr/bin/python3"))
-            hasCommandLineTools = !devDir.isEmpty && clangOK && pyOK
-        } catch {
-            hasCommandLineTools = false
+            let parent = cur.deletingLastPathComponent()
+            if parent.path == cur.path { break }
+            cur = parent
         }
-    }
-
-    func installCommandLineTools() {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/xcode-select")
-        proc.arguments = ["--install"]
-        try? proc.run()
+        return nil
     }
 
     func pickGameSource() {
         let panel = NSOpenPanel()
-        panel.title = "Select Medieval II: Total War Folder or medieval2.exe"
+        panel.title = "Select Feral Medieval II: Total War Folder or .app"
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
+        if !gameInputPath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: gameInputPath, isDirectory: true)
+        }
         if let url = panel.runModal() == .OK ? panel.url : nil {
             gameInputPath = url.path
         }
@@ -307,6 +289,9 @@ final class IroncrownViewModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
+        if let dir = defaultModsDirectory() {
+            panel.directoryURL = dir
+        }
         if let url = panel.runModal() == .OK ? panel.url : nil {
             handleSelectedModURL(url, forSetup: true)
         }
@@ -318,14 +303,20 @@ final class IroncrownViewModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.allowsMultipleSelection = false
+        if !activeModDir.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: activeModDir).deletingLastPathComponent()
+        } else if let dir = defaultModsDirectory() {
+            panel.directoryURL = dir
+        }
         if panel.runModal() == .OK, let url = panel.url {
             handleSelectedModURL(url, forSetup: false)
         }
     }
 
     func handleSelectedModURL(_ url: URL, forSetup: Bool, autoLaunchAfterExtract: Bool = false) {
-        guard !isExtractingMod else { return }
+        guard !isExtractingMod, !isUninstallingMod else { return }
         modExtractError = nil
+        modUninstallMessage = nil
 
         if let exeURL = ModInstallerExtractor.detectInstaller(at: url) {
             if let cached = ModInstallerExtractor.findCachedExtraction(for: exeURL) {
@@ -333,6 +324,11 @@ final class IroncrownViewModel: ObservableObject {
                 if autoLaunchAfterExtract {
                     launchGame()
                 }
+                return
+            }
+
+            guard let destinationParent = confirmExtractionDestination(for: exeURL) else {
+                modExtractStatus = "Mod extraction cancelled"
                 return
             }
 
@@ -351,6 +347,7 @@ final class IroncrownViewModel: ObservableObject {
                 do {
                     let extractedURL = try await ModInstallerExtractor.extract(
                         exeURL: exeURL,
+                        destinationParent: destinationParent,
                         onProcessStarted: { [weak self] proc in
                             Task { @MainActor [weak self] in
                                 self?.extractProcess = proc
@@ -383,8 +380,126 @@ final class IroncrownViewModel: ObservableObject {
         if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             applyResolvedModDirectory(url, forSetup: forSetup)
         } else {
-            modExtractError = "\"\(url.lastPathComponent)\" is not a supported Inno Setup mod installer (.exe) or mod folder."
+            modExtractError = "Can’t open “\(url.lastPathComponent)”. Choose a mod folder or a supported .exe installer."
         }
+    }
+
+    /// Asks the user to confirm where an installer gets unpacked. Defaults to the installer's own
+    /// folder; "Choose Another Folder…" lets them pick somewhere else, then asks again to confirm.
+    /// Returns nil when the user cancels.
+    private func confirmExtractionDestination(for exeURL: URL) -> URL? {
+        var destination = ModInstallerExtractor.defaultDestination(for: exeURL)
+        while true {
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Extract \(exeURL.lastPathComponent)?"
+            alert.informativeText = """
+            The mod will be unpacked into a new folder inside:
+
+            \(destination.path)
+
+            This only happens once; later launches reuse the extracted mod. The installer itself is not modified.
+            """
+            alert.addButton(withTitle: "Extract Here")
+            alert.addButton(withTitle: "Choose Another Folder…")
+            alert.addButton(withTitle: "Cancel")
+
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                return destination
+            case .alertSecondButtonReturn:
+                let panel = NSOpenPanel()
+                panel.title = "Choose Where to Extract \(exeURL.lastPathComponent)"
+                panel.prompt = "Select Folder"
+                panel.canChooseDirectories = true
+                panel.canChooseFiles = false
+                panel.canCreateDirectories = true
+                panel.allowsMultipleSelection = false
+                panel.directoryURL = destination
+                if panel.runModal() == .OK, let url = panel.url {
+                    destination = url
+                }
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// Set only when the active mod folder was extracted by this launcher (and has a file list).
+    var activeModExtractionRecord: ExtractedModRecord? {
+        guard !activeModDir.isEmpty else { return nil }
+        return ModInstallerExtractor.extractionRecord(forModDir: URL(fileURLWithPath: activeModDir))
+    }
+
+    func uninstallActiveExtractedMod() {
+        guard !isRunning, !isExtractingMod, !isUninstallingMod,
+              let record = activeModExtractionRecord else { return }
+        modExtractError = nil
+        modUninstallMessage = nil
+        let fileCount = (try? ModInstallerExtractor.loadManifest(record).files.count) ?? 0
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Uninstall \(record.modDir.lastPathComponent)?"
+        alert.informativeText = """
+        This removes the \(fileCount) files Ironcrown extracted into:
+
+        \(record.modDir.path)
+
+        Files you added there yourself are kept. The installer (\(record.receipt.installerFileName)) and your saves are not touched, so you can extract again later.
+        """
+        alert.addButton(withTitle: "Uninstall")
+        alert.addButton(withTitle: "Cancel")
+        if #available(macOS 11.0, *) {
+            alert.buttons.first?.hasDestructiveAction = true
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let modPath = record.modDir.standardizedFileURL.path
+        let installerPath = record.receipt.installerPath
+        isUninstallingMod = true
+        Task { [weak self] in
+            let outcome: Result<ModUninstallResult, Error> = await Task.detached {
+                Result { try ModInstallerExtractor.uninstall(record) }
+            }.value
+            guard let self else { return }
+            self.isUninstallingMod = false
+            switch outcome {
+            case .success(let result):
+                self.pointSelectionAway(fromRemovedModPath: modPath, installerPath: installerPath)
+                var msg = result.movedToTrash
+                    ? "Uninstalled — the extracted folder was moved to the Trash."
+                    : "Uninstalled — removed \(result.removedFiles) extracted files."
+                if result.keptUserFiles > 0 {
+                    msg += " Kept \(result.keptUserFiles) file(s) you added."
+                }
+                self.modUninstallMessage = msg
+            case .failure(let error):
+                self.modExtractError = "Uninstall failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// After an uninstall, point any selection that used the removed folder back at its installer
+    /// (so Play can offer to extract again), or clear it when the installer is gone.
+    private func pointSelectionAway(fromRemovedModPath modPath: String, installerPath: String) {
+        let installerExists = FileManager.default.fileExists(atPath: installerPath)
+        func matches(_ path: String?) -> Bool {
+            guard let path, !path.isEmpty else { return false }
+            return URL(fileURLWithPath: path).standardizedFileURL.path == modPath
+        }
+        if matches(settings.customModDir) {
+            settings.customModDir = installerExists ? installerPath : nil
+            settings.customModCfg = nil
+        }
+        if matches(modDirPath) {
+            if installerExists {
+                modDirPath = installerPath
+            } else {
+                clearDefaultMod()
+            }
+        }
+        refreshModCompatibility(force: true)
     }
 
     func extractActiveModInstaller() {
@@ -392,11 +507,29 @@ final class IroncrownViewModel: ObservableObject {
         handleSelectedModURL(URL(fileURLWithPath: activeModDir), forSetup: false, autoLaunchAfterExtract: false)
     }
 
+    /// The Elder Scrolls Unofficial Patch folder is an add-on, not a standalone mod (its descr_engines
+    /// etc. reference files that only the base mod has -> FatalError 361). When it is picked directly,
+    /// run the base "The_Elder_Scrolls" mod with the patch as overlay (Elder Scrolls Edition = UP).
+    private func redirectESTWPatchSelection(_ url: URL) -> URL {
+        guard !ESTWPackage.isOriginal(url.path), ESTWAddOn.unofficialPatch.matches(url) else { return url }
+        let parent = url.deletingLastPathComponent()
+        let candidates = ["The_Elder_Scrolls", "The Elder Scrolls", "The_Elder_Scrolls_TW"]
+            .map { parent.appendingPathComponent($0, isDirectory: true) }
+        guard let base = candidates.first(where: { ESTWPackage.isOriginal($0.path) }) else { return url }
+        settings.estwUnofficialPatch = url.path
+        settings.estwEdition = .unofficialPatch
+        return base
+    }
+
     private func applyResolvedModDirectory(_ url: URL, forSetup: Bool) {
         estwPreparationError = nil
+        let url = redirectESTWPatchSelection(url)
         if forSetup {
             modDirPath = url.path
-            useMod = true
+            useDefaultMod = true
+            settings.launchMode = .mod
+            settings.customModDir = nil
+            settings.customModCfg = nil
         } else {
             settings.launchMode = .mod
             settings.customModDir = url.path
@@ -409,199 +542,39 @@ final class IroncrownViewModel: ObservableObject {
         extractProcess?.terminate()
     }
 
-    func switchModFolder() {
-        chooseModFolder()
+    func clearDefaultMod() {
+        useDefaultMod = false
+        modDirPath = ""
+        selectedCfg = ""
+        if settings.customModDir == nil || settings.customModDir?.isEmpty == true {
+            settings.launchMode = .vanilla
+        }
     }
 
-    func resetModToBuiltDefault() {
+    func resetModToDefault() {
         estwPreparationError = nil
         settings.customModDir = nil
         settings.customModCfg = nil
     }
 
-    func startEngineBuild() {
-        guard !isBuilding else { return }
-        guard validation.isValid else {
-            buildError = "Please select a valid Medieval II: Total War install containing medieval2.exe and its DLLs."
-            return
-        }
-        guard hasCommandLineTools else {
-            buildError = "Apple Developer Tools are required to compile the lifted game executable. Click \"Install Apple Developer Tools\" above."
-            return
-        }
-        guard let sourceRoot = portSourceRootURL else {
-            buildError = "Engine build scripts (scripts/build-engine.sh) were not found."
-            return
-        }
-
-        let buildScript = sourceRoot.appendingPathComponent("scripts/build-engine.sh")
-        let engineDir = AppConstants.engineDir
-        let gameDir = validation.resolvedGameDir
-        let includeMod = useMod && !modDirPath.isEmpty
-        let modDir = modDirPath
-        let modCfg = selectedCfg
-        let isClean = cleanRebuild
-        let version = bundledVersion
-
-        isBuilding = true
-        buildError = nil
-        progress = 0.02
-        stageText = "Preparing native engine build…"
-        logText = ""
-
-        buildTask = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.buildTask = nil
-                self.isBuilding = false
-            }
-
-            let sdkDir: URL
-            if let bundledSDK = self.bundledSDKDirURL {
-                sdkDir = bundledSDK
-                self.logText.append("Using bundled Ironcrown SDK v\(version) at \(sdkDir.path)\n")
-            } else if self.isSDKReady {
-                sdkDir = AppConstants.sdkDir(for: version)
-                self.logText.append("Using cached Ironcrown SDK v\(version) at \(sdkDir.path)\n")
-            } else {
-                do {
-                    let sdkFetcher = GitHubUpdater(currentVersion: version)
-                    sdkDir = try await sdkFetcher.downloadAndInstallSDK(forVersion: version) { [weak self] msg, pct in
-                        self?.stageText = msg
-                        self?.progress = pct
-                        self?.logText.append("\(msg)\n")
-                    }
-                } catch is CancellationError {
-                    self.stageText = "Build cancelled"
-                    return
-                } catch {
-                    self.stageText = "SDK download failed"
-                    self.buildError = "Could not download Ironcrown SDK from GitHub Releases: \(error.localizedDescription)"
-                    self.logText.append("ERROR: \(error.localizedDescription)\n")
-                    return
-                }
-            }
-
-            if Task.isCancelled {
-                self.stageText = "Build cancelled"
-                return
-            }
-
-            var args = [
-                buildScript.path,
-                "--game-dir", gameDir,
-                "--engine-dir", engineDir.path,
-                "--source-root", sourceRoot.path,
-                "--sdk-dir", sdkDir.path,
-                "--version", version,
-                isClean ? "--clean" : "--incremental"
-            ]
-            if includeMod {
-                args.append(contentsOf: ["--mod-dir", modDir])
-                if !modCfg.isEmpty {
-                    args.append(contentsOf: ["--mod-cfg", modCfg])
-                }
-            }
-
-            let exitCode = await self.runBuildProcess(args: args)
-            if Task.isCancelled {
-                self.stageText = "Build cancelled"
-                return
-            }
-            if exitCode == 0 {
-                self.progress = 1.0
-                self.stageText = "Engine ready"
-                self.manifest = BuildManifest.load()
-                if includeMod {
-                    self.settings.launchMode = .mod
-                }
-            } else if exitCode < 0 {
-                self.stageText = "Build cancelled"
-            } else {
-                self.stageText = "Build failed (exit code \(exitCode))"
-                self.buildError = "Build failed with exit code \(exitCode). Check the build log below."
-            }
-        }
-    }
-
-    private func runBuildProcess(args: [String]) async -> Int32 {
-        await withCheckedContinuation { continuation in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/bash")
-            proc.arguments = args
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-            self.buildProcess = proc
-
-            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                let data = handle.availableData
-                guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-                Task { @MainActor [weak self] in
-                    self?.consumeLogChunk(chunk)
-                }
-            }
-
-            proc.terminationHandler = { [weak self] process in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                Task { @MainActor [weak self] in
-                    self?.buildProcess = nil
-                    if process.terminationReason == .uncaughtSignal {
-                        continuation.resume(returning: -1)
-                    } else {
-                        continuation.resume(returning: process.terminationStatus)
-                    }
-                }
-            }
-
-            do {
-                try proc.run()
-            } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                self.buildProcess = nil
-                self.buildError = "Failed to launch build script: \(error.localizedDescription)"
-                continuation.resume(returning: 1)
-            }
-        }
-    }
-
-    func cancelBuild() {
-        buildTask?.cancel()
-        buildProcess?.terminate()
-    }
-
-    private func consumeLogChunk(_ chunk: String) {
-        logText.append(chunk)
-        for rawLine in chunk.split(separator: "\n") {
-            let line = String(rawLine)
-            if line.hasPrefix("[STAGE 1/4]") {
-                progress = 0.15
-                stageText = line.replacingOccurrences(of: "[STAGE 1/4] ", with: "")
-            } else if line.hasPrefix("[STAGE 2/4]") {
-                progress = 0.40
-                stageText = line.replacingOccurrences(of: "[STAGE 2/4] ", with: "")
-            } else if line.hasPrefix("[STAGE 3/4]") {
-                progress = 0.70
-                stageText = line.replacingOccurrences(of: "[STAGE 3/4] ", with: "")
-            } else if line.hasPrefix("[STAGE 4/4]") {
-                progress = 0.90
-                stageText = line.replacingOccurrences(of: "[STAGE 4/4] ", with: "")
-            }
-        }
-    }
-
     private func dataResourceURL(_ filename: String) -> URL? {
         let fm = FileManager.default
-        if let portData = portSourceRootURL?.appendingPathComponent("native-port/data/\(filename)"),
-           fm.fileExists(atPath: portData.path) {
-            return portData
-        }
-        if let resData = Bundle.main.resourceURL?.appendingPathComponent(filename),
+        if let resData = Bundle.main.resourceURL?.appendingPathComponent("data/\(filename)"),
            fm.fileExists(atPath: resData.path) {
             return resData
         }
+        var cur = Bundle.main.bundleURL.deletingLastPathComponent()
+        for _ in 0..<5 {
+            let repoData = cur.appendingPathComponent("data/\(filename)")
+            if fm.fileExists(atPath: repoData.path) {
+                return repoData
+            }
+            cur = cur.deletingLastPathComponent()
+        }
         return nil
     }
+
+    // MARK: - Elder Scrolls: Total War Add-Ons
 
     var activeModIsOriginalESTW: Bool { ESTWPackage.isOriginal(activeModDir) }
 
@@ -683,13 +656,11 @@ final class IroncrownViewModel: ObservableObject {
         estwPreparationError = nil
     }
 
-    /// Whether the v2.02 update was already merged into the active Tamriel Enhanced folder.
     var activeEnhancedUpdateMerged: Bool {
         let path = URL(fileURLWithPath: activeModDir).standardizedFileURL.path
         return activeESTWEdition == .enhanced && settings.estwMergedEnhancedMods.contains(path)
     }
 
-    /// Moves the selected v2.02 update into the Tamriel Enhanced folder itself.
     func mergeESTWUpdate() {
         guard !isPreparingESTW, activeESTWEdition == .enhanced,
               let update = estwFolder(.enhancedUpdate) else { return }
@@ -755,44 +726,61 @@ final class IroncrownViewModel: ObservableObject {
         }
     }
 
-    func switchToExtendedModeAndLaunch() {
-        settings.compatibilityMode = .extended
-        pendingExtendedModeConfirmation = false
-        launchGame(bypassCompatibilityPrompt: true)
+    // MARK: - Launch & Cache Management
+
+    private func stageAndSaveKeys(for modDir: String) -> (stageKey: String, saveSlotKey: String) {
+        let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
+        let updatePath = activeOverlayDir
+        let stageKey = "\(modFolderName)\(activeESTWEdition == .unofficialPatch ? "__UP" : (updatePath != nil ? "__Updated" : ""))"
+        let saveSlotKey = (activeESTWEdition == .unofficialPatch) ? "The_Elder_Scrolls_UP" : modFolderName
+        return (stageKey, saveSlotKey)
     }
 
-    func launchGame(bypassCompatibilityPrompt: Bool = false) {
-        guard !isRunning && !isBuilding && !isExtractingMod && !isPreparingESTW else { return }
-        if !activeESTWEdition.launchesNatively {
-            prepareESTWExport()
-            return
+    func rebuildActiveModCaches() {
+        if settings.launchMode == .mod, !activeModDir.isEmpty {
+            let keys = stageAndSaveKeys(for: activeModDir)
+            let clearedPrimary = FeralModStager.clearModStageCache(stageKey: keys.stageKey)
+            let clearedFallback = (keys.stageKey != keys.saveSlotKey)
+                ? FeralModStager.clearModStageCache(stageKey: keys.saveSlotKey)
+                : false
+            if clearedPrimary || clearedFallback {
+                cacheRebuildMessage = "The cache for \(activeModDisplayName) will rebuild the next time you play."
+            } else {
+                cacheRebuildMessage = "\(activeModDisplayName) will build a fresh cache the next time you play."
+            }
+        } else {
+            let count = FeralModStager.clearAllStagedModCaches()
+            cacheRebuildMessage = count > 0
+                ? "Each mod’s cache will rebuild the next time you play it."
+                : "There are no mod caches to rebuild."
         }
+    }
+
+    /// True while Play is preparing the launch (mod staging etc.); the UI stays responsive.
+    @Published private(set) var isPreparingLaunch = false
+
+    func launchGame() {
+        guard !isRunning && !isPreparingLaunch && !isExtractingMod && !isPreparingESTW else { return }
         launchError = nil
-
-        let gameDir = activeGameDir
-        guard !gameDir.isEmpty, FileManager.default.fileExists(atPath: gameDir) else {
-            launchError = "Game directory not found: \(gameDir)"
-            return
+        isPreparingLaunch = true
+        Task { [weak self] in
+            await self?.launchGameAsync()
+            self?.isPreparingLaunch = false
         }
+    }
 
-        let engineURL = AppConstants.engineBinaryURL
-        guard FileManager.default.isExecutableFile(atPath: engineURL.path) else {
-            launchError = "Native engine not built yet. Open the Setup tab to build it."
+    private func launchGameAsync() async {
+
+        guard validation.isValid,
+              let executableURL = validation.executableURL,
+              let dataDirURL = validation.dataDirURL else {
+            launchError = "Choose your Medieval II: Total War folder in Setup."
             return
         }
 
         if settings.launchMode == .mod && activeModDir.isEmpty {
-            launchError = "Choose a mod folder or switch Launch Target to Base Game (Vanilla)."
+            launchError = "Choose a mod or select Base Game in the Play tab."
             return
-        }
-
-        if !bypassCompatibilityPrompt && settings.launchMode == .mod && settings.compatibilityMode == .standard {
-            let report = activeModCompatibility ?? ModCompatibilityAnalyzer.analyze(modDir: activeModDir, overlayDir: activeOverlayDir)
-            activeModCompatibility = report
-            if report.requiresExtendedMode {
-                pendingExtendedModeConfirmation = true
-                return
-            }
         }
 
         if settings.launchMode == .mod,
@@ -805,7 +793,14 @@ final class IroncrownViewModel: ObservableObject {
             }
         }
 
-        var args: [String] = [gameDir]
+        if settings.launchMode == .mod, !activeModDir.isEmpty {
+            let current = URL(fileURLWithPath: activeModDir, isDirectory: true)
+            let redirected = redirectESTWPatchSelection(current)
+            if redirected != current {
+                applyResolvedModDirectory(redirected, forSetup: settings.customModDir == nil)
+            }
+        }
+
         let modDir = activeModDir
         let updatePath: String?
         switch activeESTWEdition {
@@ -820,265 +815,295 @@ final class IroncrownViewModel: ObservableObject {
         case .enhanced:
             updatePath = estwFolder(.enhancedUpdate)?.path
         }
-        let overlaySavesDir: URL? = (activeESTWEdition == .unofficialPatch)
-            ? AppConstants.appSupportDir
-                .appendingPathComponent("saves", isDirectory: true)
-                .appendingPathComponent("The_Elder_Scrolls_UP", isDirectory: true)
+
+        let cachedCompat = (activeModCompatibility?.modDir == modDir && activeModCompatibility?.overlayDir == updatePath)
+            ? activeModCompatibility
             : nil
-        if !modDir.isEmpty {
-            let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
-            let cfg = activeModCfg
-            do {
-                try ensureOverlayModSymlink(modDir: modDir, modFolderName: modFolderName, updateDir: updatePath, savesDir: overlaySavesDir)
-                if !cfg.isEmpty,
-                   let declaredName = ModDiscovery.declaredModFolderName(in: modDir, cfgFile: cfg),
-                   declaredName.caseInsensitiveCompare(modFolderName) != .orderedSame {
-                    try ensureOverlayModSymlink(modDir: modDir, modFolderName: declaredName, updateDir: updatePath, savesDir: overlaySavesDir)
-                }
-            } catch {
-                launchError = "Failed to link mod in overlay: \(error.localizedDescription)"
-                return
-            }
-            if !cfg.isEmpty {
-                args.append("@mods/\(modFolderName)/\(cfg)")
+        var launchCompat: ModCompatibilityReport? = nil
+        if settings.launchMode == .mod && !modDir.isEmpty {
+            if let cachedCompat {
+                launchCompat = cachedCompat
             } else {
-                args.append("--features.mod=mods/\(modFolderName)")
+                launchCompat = await Task.detached(priority: .userInitiated) {
+                    ModCompatibilityAnalyzer.analyze(modDir: modDir, overlayDir: updatePath)
+                }.value
             }
         }
 
-        let extra = settings.extraArgs
-            .split(whereSeparator: { $0.isWhitespace })
-            .map(String.init)
-        args.append(contentsOf: extra)
-
-        var env = ProcessInfo.processInfo.environment
-        env["MFMTW_WASD"] = settings.wasdCamera ? "1" : "0"
-        env["MFMTW_COMPAT_MODE"] = settings.compatibilityMode.rawValue
-        env["MFMTW_CMD_DRAG"] = settings.cmdDragFormation ? "1" : "0"
-        env["MFMTW_DRAG_ROTATE_OPTION"] = settings.dragRotateWithOption ? "1" : "0"
-        env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = settings.campaignRotateCamera ? "1" : "0"
-        env["MFMTW_UNIVERSAL_ARMOUR"] = settings.universalArmourUpgrades ? "1" : "0"
-        env["MFMTW_POP_ON_DISBAND"] = settings.populationOnDisband ? "1" : "0"
-        env["MFMTW_NO_EVENT_CUTSCENES"] = settings.disableBattleCutscenes ? "1" : "0"
-        env["MFMTW_UNLIMITED_MEN"] = settings.unlimitedReinforcements ? "1" : "0"
-        env["MFMTW_BATTLE_SPEED_12X"] = settings.battleSpeed12x ? "1" : "0"
-        env["MFMTW_CLEAR_FORMATION_MARKERS"] = settings.clearFormationMarkers ? "1" : "0"
-        env["MFMTW_RUN_DEFAULT"] = settings.runByDefault ? "1" : "0"
-        env["MFMTW_EXPANDED_CONSOLE"] = settings.expandedConsole ? "1" : "0"
-        env["MFMTW_HEALTH_BARS"] = settings.unitHealthBars ? "1" : "0"
-        env["MFMTW_OWNED_TERRITORY_VISION"] = settings.ownedTerritoryVision ? "1" : "0"
-        env["MFMTW_IMPROVED_CAMERA"] = settings.improvedCamera ? "1" : "0"
-        env["MFMTW_IMPROVED_CAMPAIGN_AI"] = settings.improvedCampaignAI ? "1" : "0"
-        if settings.improvedCampaignAI,
-           let xmlURL = dataResourceURL("descr_campaign_ai_db_improved.xml") {
-            env["MFMTW_CAMPAIGN_AI_XML"] = xmlURL.path
-        } else {
-            env.removeValue(forKey: "MFMTW_CAMPAIGN_AI_XML")
-        }
-        env["MFMTW_IMPROVED_BATTLE_AI"] = settings.improvedBattleAI ? "1" : "0"
-        if settings.improvedBattleAI,
-           let formURL = dataResourceURL("descr_formations_ai_improved.txt"),
-           let pathURL = dataResourceURL("descr_pathfinding_improved.txt") {
-            env["MFMTW_FORMATIONS_AI_TXT"] = formURL.path
-            env["MFMTW_PATHFINDING_TXT"] = pathURL.path
-        } else {
-            env.removeValue(forKey: "MFMTW_FORMATIONS_AI_TXT")
-            env.removeValue(forKey: "MFMTW_PATHFINDING_TXT")
-        }
-        env["MFMTW_EASY_NIGHTFIGHT"] = settings.easyNightFight ? "1" : "0"
-        if !modDir.isEmpty {
-            if updatePath != nil {
-                let modFolderName = URL(fileURLWithPath: modDir).lastPathComponent
-                let overlayURL = AppConstants.appSupportDir
-                    .appendingPathComponent("install", isDirectory: true)
-                    .appendingPathComponent("mods", isDirectory: true)
-                    .appendingPathComponent(modFolderName, isDirectory: true)
-                env["MFMTW_MOD_DIR"] = overlayURL.path
-            } else {
-                env["MFMTW_MOD_DIR"] = modDir
-            }
-        } else {
-            env.removeValue(forKey: "MFMTW_MOD_DIR")
-        }
-        env["MFMTW_GARRISONS"] = settings.autoGarrisons ? "1" : "0"
-        env["MFMTW_GARRISON_SCOPE"] = settings.garrisonScope.rawValue
-        env["MFMTW_REPLENISH"] = settings.replenishEnabled ? String(settings.replenish.rawValue) : "0"
-        env["MFMTW_REPLENISH_SCOPE"] = settings.replenishScope.rawValue
-        env["MFMTW_FPS_OVERLAY"] = settings.showFpsOverlay ? "1" : "0"
-        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
-            env["MFMTW_APP_ICON"] = iconURL.path
-        } else {
-            env.removeValue(forKey: "MFMTW_APP_ICON")
-        }
-        let isLegacyEngineBinary = AppConstants.engineBinaryURL.lastPathComponent == "mod_for_mac_tw"
-        let setRuntimeEnv: (String, String?) -> Void = { suffix, value in
-            let primaryKey = "IRONCROWN-TW_\(suffix)"
-            let legacyKey = "MOD-FOR-MAC-TW_\(suffix)"
-            if let value {
-                env[primaryKey] = value
-                if isLegacyEngineBinary {
-                    env[legacyKey] = value
-                } else {
-                    env.removeValue(forKey: legacyKey)
-                }
-            } else {
-                env.removeValue(forKey: primaryKey)
-                env.removeValue(forKey: legacyKey)
-            }
-        }
-        if settings.frameLimit != .off {
-            setRuntimeEnv("FPS_LIMIT", settings.frameLimit.rawValue)
-        } else {
-            setRuntimeEnv("FPS_LIMIT", nil)
-        }
-        let effectiveVsync = (settings.frameLimit != .off) && settings.vsync
-        setRuntimeEnv("VSYNC", effectiveVsync ? "1" : "0")
-        setRuntimeEnv("FULLSCREEN", settings.displayMode.rawValue)
-        setRuntimeEnv("AA", settings.postAA ? "1" : "0")
-        if settings.anisotropy > 0 {
-            setRuntimeEnv("ANISO", String(settings.anisotropy))
-        } else {
-            setRuntimeEnv("ANISO", nil)
-        }
-        env.removeValue(forKey: "RECOMP_TEX_UPSCALE")
-        env.removeValue(forKey: "RECOMP_TEX_UPSCALE_MB")
-        switch settings.textureQuality {
-        case .original:
-            env.removeValue(forKey: "RECOMP_LOD_BIAS")
-        case .sharp:
-            env["RECOMP_LOD_BIAS"] = "-0.5"
-        }
-        setRuntimeEnv("GFX", settings.graphicsBackend.rawValue)
-        if settings.graphicsBackend == .metal {
-            env["RECOMP_REVERSED_Z"] = "0"
-        } else {
-            env.removeValue(forKey: "RECOMP_REVERSED_Z")
-        }
-        env.removeValue(forKey: "RECOMP_UPSCALER")
-        env.removeValue(forKey: "RECOMP_RENDER_SCALE")
-        if settings.diagnosticLogging {
-            env["MFMTW_DIAGNOSTIC_LOG"] = "1"
-            setRuntimeEnv("FPS_REPORT", "5")
-            env["MFMTW_INPUT_LOG"] = "1"
-            setRuntimeEnv("INPUT_TRACE", "1")
-        } else {
-            env.removeValue(forKey: "MFMTW_DIAGNOSTIC_LOG")
-            if settings.fpsLogReport {
-                setRuntimeEnv("FPS_REPORT", "5")
-            } else {
-                setRuntimeEnv("FPS_REPORT", nil)
-            }
-            if settings.inputTrace {
-                env["MFMTW_INPUT_LOG"] = "1"
-                setRuntimeEnv("INPUT_TRACE", "1")
-            } else {
-                env.removeValue(forKey: "MFMTW_INPUT_LOG")
-                setRuntimeEnv("INPUT_TRACE", nil)
-            }
-        }
-        if settings.runtimeTrace {
-            env["MFMTW_TRACE"] = "1"
-        } else {
-            env.removeValue(forKey: "MFMTW_TRACE")
-        }
-
-        let scopedPrefixes = ["MFMTW_", "IRONCROWN-TW_", "MOD-FOR-MAC-TW_", "RECOMP_"]
-        let scopedEnv = env.filter { key, _ in
-            scopedPrefixes.contains { key.hasPrefix($0) }
-        }
-        let isoFmt = ISO8601DateFormatter()
-        isoFmt.formatOptions = [.withInternetDateTime]
-        let launchedAt = isoFmt.string(from: Date())
-        let launchContext = LastLaunchContext(
-            launchedAt: launchedAt,
-            appVersion: bundledVersion,
-            engineVersion: manifest?.version ?? "unknown",
-            engineBinary: engineURL.path,
-            launchMode: settings.launchMode.rawValue,
-            gameDir: gameDir,
-            modDir: modDir,
-            modCfg: modDir.isEmpty ? "" : activeModCfg,
-            arguments: args,
-            diagnosticLogging: settings.diagnosticLogging,
-            graphicsBackend: settings.graphicsBackend.rawValue,
-            displayMode: settings.displayMode.rawValue,
-            frameLimit: settings.frameLimit.rawValue,
-            environment: scopedEnv
+        let plan = EffectiveLaunchPlan.resolve(
+            settings.makeLaunchInput(
+                hasActiveMod: !modDir.isEmpty,
+                modCompatibility: launchCompat
+            )
         )
-        launchContext.save()
 
-        let logURL = AppConstants.appSupportDir.appendingPathComponent("latest-launch.log")
-        try? FileManager.default.createDirectory(at: AppConstants.appSupportDir, withIntermediateDirectories: true)
-        let headerLines = [
-            "=== Ironcrown Launch ===",
-            "Timestamp (UTC): \(launchedAt)",
-            "App Version: \(bundledVersion) | Built Engine Version: \(manifest?.version ?? "unknown")",
-            "Mode: \(settings.launchMode.rawValue) | Compatibility: \(settings.compatibilityMode.rawValue) | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
-            "Binary: \(engineURL.path)",
-            "Game Dir: \(gameDir)",
-            "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",
-            "Mod Cfg: \((modDir.isEmpty || activeModCfg.isEmpty) ? "(none)" : activeModCfg)",
-            "Args: \(args.joined(separator: " "))",
-            "========================",
-            ""
-        ].joined(separator: "\n")
-        try? headerLines.write(to: logURL, atomically: true, encoding: .utf8)
-        let logHandle = try? FileHandle(forWritingTo: logURL)
-        _ = try? logHandle?.seekToEnd()
+        let campaignAIURL = plan.shouldStageAIOverrides
+            ? (dataResourceURL("descr_campaign_ai_db_ex.xml") ?? dataResourceURL("descr_campaign_ai_db_improved.xml"))
+            : nil
+        let formationsAIURL = plan.shouldStageAIOverrides ? dataResourceURL("descr_formations_ai_improved.txt") : nil
+        let pathfindingURL = plan.shouldStageAIOverrides ? dataResourceURL("descr_pathfinding_improved.txt") : nil
+        let descrDifficultyURL = plan.m2exMode ? dataResourceURL("descr_difficulty.txt") : nil
 
-        let proc = Process()
-        proc.executableURL = engineURL
-        proc.arguments = args
-        proc.environment = env
-        if let logHandle {
-            proc.standardOutput = logHandle
-            proc.standardError = logHandle
-        }
-
-        settings.save()
-        isRunning = true
-        gameProcess = proc
+        var vfsMappings: [FeralPreferencesStore.VFSFileMapping] = []
+        var stagedModResult: StagedModResult?
 
         do {
-            try proc.run()
-            try? logHandle?.close()
-            NSApplication.shared.terminate(nil)
-        } catch {
-            try? logHandle?.close()
-            gameProcess = nil
-            isRunning = false
-            launchError = "Failed to launch game: \(error.localizedDescription)"
-        }
-    }
-
-    private func ensureOverlayModSymlink(modDir: String, modFolderName: String, updateDir: String? = nil, savesDir: URL? = nil) throws {
-        let modsDir = AppConstants.appSupportDir
-            .appendingPathComponent("install", isDirectory: true)
-            .appendingPathComponent("mods", isDirectory: true)
-        let linkURL = modsDir.appendingPathComponent(modFolderName, isDirectory: true)
-        let modURL = URL(fileURLWithPath: modDir, isDirectory: true)
-        let updateURL = updateDir.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
-        try ModOverlay.syncModEntry(modDir: modURL, updateDir: updateURL, savesDir: savesDir, at: linkURL)
-
-        let fm = FileManager.default
-        let writeModDir = AppConstants.appSupportDir
-            .appendingPathComponent("install-writes", isDirectory: true)
-            .appendingPathComponent("mods", isDirectory: true)
-            .appendingPathComponent(modFolderName, isDirectory: true)
-        let sourceMarker = writeModDir.appendingPathComponent(".ironcrown-source")
-        let normalizedMod = modURL.standardizedFileURL.path
-        let normalizedUpdate = updateURL?.standardizedFileURL.path ?? ""
-        let fingerprint = "\(normalizedMod)|\(normalizedUpdate)"
-        let existingFingerprint = try? String(contentsOf: sourceMarker, encoding: .utf8)
-        let writeDataDir = writeModDir.appendingPathComponent("data", isDirectory: true)
-        if existingFingerprint != fingerprint {
-            if fm.fileExists(atPath: writeDataDir.path) {
-                try? fm.removeItem(at: writeDataDir)
+            if !modDir.isEmpty {
+                let keys = stageAndSaveKeys(for: modDir)
+                // Staging copies/translates the whole mod (seconds after a mod change):
+                // run it off the main thread so the launcher window never freezes.
+                let cfgName: String? = activeModCfg.isEmpty ? nil : activeModCfg
+                let skipIntro = settings.skipIntroMovies
+                let unlimitedMen = settings.unlimitedReinforcements
+                let m2exMode = plan.m2exMode
+                let gameDataDir = validation.dataDirURL
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try FeralModStager.stageMod(
+                        modDir: URL(fileURLWithPath: modDir, isDirectory: true),
+                        cfgFileName: cfgName,
+                        updateDir: updatePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) },
+                        stageKey: keys.stageKey,
+                        saveSlotKey: keys.saveSlotKey,
+                        skipIntroMovies: skipIntro,
+                        unlimitedReinforcements: unlimitedMen,
+                        campaignAIXML: campaignAIURL,
+                        formationsAITxt: formationsAIURL,
+                        pathfindingTxt: pathfindingURL,
+                        gameDataDir: gameDataDir,
+                        m2exMode: m2exMode
+                    )
+                }.value
+                stagedModResult = staged
+                FeralPreferencesStore.cleanModKeysDatIfPolluted(
+                    vfsModName: staged.vfsModName,
+                    gameAppResourcesURL: validation.appBundleURL?.appendingPathComponent("Contents/Resources", isDirectory: true),
+                    modDir: URL(fileURLWithPath: modDir, isDirectory: true),
+                    updateDir: updatePath.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+                )
+                vfsMappings.append(
+                    FeralPreferencesStore.VFSFileMapping(
+                        srcWindowsPath: "${DozeAppInstall}\\mods\\\(staged.vfsModName)",
+                        dstPosixPath: staged.stageDir.path
+                    )
+                )
+            } else if !plan.isStockBaseGame, (campaignAIURL != nil || formationsAIURL != nil || pathfindingURL != nil) {
+                let aiMappings = try FeralModStager.stageVanillaAIOverrides(
+                    campaignAIXML: campaignAIURL,
+                    formationsAITxt: formationsAIURL,
+                    pathfindingTxt: pathfindingURL
+                )
+                vfsMappings.append(contentsOf: aiMappings)
             }
-            try? fm.createDirectory(at: writeModDir, withIntermediateDirectories: true)
-            try? fingerprint.write(to: sourceMarker, atomically: true, encoding: .utf8)
+
+            let args: [String]
+            var vfsOverridePath: String? = nil
+            var appliedFeralPrefs = false
+            var env = ProcessInfo.processInfo.environment
+            let scopedPrefixes = ["MFMTW_", "IRONCROWN_FERAL_", "DYLD_INSERT_LIBRARIES"]
+            for key in env.keys where scopedPrefixes.contains(where: { key == $0 || key.hasPrefix($0) }) {
+                env.removeValue(forKey: key)
+            }
+
+            let extenderURL = bundledExtenderDylibURL
+
+            if plan.isStockBaseGame {
+                FeralPreferencesStore.clearStaleIroncrownVFSOverrideIfPresent()
+                if plan.shouldApplyFeralPreferences {
+                    try FeralPreferencesStore.applyLaunchPreferences(
+                        FeralLaunchPreferences(
+                            skipFeralLauncher: settings.skipFeralLauncher,
+                            fullscreen: plan.overrideDisplayFullscreen,
+                            skipMovies: nil,
+                            enableConsoleShell: nil,
+                            vfsConfigOverrideFilename: nil,
+                            gameSelected: nil,
+                            resetKeysetToClassic: false,
+                            enableEventMovies: false
+                        )
+                    )
+                }
+                args = FeralPreferencesStore.buildLaunchArguments(
+                    FeralPreferencesStore.LaunchArgumentsOptions(
+                        skipFeralLauncher: settings.skipFeralLauncher,
+                        vfsModName: nil,
+                        translatedCfgRelativeVFSPath: nil,
+                        hasVanillaAIOverrides: false,
+                        skipIntroMovies: false,
+                        unlimitedReinforcements: false,
+                        extraArgs: settings.extraArgs
+                    )
+                )
+            } else {
+                args = FeralPreferencesStore.buildLaunchArguments(
+                    FeralPreferencesStore.LaunchArgumentsOptions(
+                        skipFeralLauncher: settings.skipFeralLauncher,
+                        vfsModName: stagedModResult?.vfsModName,
+                        translatedCfgRelativeVFSPath: stagedModResult?.translatedCfgRelativeVFSPath,
+                        hasVanillaAIOverrides: stagedModResult == nil && !vfsMappings.isEmpty,
+                        skipIntroMovies: settings.skipIntroMovies,
+                        unlimitedReinforcements: plan.shouldPassUnlimitedMenArg,
+                        extraArgs: settings.extraArgs
+                    )
+                )
+
+                if !vfsMappings.isEmpty {
+                    let baseVFS = validation.appBundleURL?.appendingPathComponent("Contents/Resources/vfs-config.xml")
+                    try FeralPreferencesStore.writeVFSConfigOverride(
+                        baseVFSConfigURL: baseVFS,
+                        mappings: vfsMappings
+                    )
+                    vfsOverridePath = AppConstants.feralVFSOverrideURL.path
+                } else if plan.shouldClearStaleVFSOverride {
+                    FeralPreferencesStore.clearStaleIroncrownVFSOverrideIfPresent()
+                }
+
+                if plan.shouldApplyFeralPreferences || !vfsMappings.isEmpty {
+                    try FeralPreferencesStore.applyLaunchPreferences(
+                        FeralLaunchPreferences(
+                            skipFeralLauncher: settings.skipFeralLauncher,
+                            fullscreen: plan.overrideDisplayFullscreen,
+                            skipMovies: settings.skipIntroMovies ? true : nil,
+                            enableConsoleShell: plan.enableConsoleShell,
+                            vfsConfigOverrideFilename: vfsMappings.isEmpty ? nil : AppConstants.feralVFSOverrideFileName,
+                            gameSelected: nil,
+                            resetKeysetToClassic: plan.resetKeysetToClassic,
+                            enableEventMovies: plan.enableEventMovies
+                        )
+                    )
+                    appliedFeralPrefs = true
+                }
+
+                if plan.needsExtender {
+                    for (key, value) in plan.extenderEnvironment {
+                        env[key] = value
+                    }
+                    if let campaignAIURL {
+                        env["MFMTW_CAMPAIGN_AI_XML"] = campaignAIURL.path
+                    }
+                    if let formationsAIURL, let pathfindingURL {
+                        env["MFMTW_FORMATIONS_AI_TXT"] = formationsAIURL.path
+                        env["MFMTW_PATHFINDING_TXT"] = pathfindingURL.path
+                    }
+                    if let descrDifficultyURL {
+                        env["MFMTW_DESCR_DIFFICULTY_TXT"] = descrDifficultyURL.path
+                    }
+                    if let stagedModResult {
+                        env["MFMTW_MOD_DIR"] = stagedModResult.stageDir.path
+                    }
+                    if let extenderURL {
+                        env["DYLD_INSERT_LIBRARIES"] = extenderURL.path
+                    }
+                }
+            }
+
+            let scopedEnv = env.filter { key, _ in
+                scopedPrefixes.contains { key == $0 || key.hasPrefix($0) }
+            }
+
+            let isoFmt = ISO8601DateFormatter()
+            isoFmt.formatOptions = [.withInternetDateTime]
+            let launchedAt = isoFmt.string(from: Date())
+            let launchContext = LastLaunchContext(
+                launchedAt: launchedAt,
+                appVersion: bundledVersion,
+                feralVersion: validation.feralVersion ?? "unknown",
+                feralAppPath: validation.appBundleURL?.path ?? "",
+                extenderDylibPath: (plan.needsExtender ? extenderURL?.path : nil) ?? "",
+                launchMode: settings.launchMode.rawValue,
+                gameDir: validation.resolvedInstallDir,
+                modDir: modDir,
+                modCfg: modDir.isEmpty ? "" : activeModCfg,
+                vfsModName: stagedModResult?.vfsModName,
+                stagedModPath: stagedModResult?.stageDir.path,
+                translatedCfgPath: stagedModResult?.translatedCfgURL.path,
+                vfsOverridePath: vfsOverridePath,
+                bikWithoutMovCount: stagedModResult?.bikWithoutMovCount,
+                m2exMode: plan.m2exMode,
+                resolvedLaunchMode: plan.resolvedMode.rawValue,
+                activeExtras: plan.activeExtras.map(\.rawValue),
+                arguments: args,
+                diagnosticLogging: settings.diagnosticLogging,
+                displayMode: settings.displayMode.rawValue,
+                environment: scopedEnv
+            )
+            launchContext.save()
+
+            let logURL = AppConstants.latestLaunchLogURL
+            try? FileManager.default.createDirectory(at: AppConstants.appSupportDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: logURL.path) {
+                let prevURL = AppConstants.previousLaunchLogURL
+                try? FileManager.default.removeItem(at: prevURL)
+                try? FileManager.default.copyItem(at: logURL, to: prevURL)
+            }
+            let cacheLine: String
+            if let stagedModResult {
+                cacheLine = "Cache Stats: rebuilt=\(stagedModResult.rebuiltCaches) | omittedStringsBin=\(stagedModResult.omittedStringsBinCount) | preservedOrphans=\(stagedModResult.preservedOrphanStringsBinCount) | omittedMapRwm=\(stagedModResult.omittedMapRwmCount)"
+            } else {
+                cacheLine = "Cache Stats: vanilla launch"
+            }
+            let aiCampaignStatus = (stagedModResult?.appliedCampaignAI ?? (campaignAIURL != nil && !vfsMappings.isEmpty)) ? "ON" : "off"
+            let aiBattleStatus = (stagedModResult?.appliedBattleAI ?? ((formationsAIURL != nil || pathfindingURL != nil) && !vfsMappings.isEmpty)) ? "ON" : "off"
+            let bikNote = stagedModResult.map { String($0.bikWithoutMovCount) } ?? "0"
+            let extrasList = plan.activeExtras.isEmpty ? "(none)" : plan.activeExtras.map(\.rawValue).joined(separator: ", ")
+
+            let headerLines = [
+                "=== Ironcrown Launch ===",
+                "Timestamp (UTC): \(launchedAt)",
+                "Launcher Version: \(bundledVersion) | Feral Version: \(validation.feralVersion ?? "unknown")",
+                "Resolved Mode: \(plan.resolvedMode.rawValue) | M2EX Mode: \(plan.m2exMode ? "ON" : "off") | Active Extras: \(extrasList) | Extender: \((plan.needsExtender && extenderURL != nil) ? "ON" : "off")",
+                "Target: \(settings.launchMode.rawValue) | Extended Limits: \(plan.extendedLimits ? "ON" : "off") | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
+                "Binary: \(executableURL.path)",
+                "Data Dir: \(dataDirURL.path)",
+                "Extender Dylib: \((plan.needsExtender ? extenderURL?.path : nil) ?? "(not loaded)")",
+                "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",
+                "Mod Cfg: \((modDir.isEmpty || activeModCfg.isEmpty) ? "(none)" : activeModCfg)",
+                "VFS Mod Name: \(stagedModResult?.vfsModName ?? "(none)")",
+                "Staged Mod Dir: \(stagedModResult?.stageDir.path ?? "(none)")",
+                "Translated Cfg: \(stagedModResult?.translatedCfgURL.path ?? "(none)")",
+                "VFS Override XML: \(vfsOverridePath ?? "(stock vfs-config.xml)")",
+                "VFS Override Key: \(vfsOverridePath != nil ? "HKCU\\Software\\Original Developer\\Medieval II Total War\\Setup\\VFSConfigPrefsOverride" : "(none)")",
+                "Feral Prefs Updated: \(appliedFeralPrefs ? AppConstants.feralPreferencesDataURL.path : "(untouched)")",
+                cacheLine,
+                "AI Overrides: campaignAI=\(aiCampaignStatus) | battleAI=\(aiBattleStatus)",
+                ".bik without .mov: \(bikNote)",
+                "Args: \(args.joined(separator: " "))",
+                "==============================",
+                ""
+            ].joined(separator: "\n")
+            try? headerLines.write(to: logURL, atomically: true, encoding: .utf8)
+            let logHandle = try? FileHandle(forWritingTo: logURL)
+            _ = try? logHandle?.seekToEnd()
+
+            let proc = Process()
+            proc.executableURL = executableURL
+            proc.currentDirectoryURL = dataDirURL
+            proc.arguments = args
+            proc.environment = env
+            if let logHandle {
+                proc.standardOutput = logHandle
+                proc.standardError = logHandle
+            }
+
+            settings.save()
+            isRunning = true
+            gameProcess = proc
+
+            do {
+                try proc.run()
+                try? logHandle?.close()
+                NSApplication.shared.terminate(nil)
+            } catch {
+                try? logHandle?.close()
+                gameProcess = nil
+                isRunning = false
+                launchError = "Failed to launch Feral binary: \(error.localizedDescription)"
+            }
+        } catch {
+            launchError = "Failed to prepare Feral launch environment: \(error.localizedDescription)"
         }
     }
+
+    // MARK: - Logs & Diagnostics
 
     func openAppSupportSubfolder(_ name: String?) {
         let url = name.map { AppConstants.appSupportDir.appendingPathComponent($0, isDirectory: true) }
@@ -1088,7 +1113,7 @@ final class IroncrownViewModel: ObservableObject {
     }
 
     func openLatestLog() {
-        let logURL = AppConstants.appSupportDir.appendingPathComponent("latest-launch.log")
+        let logURL = AppConstants.latestLaunchLogURL
         if FileManager.default.fileExists(atPath: logURL.path) {
             NSWorkspace.shared.open(logURL)
         } else {
@@ -1098,23 +1123,39 @@ final class IroncrownViewModel: ObservableObject {
 
     func exportDiagnosticLog() {
         diagnosticExportError = nil
-        do {
-            let url = try DiagnosticReportExporter.exportReport(
-                bundledVersion: bundledVersion,
-                bundledSDKDir: bundledSDKDirURL,
-                settings: settings,
-                manifest: manifest,
-                buildLog: logText,
-                activeGameDir: activeGameDir,
-                activeModDir: activeModDir,
-                activeModCfg: activeModCfg
-            )
-            lastExportedDiagnosticURL = url
-            diagnosticExportMessage = "Exported \(url.lastPathComponent)"
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            diagnosticExportMessage = nil
-            diagnosticExportError = "Failed to export diagnostic log: \(error.localizedDescription)"
+        diagnosticExportMessage = "Exporting…"
+        let version = bundledVersion
+        let dylib = bundledExtenderDylibURL
+        let settingsCopy = settings
+        let validationCopy = validation
+        let gameDir = activeGameDir
+        let modDir = activeModDir
+        let modCfg = activeModCfg
+        // The export runs helper processes (up to seconds): keep it off the main thread.
+        Task { [weak self] in
+            let result: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try DiagnosticReportExporter.exportReport(
+                        bundledVersion: version,
+                        extenderDylibURL: dylib,
+                        settings: settingsCopy,
+                        validation: validationCopy,
+                        activeGameDir: gameDir,
+                        activeModDir: modDir,
+                        activeModCfg: modCfg
+                    )
+                }
+            }.value
+            guard let self else { return }
+            switch result {
+            case .success(let url):
+                self.lastExportedDiagnosticURL = url
+                self.diagnosticExportMessage = "Exported \(url.lastPathComponent)"
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            case .failure(let error):
+                self.diagnosticExportMessage = nil
+                self.diagnosticExportError = "Failed to export diagnostic log: \(error.localizedDescription)"
+            }
         }
     }
 

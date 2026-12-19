@@ -1,0 +1,1386 @@
+#include "hooks_modules.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "feral_addresses.h"
+#include "fps_overlay.h"
+#include "hook_engine.h"
+#include "input_cocoa.h"
+#include "feralex_config.h"
+#include "qol_features.h"
+
+namespace mfmtw::feral {
+
+namespace {
+
+// Win32 Virtual-Key codes used in Doze GetKeyboardState[256] & WndProc.
+constexpr uint8_t kVkLButton = 0x01;
+constexpr uint8_t kVkRButton = 0x02;
+constexpr uint8_t kVkMButton = 0x04;
+constexpr uint8_t kVkShift = 0x10;
+constexpr uint8_t kVkControl = 0x11;
+constexpr uint8_t kVkMenu = 0x12;
+constexpr uint8_t kVkSpace = 0x20;
+constexpr uint8_t kVkHome = 0x24;
+constexpr uint8_t kVkLeft = 0x25;
+constexpr uint8_t kVkUp = 0x26;
+constexpr uint8_t kVkRight = 0x27;
+constexpr uint8_t kVkDown = 0x28;
+constexpr uint8_t kVkA = 0x41;
+constexpr uint8_t kVkD = 0x44;
+constexpr uint8_t kVkE = 0x45;
+constexpr uint8_t kVkQ = 0x51;
+constexpr uint8_t kVkS = 0x53;
+constexpr uint8_t kVkW = 0x57;
+constexpr uint8_t kVkNumpad1 = 0x61;
+constexpr uint8_t kVkNumpad3 = 0x63;
+constexpr uint8_t kVkLShift = 0xA0;
+constexpr uint8_t kVkRShift = 0xA1;
+constexpr uint8_t kVkLControl = 0xA2;
+constexpr uint8_t kVkRControl = 0xA3;
+constexpr uint8_t kVkLMenu = 0xA4;
+constexpr uint8_t kVkRMenu = 0xA5;
+constexpr uint8_t kVkOem4 = 0xDB;  // [
+constexpr uint8_t kVkOem6 = 0xDD;  // ]
+
+// Win32 Window Messages in Core::Input::WndProc.
+constexpr uint32_t kWmKeyDown = 0x0100u;
+constexpr uint32_t kWmKeyUp = 0x0101u;
+constexpr uint32_t kWmChar = 0x0102u;
+constexpr uint32_t kWmSysKeyDown = 0x0104u;
+constexpr uint32_t kWmSysKeyUp = 0x0105u;
+constexpr uint32_t kWmSysChar = 0x0106u;
+constexpr uint32_t kWmLButtonDown = 0x0201u;
+constexpr uint32_t kWmLButtonUp = 0x0202u;
+constexpr uint32_t kWmLButtonDblClk = 0x0203u;
+constexpr uint32_t kWmRButtonDown = 0x0204u;
+constexpr uint32_t kWmRButtonUp = 0x0205u;
+constexpr uint32_t kWmRButtonDblClk = 0x0206u;
+constexpr uint32_t kWmMButtonDown = 0x0207u;
+constexpr uint32_t kWmMButtonUp = 0x0208u;
+
+std::atomic<void*> g_active_battle_menu{nullptr};
+std::atomic<uint32_t> g_battle_selected_count{0};
+std::atomic<bool> g_battle_cursor_on_field{false};
+
+// Function pointer typedefs for hooked targets.
+using GetKeyboardStateFn = uint32_t (*)(uint8_t* lpKeyState);
+using GetAsyncKeyStateFn = uint16_t (*)(int32_t vKey);
+using WndProcFn = int64_t (*)(void* hWnd, uint32_t msg, uint64_t wParam, int64_t lParam);
+using OrderMoveGroundFn = void (*)(void* sel_mgr, const float* pos_xyz, int32_t area_id, uint8_t run);
+using OrderMoveDragFn = void (*)(void* sel_mgr, const float* pos1_xyz, const float* pos2_xyz,
+                                 int32_t area_id_1, int32_t area_id_2, uint8_t run);
+using BattleMenuDtorFn = void (*)(void* menu);
+using BattleMenuUpdateDragFn = void (*)(void* menu);
+using BattleMenuOnLeftClickFn = uint8_t (*)(void* menu);
+using DrawDestGhostsFn = void (*)(void* highlight_display);
+using EmitMarkerQuadFn = uint32_t (*)(void* highlight_display, void* vb_lock, uint32_t vert_idx,
+                                      uint32_t* colour, const float* pos_xyz, uint16_t heading,
+                                      float size, uint8_t on_terrain, int32_t flag);
+using SetRenderStateFlagsFn = void (*)(uint32_t* flags);
+using ApplyMouseAssociatedFn = void (*)(void* mouse_mgr);
+using WarpCursorFn = void (*)(void* mouse_mgr, const void* pt);
+
+GetKeyboardStateFn g_orig_get_keyboard_state = nullptr;
+GetAsyncKeyStateFn g_orig_get_async_key_state = nullptr;
+WndProcFn g_orig_wndproc = nullptr;
+OrderMoveGroundFn g_orig_order_move_ground = nullptr;
+OrderMoveDragFn g_orig_order_move_drag = nullptr;
+BattleMenuDtorFn g_orig_battle_menu_dtor0 = nullptr;
+BattleMenuDtorFn g_orig_battle_menu_dtor1 = nullptr;
+BattleMenuUpdateDragFn g_orig_update_drag = nullptr;
+BattleMenuOnLeftClickFn g_orig_on_left_click = nullptr;
+DrawDestGhostsFn g_orig_draw_dest_ghosts = nullptr;
+EmitMarkerQuadFn g_orig_emit_marker_quad = nullptr;
+SetRenderStateFlagsFn g_orig_set_render_state_flags = nullptr;
+ApplyMouseAssociatedFn g_orig_apply_mouse_associated = nullptr;
+WarpCursorFn g_orig_warp_cursor = nullptr;
+
+// ============================================================================
+// Battle Formation Drag Session
+// ============================================================================
+
+struct RotatedUnitTarget {
+  void* card = nullptr;
+  float x = 0.0f;
+  float z = 0.0f;
+  uint16_t heading = 0;
+  float width = 0.0f;
+};
+
+struct BattleDragSession {
+  bool active = false;
+  bool just_finished = false;
+  mfmtw::qol::FormationDragMode mode = mfmtw::qol::FormationDragMode::None;
+  bool ghosts_active = false;
+  bool last_valid = false;
+  uint16_t saved_angle_i16 = 0;
+  uint16_t current_angle_i16 = 0;
+  float rot_angle_accum = 0.0f;
+  float centroid_x = 0.0f;
+  float centroid_z = 0.0f;
+  float last_x = 0.0f;
+  float last_z = 0.0f;
+  int32_t last_area_id = -1;
+  void* rmb_tuned_menu = nullptr;
+  std::vector<void*> cards;
+  std::vector<RotatedUnitTarget> rotated_targets;
+};
+
+BattleDragSession g_drag_session{};
+
+constexpr float kRadToAngleI16 = 10430.3779296875f;
+
+void ResetBattleDragSession() {
+  g_drag_session.active = false;
+  g_drag_session.mode = mfmtw::qol::FormationDragMode::None;
+  g_drag_session.ghosts_active = false;
+  g_drag_session.last_valid = false;
+  g_drag_session.rot_angle_accum = 0.0f;
+  g_drag_session.cards.clear();
+  g_drag_session.rotated_targets.clear();
+  ClearCocoaBattleDragState();
+}
+
+void ClearMultiGhosts(void* menu) {
+  if (!g_drag_session.ghosts_active || !menu) return;
+  void* multi_drag = static_cast<char*>(menu) + 0x750;
+  void* ghost_list = reinterpret_cast<void*>(GameAddr(addr::kGhostList));
+  GameFn<void (*)(void*, void*)>(addr::kFnGhostRemoveMulti)(ghost_list, multi_drag);
+  GameFn<void (*)(void*)>(addr::kFnMultiDragClear)(multi_drag);
+  g_drag_session.ghosts_active = false;
+}
+
+bool SelMgrIsRunning64(void* sel_mgr) {
+  if (!sel_mgr) return false;
+  const uint32_t count = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(sel_mgr) + 0x64);
+  auto** cards = *reinterpret_cast<void** const*>(static_cast<const char*>(sel_mgr) + 0x58);
+  if (!cards) return false;
+  auto resolve_unit = GameFn<void* (*)(void*)>(addr::kFnResolveUnitHandle);
+  for (uint32_t i = 0; i < count && i < 256u; ++i) {
+    void* card = cards[i];
+    if (!card) continue;
+    auto** vtable = *reinterpret_cast<void***>(card);
+    auto is_selected = reinterpret_cast<uint8_t (*)(void*)>(vtable[0x1a0 / 8]);
+    if (!is_selected(card)) continue;
+    void* unit = resolve_unit(static_cast<char*>(card) + 0x458);
+    if (unit && (*reinterpret_cast<const uint8_t*>(static_cast<const char*>(unit) + 0x3b41) & 1u)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::vector<void*> CollectSelectedUnitCards() {
+  std::vector<void*> cards;
+  void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr);
+  if (!sel_mgr) return cards;
+  *reinterpret_cast<uint32_t*>(static_cast<char*>(sel_mgr) + 0x248) = 0;
+  auto next_selected = GameFn<void* (*)(void*, uint32_t)>(addr::kFnSelMgrNextSelected);
+  auto resolve_unit = GameFn<void* (*)(void*)>(addr::kFnResolveUnitHandle);
+  while (cards.size() < 64u) {
+    void* card = next_selected(sel_mgr, 0);
+    if (!card) break;
+    void* unit = resolve_unit(static_cast<char*>(card) + 0x458);
+    if (unit && *reinterpret_cast<const uint32_t*>(static_cast<const char*>(unit) + 0x490) != 0x0Du) {
+      cards.push_back(card);
+    }
+  }
+  return cards;
+}
+
+bool InitMultiDragFromCards(void* menu, const std::vector<void*>& cards) {
+  if (!menu || cards.empty()) return false;
+  alignas(16) uint8_t temp_group[0xC0] = {};
+  GameFn<void (*)(void*)>(addr::kFnTempGroupCtor)(temp_group);
+  *reinterpret_cast<uint64_t*>(temp_group) = GameAddr(addr::kVtTempGroup);
+
+  auto group_add = GameFn<void (*)(void*, void*)>(addr::kFnTempGroupAdd);
+  for (void* card : cards) {
+    group_add(temp_group, static_cast<char*>(card) + 0x458);
+  }
+  GameFn<void (*)(void*)>(addr::kFnTempGroupFinalize)(temp_group);
+
+  const float cx = *reinterpret_cast<const float*>(temp_group + 0x98);
+  const float cz = *reinterpret_cast<const float*>(temp_group + 0x9C);
+  const uint16_t heading = *reinterpret_cast<const uint16_t*>(temp_group + 0xA0);
+
+  void* multi_drag = static_cast<char*>(menu) + 0x750;
+  void* ghost_list = reinterpret_cast<void*>(GameAddr(addr::kGhostList));
+  GameFn<void (*)(void*, void*)>(addr::kFnMultiDragInit)(multi_drag, temp_group);
+  GameFn<void (*)(void*, void*)>(addr::kFnGhostAddMulti)(ghost_list, multi_drag);
+  GameFn<void (*)(void*)>(addr::kFnTempGroupDtor)(temp_group);
+
+  *reinterpret_cast<float*>(static_cast<char*>(menu) + 0x45C) = cx;
+  *reinterpret_cast<float*>(static_cast<char*>(menu) + 0x460) = cz;
+  *reinterpret_cast<uint16_t*>(static_cast<char*>(menu) + 0x7FE) = heading;
+
+  g_drag_session.centroid_x = cx;
+  g_drag_session.centroid_z = cz;
+  g_drag_session.last_x = cx;
+  g_drag_session.last_z = cz;
+  g_drag_session.last_area_id = *reinterpret_cast<const int32_t*>(static_cast<const char*>(menu) + 0x3E8);
+  g_drag_session.saved_angle_i16 = heading;
+  g_drag_session.current_angle_i16 = heading;
+  g_drag_session.rot_angle_accum = static_cast<float>(heading);
+  g_drag_session.ghosts_active = true;
+  return true;
+}
+
+bool UpdateMultiDragGhost(void* menu, float x, float z, uint16_t angle_i16,
+                          int32_t area_id, bool rotate_around_centroid) {
+  float xz[2] = {x, z};
+  void* multi_drag = static_cast<char*>(menu) + 0x750;
+  auto fn = GameFn<uint8_t (*)(void*, const float*, uint16_t, int32_t, uint8_t)>(
+      addr::kFnMultiDragUpdate);
+  return fn(multi_drag, xz, angle_i16, area_id, rotate_around_centroid ? 1u : 0u) != 0;
+}
+
+void CaptureRotatedUnitTargets(void* menu) {
+  g_drag_session.rotated_targets.clear();
+  if (!menu) return;
+  const char* multi_drag = static_cast<const char*>(menu) + 0x750;
+
+  struct BlockUnitInfo {
+    uint32_t men_per_row = 0;
+    uint16_t heading = 0;
+  };
+  std::map<void*, BlockUnitInfo> block_info;
+  const char* blocks = *reinterpret_cast<const char* const*>(multi_drag + 0x28);
+  const uint32_t block_count =
+      std::min<uint32_t>(*reinterpret_cast<const uint32_t*>(multi_drag + 0x34), 64u);
+  for (uint32_t b = 0; b < block_count && blocks; ++b) {
+    const char* block = blocks + b * 0xE8u;
+    const char* entries = *reinterpret_cast<const char* const*>(block + 0x00);
+    const uint32_t entry_count =
+        std::min<uint32_t>(*reinterpret_cast<const uint32_t*>(block + 0x0C), 128u);
+    const uint16_t rel_heading = *reinterpret_cast<const uint16_t*>(block + 0x24);
+    const uint16_t heading =
+        static_cast<uint16_t>(g_drag_session.current_angle_i16 + rel_heading);
+    for (uint32_t e = 0; e < entry_count && entries; ++e) {
+      const char* entry = entries + e * 0x28u;
+      void* unit = *reinterpret_cast<void* const*>(entry + 0x00);
+      const uint32_t men_per_row = *reinterpret_cast<const uint32_t*>(entry + 0x08);
+      if (unit) block_info[unit] = {men_per_row, heading};
+    }
+  }
+
+  std::map<void*, const char*> ghost_elem;
+  const char* ghosts = *reinterpret_cast<const char* const*>(multi_drag + 0x80);
+  const uint32_t ghost_count =
+      std::min<uint32_t>(*reinterpret_cast<const uint32_t*>(multi_drag + 0x88), 128u);
+  for (uint32_t k = 0; k < ghost_count && ghosts; ++k) {
+    const char* elem = ghosts + k * 0x2E8u;
+    void* unit = *reinterpret_cast<void* const*>(elem + 0x08);
+    if (unit) ghost_elem[unit] = elem;
+  }
+
+  using GetFormationFn = void* (*)(void*);
+  using GetWidthFn = float (*)(void*, const void*);
+  using GetFrontLeftOffFn = void (*)(void*, const void*, float*);
+
+  auto resolve_unit = GameFn<void* (*)(void*)>(addr::kFnResolveUnitHandle);
+  for (void* card : g_drag_session.cards) {
+    void* unit = resolve_unit(static_cast<char*>(card) + 0x458);
+    if (!unit) continue;
+    const auto bi = block_info.find(unit);
+    const auto ge = ghost_elem.find(unit);
+    if (bi == block_info.end() || ge == ghost_elem.end()) continue;
+
+    const char* elem = ge->second;
+    const float anchor_x = *reinterpret_cast<const float*>(elem + 0x2A0);
+    const float anchor_z = *reinterpret_cast<const float*>(elem + 0x2A4);
+    const uint8_t has_open_spec = *reinterpret_cast<const uint8_t*>(elem + 0x2E2);
+
+    float width_m = 0.0f;
+    float off[2] = {0.0f, 0.0f};
+    bool got_exact = false;
+
+    void* formation = nullptr;
+    auto* uvt = *reinterpret_cast<void* const* const*>(unit);
+    if (uvt && uvt[0x500 / 8]) {
+      formation = reinterpret_cast<GetFormationFn>(uvt[0x500 / 8])(unit);
+    }
+
+    if (formation && has_open_spec) {
+      auto* fvt = *reinterpret_cast<void* const* const*>(formation);
+      if (fvt && fvt[0x170 / 8] && fvt[0x1D8 / 8]) {
+        width_m = reinterpret_cast<GetWidthFn>(fvt[0x170 / 8])(formation, elem + 0x18);
+        reinterpret_cast<GetFrontLeftOffFn>(fvt[0x1D8 / 8])(formation, elem + 0x18, off);
+        if (std::isfinite(width_m) && width_m > 0.0f &&
+            std::isfinite(off[0]) && std::isfinite(off[1])) {
+          got_exact = true;
+        }
+      }
+    }
+
+    float target_width = width_m;
+    if (got_exact) {
+      float spec_spacing = *reinterpret_cast<const float*>(elem + 0x18 + 0x14);
+      if (!(spec_spacing >= 0.4f && spec_spacing <= 6.0f)) spec_spacing = 0.4f;
+      target_width = std::max(width_m + 0.25f * spec_spacing, 0.5f);
+    } else {
+      float spacing = *reinterpret_cast<const float*>(static_cast<const char*>(unit) + 0x3914);
+      if (!(spacing >= 0.4f && spacing <= 6.0f)) spacing = 1.2f;
+      width_m = std::max(
+          1.0f, static_cast<float>(std::max<uint32_t>(bi->second.men_per_row, 1u)) * spacing);
+      target_width = width_m;
+      off[0] = 0.0f;
+      off[1] = 0.0f;
+    }
+
+    float fl_x = anchor_x;
+    float fl_z = anchor_z;
+    mfmtw::qol::ComputeRotatedFormationFrontLeft(
+        anchor_x, anchor_z, off[0], off[1], bi->second.heading, &fl_x, &fl_z);
+    g_drag_session.rotated_targets.push_back(
+        {card, fl_x, fl_z, bi->second.heading, target_width});
+  }
+}
+
+bool CheckDeploymentValid(float x, float z) {
+  void* battle_state = *GamePtr<void*>(addr::kBattleStatePtr);
+  if (!battle_state) return true;
+  float xyz[3] = {x, 0.0f, z};
+  return GameFn<uint8_t (*)(void*, const float*)>(addr::kFnDeploymentZoneCheck)(battle_state, xyz) == 0;
+}
+
+void CommitBattleFormationOrder(bool shift_down) {
+  void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr);
+  if (!sel_mgr || g_drag_session.cards.empty()) return;
+
+  if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
+    const bool deploy_valid = CheckDeploymentValid(g_drag_session.last_x, g_drag_session.last_z);
+    if (!g_drag_session.last_valid || !deploy_valid) return;
+
+    uint8_t run = SelMgrIsRunning64(sel_mgr) ? 1u : 0u;
+    if (mfmtw::qol::GetConfig().run_by_default) {
+      run = IsWalkModifierHeld() ? 0u : 1u;
+    }
+
+    if (g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
+        !g_drag_session.rotated_targets.empty()) {
+      auto order_with_angle = GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint16_t,
+                                              float, uint8_t)>(addr::kFnSingleOrderMoveWithAngle);
+      for (const auto& t : g_drag_session.rotated_targets) {
+        float xz[2] = {t.x, t.z};
+        order_with_angle(static_cast<char*>(t.card) + 0x458, shift_down ? 1u : 0u, xz,
+                         g_drag_session.last_area_id, t.heading, t.width, run);
+      }
+      mfmtw::qol::DiagLog("battle", "formation drag translate+rotate committed cards=%zu angle=%u",
+                          g_drag_session.rotated_targets.size(),
+                          static_cast<unsigned>(g_drag_session.current_angle_i16));
+    } else {
+      float xz[2] = {g_drag_session.last_x, g_drag_session.last_z};
+      if (g_drag_session.cards.size() == 1) {
+        GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint8_t)>(
+            addr::kFnSingleOrderMoveKeepFacing)(
+            static_cast<char*>(g_drag_session.cards[0]) + 0x458, shift_down ? 1u : 0u, xz,
+            g_drag_session.last_area_id, run);
+      } else {
+        alignas(16) uint8_t temp_group[0xC0] = {};
+        GameFn<void (*)(void*)>(addr::kFnTempGroupCtor)(temp_group);
+        *reinterpret_cast<uint64_t*>(temp_group) = GameAddr(addr::kVtTempGroup);
+        auto group_add = GameFn<void (*)(void*, void*)>(addr::kFnTempGroupAdd);
+        for (void* card : g_drag_session.cards) {
+          group_add(temp_group, static_cast<char*>(card) + 0x458);
+        }
+        GameFn<void (*)(void*)>(addr::kFnTempGroupFinalize)(temp_group);
+        GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint8_t)>(
+            addr::kFnOrderMoveKeepForm)(temp_group, shift_down ? 1u : 0u, xz,
+                                        g_drag_session.last_area_id, run);
+        GameFn<void (*)(void*)>(addr::kFnTempGroupDtor)(temp_group);
+      }
+      mfmtw::qol::DiagLog("battle", "formation drag translate committed cards=%zu",
+                          g_drag_session.cards.size());
+    }
+  } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate) {
+    uint16_t angle = g_drag_session.current_angle_i16;
+    GameFn<void (*)(void*, const uint16_t*)>(addr::kFnOrderRotateInPlace)(sel_mgr, &angle);
+    mfmtw::qol::DiagLog("battle", "formation drag rotate committed cards=%zu angle=%u",
+                        g_drag_session.cards.size(), static_cast<unsigned>(angle));
+  }
+}
+
+void HookedBattleMenuDtor0(void* menu) {
+  g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
+  g_battle_selected_count.store(0, std::memory_order_relaxed);
+  g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  ResetBattleDragSession();
+  if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
+  g_orig_battle_menu_dtor0(menu);
+}
+
+void HookedBattleMenuDtor1(void* menu) {
+  g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
+  g_battle_selected_count.store(0, std::memory_order_relaxed);
+  g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  ResetBattleDragSession();
+  if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
+  g_orig_battle_menu_dtor1(menu);
+}
+
+uint8_t HookedBattleMenuOnLeftClick(void* menu) {
+  if (g_drag_session.active || g_drag_session.just_finished) {
+    g_drag_session.just_finished = false;
+    return 0;
+  }
+  const uint8_t handled = g_orig_on_left_click(menu);
+  if (handled == 0 && mfmtw::qol::GetConfig().cmd_drag && menu &&
+      *reinterpret_cast<const uint8_t*>(static_cast<const char*>(menu) + 0x354) != 0) {
+    void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr);
+    if (sel_mgr && GameFn<uint32_t (*)(void*)>(addr::kFnSelMgrGetCount)(sel_mgr) > 0) {
+      void* special_obj = reinterpret_cast<void*>(GameAddr(addr::kSpecialMode));
+      const bool special = GameFn<uint8_t (*)(void*)>(addr::kFnIsSpecialMode)(special_obj) != 0;
+      const auto raw = GetRawInputSnapshot();
+      void* ks = reinterpret_cast<void*>(GameAddr(addr::kKeyState));
+      auto mod_down = GameFn<uint8_t (*)(void*, uint32_t)>(addr::kFnKeyStateIsModDown);
+      const bool mod_ctrl = mod_down(ks, 1) != 0;
+      const bool mod_shift = raw.shift || mod_down(ks, 2) != 0;
+      if (!special && !mod_ctrl && !mod_shift) {
+        GameFn<void (*)(void*, uint32_t)>(addr::kFnSelMgrDeselect)(sel_mgr, 1);
+        return 1;
+      }
+    }
+  }
+  return handled;
+}
+
+void HookedBattleMenuUpdateDrag(void* menu) {
+  g_active_battle_menu.store(menu, std::memory_order_relaxed);
+  g_battle_cursor_on_field.store(
+      menu != nullptr && *reinterpret_cast<const uint8_t*>(static_cast<const char*>(menu) + 0x354) != 0,
+      std::memory_order_relaxed);
+  uint32_t sel_count = 0;
+  if (void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr)) {
+    sel_count = GameFn<uint32_t (*)(void*)>(addr::kFnSelMgrGetCount)(sel_mgr);
+  }
+  g_battle_selected_count.store(sel_count, std::memory_order_relaxed);
+  g_drag_session.just_finished = false;
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+
+  // M2EX min_rightclick_drag (descr_ex.txt, default 25 px; stock 100 px). The battle input
+  // handler (0x10050cde4) starts an RMB formation drag when dx^2+dy^2 (pixels) exceeds the
+  // float at BATTLE_MENU+0x2A4 *and* the hold time exceeds the u32 ms at +0x2A8; the ctor
+  // (0x10050c3c6) stores 10000.0f (=100 px squared) and 250 ms. Applied once per battle menu.
+  if (cfg.m2ex_mode && menu && g_drag_session.rmb_tuned_menu != menu) {
+    g_drag_session.rmb_tuned_menu = menu;
+    auto* dist_sq = reinterpret_cast<float*>(static_cast<char*>(menu) + 0x2A4);
+    auto* delay_ms = reinterpret_cast<uint32_t*>(static_cast<char*>(menu) + 0x2A8);
+    const float px = M2exRightClickDragPixels();
+    const float scale = GetGameWindowBackingScale();
+    *dist_sq = mfmtw::qol::ComputeRmbDragThresholdSq(px, scale);
+    mfmtw::qol::DiagLog("battle", "rmb drag threshold %.1f px (scale %.2f, %.0f px^2), hold %u ms",
+                        px, scale, *dist_sq, *delay_ms);
+  }
+
+  if (!cfg.cmd_drag) {
+    if (g_drag_session.active) {
+      ClearMultiGhosts(menu);
+      ResetBattleDragSession();
+    }
+    g_orig_update_drag(menu);
+    return;
+  }
+
+  mfmtw::qol::FormationDragMode cocoa_mode = mfmtw::qol::FormationDragMode::None;
+  bool release_pending = false;
+  bool cancel_pending = false;
+  bool shift_down = false;
+  float rot_dx = 0.0f;
+  ConsumeBattleDragState(&cocoa_mode, &release_pending, &cancel_pending, &shift_down, &rot_dx);
+
+  if (cancel_pending) {
+    ClearMultiGhosts(menu);
+    ResetBattleDragSession();
+    g_orig_update_drag(menu);
+    return;
+  }
+
+  if (cocoa_mode == mfmtw::qol::FormationDragMode::None && !g_drag_session.active) {
+    g_orig_update_drag(menu);
+    return;
+  }
+
+  // Suppress native LMB selection box while formation drag is active.
+  *reinterpret_cast<uint8_t*>(static_cast<char*>(menu) + 0x298) = 0;
+  *reinterpret_cast<uint8_t*>(static_cast<char*>(menu) + 0x2A0) = 0;
+
+  if (!g_drag_session.active) {
+    auto cards = CollectSelectedUnitCards();
+    if (cards.empty() || !InitMultiDragFromCards(menu, cards)) {
+      ResetBattleDragSession();
+      return;
+    }
+    g_drag_session.active = true;
+    g_drag_session.mode = cocoa_mode;
+    g_drag_session.cards = std::move(cards);
+    g_drag_session.last_valid = false;
+  }
+
+  const auto raw = GetRawInputSnapshot();
+  const bool rotate_mod_held = cfg.drag_rotate_option ? raw.opt : raw.ctrl;
+  const bool ground_hit = *reinterpret_cast<const uint8_t*>(static_cast<const char*>(menu) + 0x354) != 0;
+
+  if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
+    if (rotate_mod_held) {
+      g_drag_session.rot_angle_accum += rot_dx * (0.45f * (65536.0f / 360.0f));
+      g_drag_session.current_angle_i16 =
+          static_cast<uint16_t>(static_cast<int32_t>(std::lround(g_drag_session.rot_angle_accum)));
+      g_drag_session.last_valid = UpdateMultiDragGhost(
+          menu, g_drag_session.last_x, g_drag_session.last_z,
+          g_drag_session.current_angle_i16, g_drag_session.last_area_id, false);
+    } else if (ground_hit) {
+      const float cur_x = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x358);
+      const float cur_z = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x360);
+      const int32_t area_id = *reinterpret_cast<const int32_t*>(static_cast<const char*>(menu) + 0x3E8);
+      g_drag_session.last_x = cur_x;
+      g_drag_session.last_z = cur_z;
+      g_drag_session.last_area_id = area_id;
+      g_drag_session.last_valid = UpdateMultiDragGhost(
+          menu, cur_x, cur_z, g_drag_session.current_angle_i16, area_id, false);
+    }
+  } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate && ground_hit) {
+    const float cur_x = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x358);
+    const float cur_z = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x360);
+    const int32_t area_id = *reinterpret_cast<const int32_t*>(static_cast<const char*>(menu) + 0x3E8);
+    const float dx = cur_x - g_drag_session.centroid_x;
+    const float dz = cur_z - g_drag_session.centroid_z;
+    if (dx * dx + dz * dz > 0.25f) {
+      const float ang = std::atan2(dx, dz) * kRadToAngleI16;
+      g_drag_session.current_angle_i16 = static_cast<uint16_t>(static_cast<int32_t>(ang));
+    }
+    g_drag_session.last_valid = UpdateMultiDragGhost(
+        menu, g_drag_session.centroid_x, g_drag_session.centroid_z,
+        g_drag_session.current_angle_i16, area_id, true);
+  }
+
+  if (release_pending) {
+    if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate &&
+        g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
+        g_drag_session.last_valid) {
+      CaptureRotatedUnitTargets(menu);
+    }
+    ClearMultiGhosts(menu);
+    CommitBattleFormationOrder(shift_down);
+    ResetBattleDragSession();
+    g_drag_session.just_finished = true;
+  }
+}
+
+// ============================================================================
+// Run by Default (SelMgr::OrderMoveGround & SelMgr::OrderMoveDrag)
+// ============================================================================
+
+void HookedOrderMoveGround(void* sel_mgr, const float* pos_xyz, int32_t area_id, uint8_t run) {
+  if (mfmtw::qol::GetConfig().run_by_default) {
+    run = IsWalkModifierHeld() ? 0u : 1u;
+  }
+  g_orig_order_move_ground(sel_mgr, pos_xyz, area_id, run);
+}
+
+void HookedOrderMoveDrag(void* sel_mgr, const float* pos1_xyz, const float* pos2_xyz,
+                         int32_t area_id_1, int32_t area_id_2, uint8_t run) {
+  if (mfmtw::qol::GetConfig().run_by_default) {
+    run = IsWalkModifierHeld() ? 0u : 1u;
+  }
+  g_orig_order_move_drag(sel_mgr, pos1_xyz, pos2_xyz, area_id_1, area_id_2, run);
+}
+
+// ============================================================================
+// Solid Bright Formation Markers (64-bit ghost caching & unlit/no-Z draw)
+// ============================================================================
+
+thread_local bool g_in_space_preview = false;
+
+struct ScopedSpacePreview {
+  bool prev;
+  ScopedSpacePreview() : prev(g_in_space_preview) { g_in_space_preview = true; }
+  ~ScopedSpacePreview() { g_in_space_preview = prev; }
+};
+
+constexpr uint32_t kGhostListRoom = 0x500u;
+constexpr size_t kGhostStride = 0x2E8u;
+constexpr uint32_t kGhostMaxSoldiers = 4096u;
+constexpr size_t kGhostMaxCopies = 64u;
+constexpr uint64_t kGhostHoldMs = 700u;
+constexpr uint32_t kSpacePreviewColour = 0xFFFF1EE6u;
+
+struct GhostCopy64 {
+  const void* src = nullptr;
+  alignas(16) uint8_t header[kGhostStride]{};
+  std::vector<uint8_t> arr1;
+  std::vector<uint8_t> arr2;
+  std::vector<uint8_t> arr3;
+  alignas(16) uint8_t stand_a[0x30]{};
+  alignas(16) uint8_t stand_b[0x190]{};
+  uint64_t ms = 0;
+  bool supplied = false;
+};
+
+std::vector<std::unique_ptr<GhostCopy64>> g_ghost_copies;
+
+uint64_t SteadyNowMs() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+             .count());
+}
+
+template <typename Fn>
+void ForEachGhost64(Fn&& fn) {
+  auto* list = reinterpret_cast<const uint8_t*>(GameAddr(addr::kGhostList));
+  const uint32_t direct = std::min(*reinterpret_cast<const uint32_t*>(list + 0x2800), kGhostListRoom);
+  auto* const* direct_entries = reinterpret_cast<void* const*>(list);
+  for (uint32_t i = 0; i < direct; ++i) {
+    fn(direct_entries[i]);
+  }
+  const uint32_t pools = std::min(*reinterpret_cast<const uint32_t*>(list + 0x2858), 10u);
+  auto* const* pool_ptrs = reinterpret_cast<const uint8_t* const*>(list + 0x2808);
+  for (uint32_t j = 0; j < pools; ++j) {
+    const uint8_t* pool = pool_ptrs[j];
+    if (!pool) continue;
+    const uint8_t* base = *reinterpret_cast<const uint8_t* const*>(pool + 0x80);
+    const uint32_t n = std::min(*reinterpret_cast<const uint32_t*>(pool + 0x88), 1024u);
+    for (uint32_t k = 0; k < n && base; ++k) {
+      fn(base + k * kGhostStride);
+    }
+  }
+}
+
+bool GhostHasSoldiers64(const void* g_ptr) {
+  if (!g_ptr) return false;
+  const auto* g = static_cast<const uint8_t*>(g_ptr);
+  if (*reinterpret_cast<const uint64_t*>(g + 0x10) == 0) return false;
+  return *reinterpret_cast<const uint32_t*>(g + 0x278) != 0 ||
+         *reinterpret_cast<const uint32_t*>(g + 0x27C) != 0 ||
+         *reinterpret_cast<const uint32_t*>(g + 0x280) != 0;
+}
+
+void SnapshotGhosts64(uint64_t now) {
+  for (auto& cp : g_ghost_copies) {
+    cp->supplied = false;
+    if (cp->ms && now - cp->ms > kGhostHoldMs) cp->ms = 0;
+  }
+  ForEachGhost64([&](const void* g_ptr) {
+    if (!GhostHasSoldiers64(g_ptr)) return;
+    GhostCopy64* slot = nullptr;
+    for (auto& cp : g_ghost_copies) {
+      if (cp->ms && cp->src == g_ptr) {
+        slot = cp.get();
+        break;
+      }
+    }
+    if (!slot) {
+      for (auto& cp : g_ghost_copies) {
+        if (!cp->ms) {
+          slot = cp.get();
+          break;
+        }
+      }
+    }
+    if (!slot) {
+      if (g_ghost_copies.size() >= kGhostMaxCopies) return;
+      g_ghost_copies.push_back(std::make_unique<GhostCopy64>());
+      slot = g_ghost_copies.back().get();
+    }
+
+    const auto* g = static_cast<const uint8_t*>(g_ptr);
+    const uint32_t c1 = std::min(*reinterpret_cast<const uint32_t*>(g + 0x278), kGhostMaxSoldiers);
+    const uint32_t c2 = std::min(*reinterpret_cast<const uint32_t*>(g + 0x27C), kGhostMaxSoldiers);
+    uint32_t c3 = std::min(*reinterpret_cast<const uint32_t*>(g + 0x280), kGhostMaxSoldiers);
+    const void* a1 = *reinterpret_cast<const void* const*>(g + 0x288);
+    const void* a2 = *reinterpret_cast<const void* const*>(g + 0x290);
+    const void* a3 = *reinterpret_cast<const void* const*>(g + 0x298);
+
+    const uint8_t* size_obj = nullptr;
+    if (c3) {
+      const auto* unit_info = *reinterpret_cast<const uint8_t* const*>(g + 0x48);
+      if (unit_info) size_obj = *reinterpret_cast<const uint8_t* const*>(unit_info + 0x20);
+      if (!size_obj) c3 = 0;
+    }
+
+    std::memcpy(slot->header, g, kGhostStride);
+    slot->arr1.resize(static_cast<size_t>(c1) * 16u);
+    slot->arr2.resize(static_cast<size_t>(c2) * 16u);
+    slot->arr3.resize(static_cast<size_t>(c3) * 16u);
+    if (c1 && a1) std::memcpy(slot->arr1.data(), a1, slot->arr1.size());
+    if (c2 && a2) std::memcpy(slot->arr2.data(), a2, slot->arr2.size());
+    if (c3 && a3) std::memcpy(slot->arr3.data(), a3, slot->arr3.size());
+
+    *reinterpret_cast<uint32_t*>(slot->header + 0x278) = a1 ? c1 : 0u;
+    *reinterpret_cast<uint32_t*>(slot->header + 0x27C) = a2 ? c2 : 0u;
+    *reinterpret_cast<uint32_t*>(slot->header + 0x280) = a3 ? c3 : 0u;
+    *reinterpret_cast<void**>(slot->header + 0x288) = c1 && a1 ? slot->arr1.data() : nullptr;
+    *reinterpret_cast<void**>(slot->header + 0x290) = c2 && a2 ? slot->arr2.data() : nullptr;
+    *reinterpret_cast<void**>(slot->header + 0x298) = c3 && a3 ? slot->arr3.data() : nullptr;
+
+    std::memset(slot->stand_a, 0, sizeof(slot->stand_a));
+    std::memset(slot->stand_b, 0, sizeof(slot->stand_b));
+    *reinterpret_cast<void**>(slot->stand_a + 0x20) = slot->stand_b;
+    if (c3 && size_obj) {
+      *reinterpret_cast<uint32_t*>(slot->stand_b + 0x184) =
+          *reinterpret_cast<const uint32_t*>(size_obj + 0x184);
+      *reinterpret_cast<uint32_t*>(slot->stand_b + 0x188) =
+          *reinterpret_cast<const uint32_t*>(size_obj + 0x188);
+    }
+    *reinterpret_cast<void**>(slot->header + 0x48) = slot->stand_a;
+
+    slot->src = g_ptr;
+    slot->ms = now;
+    slot->supplied = true;
+  });
+}
+
+void HookedDrawDestinationGhosts(void* highlight_display) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.clear_formation_markers || !IsSpaceHeld()) {
+    for (auto& cp : g_ghost_copies) cp->ms = 0;
+    g_orig_draw_dest_ghosts(highlight_display);
+    return;
+  }
+
+  SnapshotGhosts64(SteadyNowMs());
+  auto* list = reinterpret_cast<uint8_t*>(GameAddr(addr::kGhostList));
+  auto** direct_entries = reinterpret_cast<void**>(list);
+  auto* count_ptr = reinterpret_cast<uint32_t*>(list + 0x2800);
+  const uint32_t orig_count = *count_ptr;
+
+  void* saved_slots[kGhostMaxCopies] = {};
+  uint32_t added = 0;
+  if (orig_count <= kGhostListRoom) {
+    for (auto& cp : g_ghost_copies) {
+      if (!cp->ms || cp->supplied || added >= kGhostMaxCopies || orig_count + added >= kGhostListRoom) {
+        continue;
+      }
+      saved_slots[added] = direct_entries[orig_count + added];
+      direct_entries[orig_count + added] = cp->header;
+      ++added;
+    }
+    if (added > 0) *count_ptr = orig_count + added;
+  }
+
+  {
+    ScopedSpacePreview scope;
+    g_orig_draw_dest_ghosts(highlight_display);
+  }
+
+  if (added > 0) {
+    *count_ptr = orig_count;
+    for (uint32_t i = 0; i < added; ++i) {
+      direct_entries[orig_count + i] = saved_slots[i];
+    }
+  }
+}
+
+uint32_t HookedEmitMarkerQuad(void* highlight_display, void* vb_lock, uint32_t vert_idx,
+                              uint32_t* colour, const float* pos_xyz, uint16_t heading,
+                              float size, uint8_t on_terrain, int32_t flag) {
+  if (!g_in_space_preview || !colour) {
+    return g_orig_emit_marker_quad(highlight_display, vb_lock, vert_idx, colour, pos_xyz, heading,
+                                   size, on_terrain, flag);
+  }
+  const uint32_t orig_colour = *colour;
+  *colour = kSpacePreviewColour;
+  const uint32_t res = g_orig_emit_marker_quad(
+      highlight_display, vb_lock, vert_idx, colour, pos_xyz, heading, size * 1.40f, on_terrain, flag);
+  *colour = orig_colour;
+  return res;
+}
+
+void HookedSetRenderStateFlags(uint32_t* flags) {
+  if (g_in_space_preview && flags) {
+    const uintptr_t ret = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (ret >= GameAddr(addr::kFnDrawDestinationGhosts) &&
+        ret < GameAddr(addr::kFnDrawDestinationGhostsEnd)) {
+      const uint32_t orig_flags = *flags;
+      *flags = orig_flags & ~(0x08u | 0x100u);
+      g_orig_set_render_state_flags(flags);
+      *flags = orig_flags;
+      return;
+    }
+  }
+  g_orig_set_render_state_flags(flags);
+}
+
+// ============================================================================
+// Doze KeyboardState + AsyncKeyState + Core::Input::WndProc Hooks
+// ============================================================================
+
+uint8_t MapWasdVirtualKey(uint64_t vk, bool strat_cam, bool battle_cam, bool fps_keyset,
+                          const mfmtw::qol::Config& cfg) {
+  if (fps_keyset || (!strat_cam && !battle_cam)) return 0;
+  if (battle_cam && (cfg.m2ex_mode || cfg.wasd)) {
+    if (vk == kVkQ) return kVkNumpad1;
+    if (vk == kVkE) return kVkNumpad3;
+  }
+  if (cfg.wasd) {
+    switch (vk) {
+      case kVkW: return kVkUp;
+      case kVkS: return kVkDown;
+      case kVkA: return kVkLeft;
+      case kVkD: return kVkRight;
+      default: break;
+    }
+  }
+  return 0;
+}
+
+// ---- Click rescue: see mfmtw::qol::ClickRescue. ----
+std::mutex g_rescue_mu;
+mfmtw::qol::ClickRescue g_rescue;
+std::atomic<void*> g_last_wndproc_hwnd{nullptr};
+std::atomic<int> g_rescue_depth{0};
+std::atomic<uint32_t> g_rescue_logged{0};
+
+uint64_t RescueNowMs() {
+  return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+void DeliverRescued(void* hwnd, const std::vector<mfmtw::qol::ClickEdge>& edges,
+                    const char* why) {
+  if (!hwnd || !g_orig_wndproc) return;
+  for (const auto& e : edges) {
+    const bool is_right = (e.button == mfmtw::qol::ClickButton::Right);
+    uint32_t msg = 0;
+    const char* label = "";
+    if (is_right) {
+      if (e.down) {
+        msg = e.double_click ? kWmRButtonDblClk : kWmRButtonDown;
+        label = e.double_click ? "rdblclk" : "rdown";
+      } else {
+        msg = kWmRButtonUp;
+        label = "rup";
+      }
+    } else {
+      if (e.down) {
+        msg = e.double_click ? kWmLButtonDblClk : kWmLButtonDown;
+        label = e.double_click ? "dblclk" : "down";
+      } else {
+        msg = kWmLButtonUp;
+        label = "up";
+      }
+    }
+    const int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(e.y & 0xffff) << 16) |
+                                            static_cast<uint32_t>(e.x & 0xffff));
+    const uint32_t n = g_rescue_logged.fetch_add(1);
+    if (n < 200) {
+      std::fprintf(stderr, "[ironcrown-feral][click] rescued %s at %d,%d (%s, %llums late)\n",
+                   label, e.x, e.y, why,
+                   static_cast<unsigned long long>(RescueNowMs() - e.t_ms));
+    }
+    g_rescue_depth.fetch_add(1);
+    g_orig_wndproc(hwnd, msg, e.mk, lp);
+    g_rescue_depth.fetch_sub(1);
+  }
+}
+
+void TickClickRescue() {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.m2ex_mode && !cfg.diagnostic_log) return;
+  std::vector<mfmtw::qol::ClickEdge> due;
+  {
+    std::lock_guard<std::mutex> lock(g_rescue_mu);
+    g_rescue.Tick(RescueNowMs(), &due);
+  }
+  if (!due.empty()) DeliverRescued(g_last_wndproc_hwnd.load(), due, "never reached the game");
+}
+
+uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
+  TouchWatchdogHeartbeat();
+  TickClickRescue();
+  const uint32_t res = g_orig_get_keyboard_state(ks);
+  RefreshCameraAndCutsceneFlags();
+  TickFrameLimiter();
+  TickFpsOverlay();
+  if (!ks) return res;
+
+  UpdatePolledSpaceState((ks[kVkSpace] & 0x80u) != 0);
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+  const auto raw = GetRawInputSnapshot();
+
+  // Bypass Feral's RemapCommandToControl=1 when Cmd-Drag is enabled so physical modifiers
+  // do not fire unintended Control actions (or walk orders).
+  if (cfg.cmd_drag) {
+    const bool act_as_ctrl = raw.ctrl;
+    const bool act_as_alt = raw.opt;
+    ks[kVkLControl] = act_as_ctrl ? 0x80u : 0x00u;
+    ks[kVkRControl] = 0x00u;
+    ks[kVkControl] = act_as_ctrl ? 0x80u : 0x00u;
+    ks[kVkLMenu] = act_as_alt ? 0x80u : 0x00u;
+    ks[kVkRMenu] = 0x00u;
+    ks[kVkMenu] = act_as_alt ? 0x80u : 0x00u;
+  }
+
+  const bool text_active = IsTextInputActive();
+  const bool strat_cam = IsStratCameraActive();
+  const bool battle_cam = IsBattleCameraActive() && !strat_cam;
+
+  if (cfg.campaign_rotate_camera && strat_cam && !text_active) {
+    ks[kVkQ] = 0;
+    ks[kVkE] = 0;
+    ks[kVkHome] = 0;
+  }
+
+  if (text_active || raw.cmd || raw.ctrl || raw.opt) return res;
+  // In FPS keyset (keyset = 1), W/A/S/D already pan natively in both campaign and battle while
+  // arrow keys may be unbound; avoid remapping or suppressing them when keyset == 1 is active.
+  if (IsBattleFpsKeysetActive() || (!strat_cam && !battle_cam)) return res;
+
+  auto remap = [&](uint8_t src, uint8_t dst) {
+    if (ks[src] & 0x80u) {
+      ks[dst] |= 0x80u;
+      ks[src] = 0;
+    }
+  };
+
+  if (battle_cam && (cfg.m2ex_mode || cfg.wasd)) {
+    remap(kVkQ, kVkNumpad1);
+    remap(kVkE, kVkNumpad3);
+  }
+  if (cfg.wasd) {
+    remap(kVkW, kVkUp);
+    remap(kVkS, kVkDown);
+    remap(kVkA, kVkLeft);
+    remap(kVkD, kVkRight);
+  }
+  return res;
+}
+
+uint16_t HookedDozeGetAsyncKeyState(int32_t vKey) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.cmd_drag) {
+    const auto raw = GetRawInputSnapshot();
+    const bool act_as_ctrl = raw.ctrl;
+    const bool act_as_alt = raw.opt;
+    if (vKey == kVkLControl || vKey == kVkControl) {
+      return act_as_ctrl ? 0x8000u : 0x0000u;
+    }
+    if (vKey == kVkRControl) {
+      return 0x0000u;
+    }
+    if (vKey == kVkLMenu || vKey == kVkMenu) {
+      return act_as_alt ? 0x8000u : 0x0000u;
+    }
+    if (vKey == kVkRMenu) {
+      return 0x0000u;
+    }
+  }
+  return g_orig_get_async_key_state(vKey);
+}
+
+uint8_t HookedKeyStateIsModDown(void* ks, uint32_t mod) {
+  if (!ks || *reinterpret_cast<const uint8_t*>(static_cast<const char*>(ks) + 0x2c) == 0 ||
+      mod > 4u) {
+    return 0;
+  }
+  const auto* vk = GamePtr<const uint8_t>(addr::kMtwVkKeyState);
+  auto down = [vk](uint8_t k) { return (vk[k] & 0x80u) != 0; };
+  const bool shift = down(kVkLShift) || down(kVkRShift);
+  const bool alt = down(kVkLMenu) || down(kVkRMenu);
+  bool ctrl = down(kVkLControl) || down(kVkRControl);
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.cmd_drag && !cfg.drag_rotate_option) {
+    const auto raw = GetRawInputSnapshot();
+    const uintptr_t ret = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    const bool in_battle_rmb = (ret >= GameAddr(addr::kFnBattleMenuOnRightClick) &&
+                                ret < GameAddr(addr::kFnBattleMenuOnRightClickEnd));
+    if (raw.opt && !in_battle_rmb) {
+      ctrl = true;
+    }
+  }
+  switch (mod) {
+    case 0: return (!ctrl && !shift && !alt) ? 1u : 0u;
+    case 1: return ctrl ? 1u : 0u;
+    case 2: return shift ? 1u : 0u;
+    case 3: return alt ? 1u : 0u;
+    default: return 1u;
+  }
+}
+
+int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_t lParam) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  const bool text_active = IsTextInputActive();
+  const auto raw = GetRawInputSnapshot();
+
+  // Cocoa owns and consumes the complete Cmd/rotate drag gesture. The
+  // previous frame's battle-menu state cannot identify a queued click.
+  if (hWnd) g_last_wndproc_hwnd.store(hWnd);
+  if ((cfg.m2ex_mode || cfg.diagnostic_log) &&
+      (msg == kWmLButtonDown || msg == kWmLButtonUp || msg == kWmLButtonDblClk ||
+       msg == kWmRButtonDown || msg == kWmRButtonUp || msg == kWmRButtonDblClk)) {
+    mfmtw::qol::DiagLog("click", "core msg=0x%x pos=%d,%d buttons=0x%x", msg,
+        static_cast<int16_t>(lParam), static_cast<int16_t>(lParam >> 16),
+        static_cast<unsigned>(wParam));
+    if (g_rescue_depth.load() == 0) {
+      const bool is_right =
+          (msg == kWmRButtonDown || msg == kWmRButtonUp || msg == kWmRButtonDblClk);
+      const bool is_down = (msg != kWmLButtonUp && msg != kWmRButtonUp);
+      std::vector<mfmtw::qol::ClickEdge> first;
+      bool pass = true;
+      {
+        std::lock_guard<std::mutex> lock(g_rescue_mu);
+        pass = g_rescue.OnCoreMessage(
+            is_right ? mfmtw::qol::ClickButton::Right : mfmtw::qol::ClickButton::Left,
+            is_down, RescueNowMs(), &first);
+      }
+      if (!first.empty()) DeliverRescued(hWnd, first, "missing before this edge");
+      if (!pass) {
+        mfmtw::qol::DiagLog("click", "dropped late duplicate of rescued msg=0x%x", msg);
+        return 0;
+      }
+    }
+  }
+
+  if (cfg.campaign_rotate_camera && IsStratCameraActive() && !text_active) {
+    if (msg == kWmMButtonDown || msg == kWmMButtonUp) return 0;
+    if (msg == kWmKeyDown || msg == kWmKeyUp || msg == kWmSysKeyDown || msg == kWmSysKeyUp) {
+      if (wParam == kVkQ || wParam == kVkE || wParam == kVkHome) return 0;
+    }
+    if (msg == kWmChar || msg == kWmSysChar) {
+      if (wParam == 'q' || wParam == 'Q' || wParam == 'e' || wParam == 'E') return 0;
+    }
+  }
+
+  // Always release any key previously translated on KEYDOWN even if text/camera/mod state changed.
+  static uint8_t g_remapped_keydown_target[256]{};
+  const bool is_keyup = (msg == kWmKeyUp || msg == kWmSysKeyUp);
+  const bool is_keydown = (msg == kWmKeyDown || msg == kWmSysKeyDown);
+  if (is_keyup && wParam < 256) {
+    if (const uint8_t prev_dst = g_remapped_keydown_target[wParam]) {
+      g_remapped_keydown_target[wParam] = 0;
+      return g_orig_wndproc(hWnd, msg, prev_dst, lParam & ~0x01FF0000LL);
+    }
+  }
+
+  if (!text_active && !raw.cmd && !raw.ctrl && !raw.opt) {
+    const bool strat_cam = IsStratCameraActive();
+    const bool battle_cam = IsBattleCameraActive() && !strat_cam;
+    const bool fps = IsBattleFpsKeysetActive();
+    if (cfg.m2ex_mode && cfg.battle_speed_12x && battle_cam && !strat_cam) {
+      if (is_keydown) {
+        if (wParam == kVkOem4) {
+          TriggerBattleSpeedStep(false, raw.shift);
+          return 0;
+        }
+        if (wParam == kVkOem6) {
+          TriggerBattleSpeedStep(true, raw.shift);
+          return 0;
+        }
+      }
+      if ((msg == kWmChar || msg == kWmSysChar) && (wParam == '[' || wParam == ']')) {
+        return 0;
+      }
+    }
+    if (is_keydown && wParam < 256) {
+      if (const uint8_t dst = MapWasdVirtualKey(wParam, strat_cam, battle_cam, fps, cfg)) {
+        g_remapped_keydown_target[wParam] = dst;
+        // Clear Windows scancode bits (16..24) so 0x10183b110 preserves our translated wParam.
+        return g_orig_wndproc(hWnd, msg, dst, lParam & ~0x01FF0000LL);
+      }
+    }
+    if (!fps && (strat_cam || battle_cam) && (msg == kWmChar || msg == kWmSysChar)) {
+      if (battle_cam && (cfg.m2ex_mode || cfg.wasd) &&
+          (wParam == 'q' || wParam == 'Q' || wParam == 'e' || wParam == 'E')) {
+        return 0;
+      }
+      if (cfg.wasd && (wParam == 'w' || wParam == 'W' || wParam == 'a' || wParam == 'A' ||
+                       wParam == 's' || wParam == 'S' || wParam == 'd' || wParam == 'D')) {
+        return 0;
+      }
+    }
+  }
+
+  (void)kVkLButton;
+  (void)kVkRButton;
+  (void)kVkMButton;
+  (void)kVkShift;
+  (void)kVkLShift;
+  (void)kVkRShift;
+  return g_orig_wndproc(hWnd, msg, wParam, lParam);
+}
+
+// ============================================================================
+// Windowed-Mode Mouse Confinement Unlock Hooks
+// ============================================================================
+
+void HookedApplyMouseAssociated(void* mouse_mgr) {
+  if (mouse_mgr) {
+    *reinterpret_cast<uint8_t*>(mouse_mgr) = 1u;
+  }
+  g_orig_apply_mouse_associated(mouse_mgr);
+}
+
+void HookedWarpCursor(void* /*mouse_mgr*/, const void* /*pt*/) {
+  // Suppress cursor warping back inside the window when running in windowed mode.
+}
+
+using UiMgrDispatchMouseFn = void (*)(void* ui_mgr, void* ev);
+UiMgrDispatchMouseFn g_orig_ui_mgr_dispatch_mouse = nullptr;
+
+// Record the widget accepting a click without retaining a potentially
+// destroyed widget after the call. The native dispatcher tests only AL.
+uint8_t TraceWidgetClick(void* widget, int32_t* kind, const int32_t* pos, uint32_t mods) {
+  using Handler = uint8_t (*)(void*, int32_t*, const int32_t*, uint32_t);
+  const auto vt = *static_cast<uintptr_t**>(widget);
+  const auto handler = reinterpret_cast<Handler>(vt[0x1b8 / 8]);
+  const int32_t before = *kind;
+  const uintptr_t id = reinterpret_cast<uintptr_t>(vt) - MainSlide();
+  const uint8_t result = handler(widget, kind, pos, mods);
+  if (before >= 1 && before <= 3 && (result & 1u)) {
+    mfmtw::qol::DiagLog("click", "accepted type=%d widget_vt=0x%llx", before,
+                        static_cast<unsigned long long>(id));
+  }
+  return result;
+}
+
+void HookedUiMgrDispatchMouseEvent(void* ui_mgr, void* ev) {
+  const auto* event = static_cast<const uint8_t*>(ev);
+  if (ui_mgr && event && *reinterpret_cast<const int32_t*>(event) == 1) {
+    auto* u = static_cast<uint8_t*>(ui_mgr);
+    auto& prio = *reinterpret_cast<int32_t*>(u + 0x84);
+    auto& modal = *reinterpret_cast<void**>(u + 0x88);
+    const auto* widgets = *reinterpret_cast<void* const* const*>(u + 0x30);
+    const uint16_t count = *reinterpret_cast<const uint16_t*>(u + 0x3a);
+    const bool readable = count == 0 || (widgets && count <= 4096u);
+    const bool down = (event[4] & 1u) != 0;
+    // An unavailable list is not evidence of a dead dialog. Keep live
+    // dialogs regardless of widget type (+8 is not a visibility flag).
+    if (down && prio > -1000 && readable &&
+        (!modal || !count || std::find(widgets, widgets + count, modal) == widgets + count)) {
+      mfmtw::qol::DiagLog("input", "cleared unregistered modal prio=%d", prio);
+      prio = -1000;
+      modal = nullptr;
+    }
+    if (mfmtw::qol::GetConfig().diagnostic_log) {
+      const auto* xy = reinterpret_cast<const int16_t*>(event + 8);
+      uintptr_t vt = 0;
+      if (modal && readable && count && std::find(widgets, widgets + count, modal) != widgets + count)
+        vt = *static_cast<const uintptr_t*>(modal) - MainSlide();
+      mfmtw::qol::DiagLog("click",
+          "ui %s raw=%d,%d scaled=%d,%d flags=%x state=%d prio=%d modal_vt=0x%llx capture=%p count=%u",
+          down ? "down" : "up", xy[0], xy[1], xy[2], xy[3], event[4],
+          *reinterpret_cast<const int32_t*>(u + 0x74), prio, static_cast<unsigned long long>(vt),
+          *reinterpret_cast<void* const*>(u + 0x90), count);
+    }
+  }
+  g_orig_ui_mgr_dispatch_mouse(ui_mgr, ev);
+}
+
+}  // namespace
+
+float M2exRightClickDragPixels() {
+  // feralex_config clamps min_rightclick_drag to [0, 200]; keep a sane floor so a 0 in
+  // descr_ex.txt cannot make every right click a drag.
+  const float px = mfmtw::qol::GetM2exConfig().min_rightclick_drag;
+  if (!(px >= 1.0f)) return 1.0f;
+  return std::min(px, 200.0f);
+}
+
+void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge) {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_rescue.NoteCocoa(edge);
+}
+
+void ResetClickRescue() {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_rescue.Reset();
+}
+
+bool IsBattleMenuReadyForDrag() {
+  return g_active_battle_menu.load(std::memory_order_relaxed) != nullptr &&
+         IsBattleCameraActive() &&
+         g_battle_selected_count.load(std::memory_order_relaxed) > 0 &&
+         g_battle_cursor_on_field.load(std::memory_order_relaxed);
+}
+
+HookStats InstallInputBattleHooks() {
+  HookStats stats{};
+  auto record = [&](bool ok) {
+    if (ok) ++stats.installed;
+    else ++stats.failed;
+  };
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+
+  if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.fps_limit > 0 ||
+      cfg.clear_formation_markers || cfg.unlimited_men || cfg.no_event_cutscenes ||
+      cfg.diagnostic_log) {
+    static constexpr uint8_t kPreGetKeyboardState[14] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,
+                         sizeof(kPreGetKeyboardState),
+                         reinterpret_cast<void*>(&HookedDozeGetKeyboardState),
+                         reinterpret_cast<void**>(&g_orig_get_keyboard_state), "Doze::GetKeyboardState"));
+  }
+
+  if (cfg.cmd_drag) {
+    static constexpr uint8_t kPreGetAsyncKeyState[14] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnDozeGetAsyncKeyState, 14, kPreGetAsyncKeyState,
+                         sizeof(kPreGetAsyncKeyState),
+                         reinterpret_cast<void*>(&HookedDozeGetAsyncKeyState),
+                         reinterpret_cast<void**>(&g_orig_get_async_key_state), "Doze::GetAsyncKeyState"));
+
+    static constexpr uint8_t kPreKeyStateIsModDown[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x80,
+        0x7f, 0x2c, 0x00, 0x74, 0x70, 0x83, 0xfe, 0x04};
+    record(InstallDetour(addr::kFnKeyStateIsModDown, 16, kPreKeyStateIsModDown,
+                         sizeof(kPreKeyStateIsModDown),
+                         reinterpret_cast<void*>(&HookedKeyStateIsModDown), nullptr,
+                         "KeyState::IsModDown"));
+
+    // Disable Feral's DozeTranslateModifiedLeftClick so Cmd+LeftClick is not hijacked.
+    static constexpr uint8_t kExpDozeModLeftClick[4] = {0x55, 0x48, 0x89, 0xe5};
+    static constexpr uint8_t kRepDozeModLeftClick[4] = {0x31, 0xc0, 0xc3, 0x90};
+    record(PatchBytes(addr::kFnDozeTranslateModifiedLeftClick, kExpDozeModLeftClick,
+                      kRepDozeModLeftClick, sizeof(kExpDozeModLeftClick),
+                      "Doze::TranslateModifiedLeftClick_disable"));
+  }
+
+  if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.diagnostic_log) {
+    static constexpr uint8_t kPreWndProc[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec};
+    record(InstallDetour(addr::kFnCoreInputWndProc, 17, kPreWndProc, sizeof(kPreWndProc),
+                         reinterpret_cast<void*>(&HookedCoreInputWndProc),
+                         reinterpret_cast<void**>(&g_orig_wndproc), "Core::Input::WndProc"));
+  }
+
+  if (cfg.m2ex_mode || cfg.diagnostic_log) {
+    static constexpr uint8_t kPreUiDispatchMouse[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18};
+    record(InstallDetour(0x100813fb0ULL, 17, kPreUiDispatchMouse, sizeof(kPreUiDispatchMouse),
+                         reinterpret_cast<void*>(&HookedUiMgrDispatchMouseEvent),
+                         reinterpret_cast<void**>(&g_orig_ui_mgr_dispatch_mouse),
+                         "UI_MANAGER::DispatchMouseEvent"));
+  }
+
+  if (cfg.diagnostic_log) {
+    static constexpr uint8_t kWidgetClickCall[6] = {0xff,0x90,0xb8,0x01,0x00,0x00};
+    uint8_t stub[12] = {0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xe0};
+    const uintptr_t fn = reinterpret_cast<uintptr_t>(&TraceWidgetClick);
+    std::memcpy(stub+2, &fn, sizeof(fn));
+    record(InstallCallPatch(0x100814392ULL, sizeof(kWidgetClickCall), kWidgetClickCall,
+                            stub, sizeof(stub), "TraceWidgetClick"));
+  }
+
+  if (cfg.run_by_default) {
+    static constexpr uint8_t kPreOrderMove[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec};
+    record(InstallDetour(addr::kFnOrderMoveGround, 20, kPreOrderMove, sizeof(kPreOrderMove),
+                         reinterpret_cast<void*>(&HookedOrderMoveGround),
+                         reinterpret_cast<void**>(&g_orig_order_move_ground), "SelMgr::OrderMoveGround"));
+    record(InstallDetour(addr::kFnOrderMoveDrag, 20, kPreOrderMove, sizeof(kPreOrderMove),
+                         reinterpret_cast<void*>(&HookedOrderMoveDrag),
+                         reinterpret_cast<void**>(&g_orig_order_move_drag), "SelMgr::OrderMoveDrag"));
+  }
+
+  if (cfg.cmd_drag || cfg.m2ex_mode) {
+    record(PatchVtableSlot(addr::kVtBattleMenuDtor0Slot, addr::kFnBattleMenuDtor0Expected,
+                           reinterpret_cast<void*>(&HookedBattleMenuDtor0),
+                           reinterpret_cast<void**>(&g_orig_battle_menu_dtor0),
+                           "BATTLE_MENU::dtor0"));
+    record(PatchVtableSlot(addr::kVtBattleMenuDtor1Slot, addr::kFnBattleMenuDtor1Expected,
+                           reinterpret_cast<void*>(&HookedBattleMenuDtor1),
+                           reinterpret_cast<void**>(&g_orig_battle_menu_dtor1),
+                           "BATTLE_MENU::dtor1"));
+
+    static constexpr uint8_t kPreUpdateDrag[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec};
+    record(InstallDetour(addr::kFnBattleMenuUpdateDrag, 17, kPreUpdateDrag, sizeof(kPreUpdateDrag),
+                         reinterpret_cast<void*>(&HookedBattleMenuUpdateDrag),
+                         reinterpret_cast<void**>(&g_orig_update_drag), "BATTLE_MENU::UpdateDrag"));
+
+    static constexpr uint8_t kPreOnLeftClick[14] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnBattleMenuOnLeftClick, 14, kPreOnLeftClick, sizeof(kPreOnLeftClick),
+                         reinterpret_cast<void*>(&HookedBattleMenuOnLeftClick),
+                         reinterpret_cast<void**>(&g_orig_on_left_click), "BATTLE_MENU::OnLeftClick"));
+
+    // Fix Feral's CURSOR_MANAGER::OnMouseMove double-scaling bug for MMB pan deltas.
+    static constexpr uint8_t kExpCursorMmbScale[55] = {
+        0xe8, 0x9e, 0xf2, 0x78, 0xff, 0xf3, 0x0f, 0x2a, 0x83, 0xd4, 0x00, 0x00, 0x00,
+        0xf3, 0x0f, 0x59, 0x80, 0x44, 0x02, 0x00, 0x00, 0xf3, 0x44, 0x0f, 0x2c, 0xe0,
+        0xe8, 0x84, 0xf2, 0x78, 0xff, 0x0f, 0x57, 0xc0, 0xf3, 0x0f, 0x2a, 0x83, 0xd8,
+        0x00, 0x00, 0x00, 0xf3, 0x0f, 0x59, 0x80, 0x48, 0x02, 0x00, 0x00, 0xf3, 0x44,
+        0x0f, 0x2c, 0xf8};
+    static constexpr uint8_t kRepCursorMmbScale[55] = {
+        0x44, 0x8b, 0xa3, 0xd4, 0x00, 0x00, 0x00,
+        0x44, 0x8b, 0xbb, 0xd8, 0x00, 0x00, 0x00,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    record(PatchBytes(addr::kPatchCursorMgrMmbDoubleScale, kExpCursorMmbScale,
+                      kRepCursorMmbScale, sizeof(kExpCursorMmbScale),
+                      "CURSOR_MANAGER::OnMouseMove_fix_mmb_scale"));
+  }
+
+  if (cfg.clear_formation_markers) {
+    static constexpr uint8_t kPreDrawGhosts[14] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50};
+    record(InstallDetour(addr::kFnDrawDestinationGhosts, 14, kPreDrawGhosts, sizeof(kPreDrawGhosts),
+                         reinterpret_cast<void*>(&HookedDrawDestinationGhosts),
+                         reinterpret_cast<void**>(&g_orig_draw_dest_ghosts),
+                         "HIGHLIGHT_DISPLAY::DrawDestinationGhosts"));
+
+    static constexpr uint8_t kPreEmitQuad[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec};
+    record(InstallDetour(addr::kFnEmitMarkerQuad, 17, kPreEmitQuad, sizeof(kPreEmitQuad),
+                         reinterpret_cast<void*>(&HookedEmitMarkerQuad),
+                         reinterpret_cast<void**>(&g_orig_emit_marker_quad),
+                         "HIGHLIGHT_DISPLAY::EmitMarkerQuad"));
+
+    static constexpr uint8_t kPreSetRsFlags[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x44, 0x8b, 0x3f};
+    record(InstallDetour(addr::kFnSetRenderStateFlags, 16, kPreSetRsFlags, sizeof(kPreSetRsFlags),
+                         reinterpret_cast<void*>(&HookedSetRenderStateFlags),
+                         reinterpret_cast<void**>(&g_orig_set_render_state_flags),
+                         "SetRenderStateFlags"));
+  }
+
+  if (cfg.windowed) {
+    // Allow SetMouseBoundsRect (0x100eb68e0) to keep mouse_mgr+0x0C updated, then jump to
+    // the unconstrained exit (`xorl %r15d, %r15d; jmp 0x100e0cb31`).
+    static constexpr uint8_t kExpectedConstrain[10] = {
+        0x4c, 0x89, 0xff, 0xe8, 0xa8, 0x29, 0x09, 0x00, 0x84, 0xc0};
+    static constexpr uint8_t kReplaceConstrain[10] = {
+        0x45, 0x31, 0xff, 0xe9, 0x69, 0x02, 0x00, 0x00, 0x90, 0x90};
+    record(PatchBytes(addr::kInsnConstrainCursorSkipClamp, kExpectedConstrain,
+                      kReplaceConstrain, sizeof(kExpectedConstrain),
+                      "ConstrainCursorToWindow_skip_clamp"));
+
+    static constexpr uint8_t kPreApplyMouseAssociated[18] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x54, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnApplyMouseAssociated, 18, kPreApplyMouseAssociated,
+                         sizeof(kPreApplyMouseAssociated),
+                         reinterpret_cast<void*>(&HookedApplyMouseAssociated),
+                         reinterpret_cast<void**>(&g_orig_apply_mouse_associated),
+                         "ApplyMouseAssociated"));
+
+    static constexpr uint8_t kPreWarpCursor[20] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+        0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38, 0x49, 0x89, 0xf7};
+    record(InstallDetour(addr::kFnWarpCursor, 20, kPreWarpCursor, sizeof(kPreWarpCursor),
+                         reinterpret_cast<void*>(&HookedWarpCursor),
+                         reinterpret_cast<void**>(&g_orig_warp_cursor), "WarpCursor"));
+  }
+
+  return stats;
+}
+
+}  // namespace mfmtw::feral
