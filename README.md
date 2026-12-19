@@ -70,21 +70,6 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
 - **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).
 
-## Building from Source
-
-Requires macOS 14+, Xcode Command Line Tools (`swiftc`, `clang++`), `python3`, and optionally `innoextract` (`brew install innoextract`).
-
-```bash
-# Run CI checks and unit tests
-./scripts/ci.sh
-
-# Build dist/Ironcrown.app
-./scripts/build-local.sh
-
-# Package dist/Ironcrown-v0.4.0-arm64.dmg
-./scripts/build-dmg.sh --app dist/Ironcrown.app --output dist/Ironcrown-v0.4.0-arm64.dmg
-```
-
 ## Repository Layout
 
 | Path | Purpose |
