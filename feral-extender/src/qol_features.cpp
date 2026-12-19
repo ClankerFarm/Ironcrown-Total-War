@@ -1,0 +1,935 @@
+#include "qol_features.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <sstream>
+#include <vector>
+
+namespace mfmtw::qol {
+
+namespace {
+
+Config g_cfg{};
+
+bool EnvFlag(const char* name) {
+  const char* v = std::getenv(name);
+  return v && (*v == '1' || *v == 'y' || *v == 'Y' || *v == 't' || *v == 'T');
+}
+
+bool EnvFlagDefault(const char* name, bool def) {
+  const char* v = std::getenv(name);
+  if (!v || !*v) return def;
+  return *v != '0' && *v != 'n' && *v != 'N' && *v != 'f' && *v != 'F';
+}
+
+std::string ToLower(std::string s) {
+  for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return s;
+}
+
+bool ParseInt64(const std::string& s, int64_t* out) {
+  if (s.empty()) return false;
+  char* end = nullptr;
+  long long v = std::strtoll(s.c_str(), &end, 10);
+  if (!end || *end != '\0') return false;
+  *out = static_cast<int64_t>(v);
+  return true;
+}
+
+std::vector<std::string> TokenizeCommand(const std::string& line) {
+  std::vector<std::string> tokens;
+  size_t i = 0;
+  const size_t n = line.size();
+  while (i < n) {
+    while (i < n && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+    if (i >= n) break;
+    if (line[i] == '"' || line[i] == '\'') {
+      char quote = line[i++];
+      size_t start = i;
+      while (i < n && line[i] != quote) ++i;
+      tokens.push_back(line.substr(start, i - start));
+      if (i < n && line[i] == quote) ++i;
+    } else {
+      size_t start = i;
+      while (i < n && !std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+      tokens.push_back(line.substr(start, i - start));
+    }
+  }
+  return tokens;
+}
+
+// DIK scancodes (DirectInput8)
+constexpr uint8_t kDikQ = 0x10;
+constexpr uint8_t kDikW = 0x11;
+constexpr uint8_t kDikE = 0x12;
+constexpr uint8_t kDikLCtrl = 0x1D;
+constexpr uint8_t kDikA = 0x1E;
+constexpr uint8_t kDikS = 0x1F;
+constexpr uint8_t kDikD = 0x20;
+constexpr uint8_t kDikLAlt = 0x38;
+constexpr uint8_t kDikNumpad1 = 0x4F;
+constexpr uint8_t kDikNumpad3 = 0x51;
+constexpr uint8_t kDikRCtrl = 0x9D;
+constexpr uint8_t kDikRAlt = 0xB8;
+constexpr uint8_t kDikUp = 0xC8;
+constexpr uint8_t kDikLeft = 0xCB;
+constexpr uint8_t kDikRight = 0xCD;
+constexpr uint8_t kDikDown = 0xD0;
+
+// Battle camera (default keyset). In play, the keys the default keyset gives
+// to Left / Right move the camera sideways and Numpad 1 / 3 turn it, so Q / E
+// (turn) go out as Numpad 1 / 3 and A / D (move sideways) as Left / Right.
+constexpr uint32_t kBattleRotateLeft = kScancodeKp1;
+constexpr uint32_t kBattleRotateRight = kScancodeKp3;
+constexpr uint32_t kBattleStrafeLeft = kScancodeLeft;
+constexpr uint32_t kBattleStrafeRight = kScancodeRight;
+constexpr uint8_t kDikBattleRotateLeft = kDikNumpad1;
+constexpr uint8_t kDikBattleRotateRight = kDikNumpad3;
+constexpr uint8_t kDikBattleStrafeLeft = kDikLeft;
+constexpr uint8_t kDikBattleStrafeRight = kDikRight;
+
+bool MapWasdScancode(uint32_t scancode, bool battle_strafe,
+                     uint32_t* out_scancode, uint8_t* out_bit, uint8_t* out_idx) {
+  switch (scancode) {
+    case kScancodeW: *out_scancode = kScancodeUp; *out_bit = 1u << 0; *out_idx = 0; return true;
+    case kScancodeA:
+      *out_scancode = battle_strafe ? kBattleStrafeLeft : kScancodeLeft;
+      *out_bit = 1u << 1; *out_idx = 1; return true;
+    case kScancodeS: *out_scancode = kScancodeDown; *out_bit = 1u << 2; *out_idx = 2; return true;
+    case kScancodeD:
+      *out_scancode = battle_strafe ? kBattleStrafeRight : kScancodeRight;
+      *out_bit = 1u << 3; *out_idx = 3; return true;
+    default: return false;
+  }
+}
+
+}  // namespace
+
+void InitFromEnv() {
+  g_cfg = Config{};
+  g_cfg.m2ex_mode = EnvFlag("MFMTW_M2EX_MODE");
+
+  // Extra flags (strictly off unless explicitly requested).
+  g_cfg.wasd = EnvFlag("MFMTW_WASD");
+  g_cfg.cmd_drag = EnvFlag("MFMTW_CMD_DRAG");
+  g_cfg.drag_rotate_option = EnvFlag("MFMTW_DRAG_ROTATE_OPTION");
+  g_cfg.expanded_console = EnvFlag("MFMTW_EXPANDED_CONSOLE");
+  g_cfg.fps_overlay = EnvFlag("MFMTW_FPS_OVERLAY");
+  g_cfg.fps_limit = 0;
+  if (const char* v = std::getenv("MFMTW_FPS_LIMIT"); v && *v) {
+    const int n = std::atoi(v);
+    g_cfg.fps_limit = (n >= 10 && n <= 1000) ? n : 0;
+  }
+  g_cfg.health_bars = false;
+  if (const char* v = std::getenv("MFMTW_HEALTH_BARS")) {
+    g_cfg.health_bars = (*v == '1' || *v == 'y' || *v == 'Y' || *v == 't' || *v == 'T');
+  }
+  g_cfg.owned_territory_vision = EnvFlag("MFMTW_OWNED_TERRITORY_VISION");
+  g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
+  g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
+  g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
+  g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
+  g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
+  g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
+  g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
+  {
+    const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
+    g_cfg.garrison_all = scope && std::strcmp(scope, "all") == 0;
+  }
+  g_cfg.replenish = 0;
+  if (const char* r = std::getenv("MFMTW_REPLENISH"); r && *r >= '0' && *r <= '3') {
+    g_cfg.replenish = *r - '0';
+  }
+  {
+    const char* scope = std::getenv("MFMTW_REPLENISH_SCOPE");
+    g_cfg.replenish_all = scope && std::strcmp(scope, "all") == 0;
+  }
+  g_cfg.windowed = EnvFlag("MFMTW_WINDOWED");
+  g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
+
+  if (!g_cfg.m2ex_mode) {
+    // Extras-only mode: force all M2EX-only fields strictly off.
+    g_cfg.extended_compat = false;
+    g_cfg.extended_limits = false;
+    g_cfg.extended_regions = false;
+    g_cfg.extended_factions = false;
+    g_cfg.fix_pikemen = false;
+    g_cfg.fix_two_handers = false;
+    g_cfg.fix_gunpowder = false;
+    g_cfg.improved_camera = false;
+    g_cfg.campaign_rotate_camera = false;
+    g_cfg.improved_campaign_ai = false;
+    g_cfg.improved_battle_ai = false;
+    g_cfg.universal_armour = false;
+    g_cfg.pop_on_disband = false;
+    g_cfg.easy_nightfight = false;
+    g_cfg.battle_speed_12x = false;
+    g_cfg.cmd_drag = false;
+    g_cfg.drag_rotate_option = false;
+    g_cfg.campaign_ai_xml.clear();
+    g_cfg.formations_ai_txt.clear();
+    g_cfg.pathfinding_txt.clear();
+  } else {
+    // M2EX Mode: read MFMTW_COMPAT_MODE (default true under M2EX Mode).
+    g_cfg.extended_compat = true;
+    if (const char* cm = std::getenv("MFMTW_COMPAT_MODE"); cm && *cm) {
+      const std::string lower = ToLower(cm);
+      if (lower == "standard" || lower == "0" || lower == "off" || lower == "safe") {
+        g_cfg.extended_compat = false;
+      } else if (lower == "extended" || lower == "1" || lower == "on") {
+        g_cfg.extended_compat = true;
+      }
+    }
+    // M2EX baseline defaults ON (still honoring explicit =0 or =1 overrides).
+    g_cfg.fix_pikemen = EnvFlagDefault("MFMTW_FIX_PIKEMEN", true);
+    g_cfg.fix_two_handers = EnvFlagDefault("MFMTW_FIX_TWO_HANDERS", true);
+    g_cfg.fix_gunpowder = EnvFlagDefault("MFMTW_FIX_GUNPOWDER", true);
+    g_cfg.improved_camera = EnvFlagDefault("MFMTW_IMPROVED_CAMERA", true);
+    g_cfg.campaign_rotate_camera = EnvFlagDefault("MFMTW_CAMPAIGN_ROTATE_CAMERA", true);
+    g_cfg.improved_campaign_ai = EnvFlagDefault("MFMTW_IMPROVED_CAMPAIGN_AI", true);
+    g_cfg.improved_battle_ai = EnvFlagDefault("MFMTW_IMPROVED_BATTLE_AI", true);
+    g_cfg.universal_armour = EnvFlagDefault("MFMTW_UNIVERSAL_ARMOUR", true);
+    g_cfg.pop_on_disband = EnvFlagDefault("MFMTW_POP_ON_DISBAND", false);
+    g_cfg.easy_nightfight = EnvFlagDefault("MFMTW_EASY_NIGHTFIGHT", false);
+    g_cfg.battle_speed_12x = EnvFlagDefault("MFMTW_BATTLE_SPEED_12X", true);
+    g_cfg.cmd_drag = EnvFlagDefault("MFMTW_CMD_DRAG", true);
+
+    if (const char* p = std::getenv("MFMTW_CAMPAIGN_AI_XML"); p && *p) {
+      g_cfg.campaign_ai_xml = p;
+    } else {
+      g_cfg.campaign_ai_xml.clear();
+    }
+    if (const char* p = std::getenv("MFMTW_FORMATIONS_AI_TXT"); p && *p) {
+      g_cfg.formations_ai_txt = p;
+    } else {
+      g_cfg.formations_ai_txt.clear();
+    }
+    if (const char* p = std::getenv("MFMTW_PATHFINDING_TXT"); p && *p) {
+      g_cfg.pathfinding_txt = p;
+    } else {
+      g_cfg.pathfinding_txt.clear();
+    }
+    g_cfg.extended_limits = EnvFlag("MFMTW_EXTENDED_LIMITS");
+    g_cfg.extended_regions = EnvFlag("MFMTW_EXTENDED_REGIONS");
+    g_cfg.extended_factions = EnvFlag("MFMTW_EXTENDED_FACTIONS");
+  }
+
+  std::fprintf(stderr, "qol: m2ex_mode=%s garrisons=%s (%s) replenish=%d (%s) diagnostic_log=%s\n",
+               g_cfg.m2ex_mode ? "on" : "off",
+               g_cfg.garrisons ? "on" : "off",
+               g_cfg.garrison_all ? "all factions" : "player only", g_cfg.replenish,
+               g_cfg.replenish_all ? "all factions" : "player only",
+               g_cfg.diagnostic_log ? "on" : "off");
+  std::fprintf(stderr, "qol: wasd=%s cmd_drag=%s expanded_console=%s fps_overlay=%s fps_limit=%d health_bars=%s owned_vision=%s improved_cam=%s improved_ai=%s battle_ai=%s nightfight=%s\n",
+               g_cfg.wasd ? "on" : "off",
+               g_cfg.cmd_drag ? "on" : "off",
+               g_cfg.expanded_console ? "on" : "off",
+               g_cfg.fps_overlay ? "on" : "off",
+               g_cfg.fps_limit,
+               g_cfg.health_bars ? "on" : "off",
+               g_cfg.owned_territory_vision ? "on" : "off",
+               g_cfg.improved_camera ? "on" : "off",
+               g_cfg.improved_campaign_ai ? "on" : "off",
+               g_cfg.improved_battle_ai ? "on" : "off",
+               g_cfg.easy_nightfight ? "on" : "off");
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s skip_intro=%s unlimited_men=%s\n",
+               g_cfg.campaign_rotate_camera ? "on" : "off",
+               g_cfg.universal_armour ? "on" : "off",
+               g_cfg.pop_on_disband ? "on" : "off",
+               g_cfg.no_event_cutscenes ? "on" : "off",
+               g_cfg.skip_intro_movies ? "on" : "off",
+               g_cfg.unlimited_men ? "on" : "off");
+  std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
+               g_cfg.battle_speed_12x ? "on" : "off",
+               g_cfg.clear_formation_markers ? "on" : "off",
+               g_cfg.run_by_default ? "on" : "off",
+               g_cfg.drag_rotate_option ? "option" : "control",
+               g_cfg.extended_compat ? "extended" : "standard",
+               g_cfg.extended_limits ? "on" : "off",
+               g_cfg.extended_regions ? "on" : "off",
+               g_cfg.extended_factions ? "on" : "off",
+               g_cfg.fix_pikemen ? "on" : "off",
+               g_cfg.fix_two_handers ? "on" : "off",
+               g_cfg.fix_gunpowder ? "on" : "off");
+}
+
+const Config& GetConfig() { return g_cfg; }
+
+void SetConfigForTest(const Config& cfg) { g_cfg = cfg; }
+
+void DiagLog(const char* category, const char* fmt, ...) {
+  if (!g_cfg.diagnostic_log) return;
+  static const auto start = std::chrono::steady_clock::now();
+  const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - start).count();
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  static std::mutex mu;
+  std::lock_guard<std::mutex> lock(mu);
+  std::fprintf(stderr, "[diag +%07lldms][%s] %s\n", static_cast<long long>(elapsed_ms),
+               category ? category : "general", buf);
+  std::fflush(stderr);
+}
+
+void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
+                               bool strat_camera_active, bool battle_camera_active,
+                               bool battle_fps_keyset) {
+  if (text_input_active) return;
+  if (g_cfg.campaign_rotate_camera && strat_camera_active) {
+    keys[kDikQ] = 0;
+    keys[kDikE] = 0;
+  }
+  const bool ctrl = (keys[kDikLCtrl] & 0x80) != 0 || (keys[kDikRCtrl] & 0x80) != 0;
+  const bool alt = (keys[kDikLAlt] & 0x80) != 0 || (keys[kDikRAlt] & 0x80) != 0;
+  if (ctrl || alt) return;
+
+  const bool in_battle = battle_camera_active && !strat_camera_active;
+  if (in_battle && battle_fps_keyset) return;
+
+  auto remap = [&](uint8_t src, uint8_t dst) {
+    if (keys[src] & 0x80) {
+      keys[dst] |= 0x80;
+      keys[src] = 0;
+    }
+  };
+  // Q / E turn the battle camera, A / D move it sideways (see kBattleRotateLeft).
+  if (in_battle && (g_cfg.m2ex_mode || g_cfg.wasd)) {
+    remap(kDikQ, kDikBattleRotateLeft);
+    remap(kDikE, kDikBattleRotateRight);
+  }
+  if (!g_cfg.wasd) return;
+  remap(kDikW, kDikUp);
+  remap(kDikS, kDikDown);
+  remap(kDikA, in_battle ? kDikBattleStrafeLeft : kDikLeft);
+  remap(kDikD, in_battle ? kDikBattleStrafeRight : kDikRight);
+}
+
+bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
+                         bool wasd_enabled, bool cmd_drag_enabled,
+                         bool campaign_rotate_enabled, bool text_input_active,
+                         bool option_rotates, bool m2ex_mode) {
+  // With Control rotating (the default), physical Control and Option swap for
+  // the guest so Option does the game's Control actions. With Option rotating,
+  // both keys reach the game unchanged.
+  const bool swap_ctrl_alt = cmd_drag_enabled && !option_rotates;
+  switch (ev.kind) {
+    case EventKind::FocusLost: {
+      const bool cancel = (state.battle_drag_mode != FormationDragMode::None) ||
+                          state.battle_drag_cancel_pending;
+      state = {};
+      state.battle_drag_cancel_pending = cancel;
+      break;
+    }
+    case EventKind::KeyDown:
+    case EventKind::KeyUp: {
+      const bool down = (ev.kind == EventKind::KeyDown);
+      if (ev.scancode == kScancodeLCtrl) {
+        state.ctrl_left_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeLAlt;
+      } else if (ev.scancode == kScancodeRCtrl) {
+        state.ctrl_right_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeRAlt;
+      } else if (ev.scancode == kScancodeLAlt) {
+        state.alt_left_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeLCtrl;
+      } else if (ev.scancode == kScancodeRAlt) {
+        state.alt_right_down = down;
+        if (swap_ctrl_alt) ev.scancode = kScancodeRCtrl;
+      } else if (ev.scancode == kScancodeLGui) {
+        state.cmd_left_down = down;
+        if (cmd_drag_enabled) return true;
+      } else if (ev.scancode == kScancodeRGui) {
+        state.cmd_right_down = down;
+        if (cmd_drag_enabled) return true;
+      } else if (down && ev.scancode == kScancodeEscape &&
+                 state.battle_drag_mode != FormationDragMode::None) {
+        state.battle_drag_mode = FormationDragMode::None;
+        state.battle_drag_release_pending = false;
+        state.battle_drag_cancel_pending = true;
+        return true;
+      } else if (ev.scancode == kScancodeQ &&
+                 ((campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) ||
+                  (!down && state.strat_q_down))) {
+        state.strat_q_down = down;
+        return true;
+      } else if (ev.scancode == kScancodeE &&
+                 ((campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) ||
+                  (!down && state.strat_e_down))) {
+        state.strat_e_down = down;
+        return true;
+      } else if (down && ev.scancode == kScancodeHome &&
+                 campaign_rotate_enabled && ev.strat_camera_active && !text_input_active) {
+        state.strat_reset_yaw = true;
+        return true;
+      } else if (ev.scancode == kScancodeQ || ev.scancode == kScancodeE) {
+        // Battle camera (non-FPS keyset): Q / E are sent as the keys that turn it.
+        const bool is_q = ev.scancode == kScancodeQ;
+        const uint8_t bit = is_q ? 1u : 2u;
+        const uint32_t arrow = is_q ? kBattleRotateLeft : kBattleRotateRight;
+        if (down) {
+          if ((m2ex_mode || wasd_enabled) &&
+              ev.battle_camera_active && !ev.strat_camera_active && !ev.battle_fps_keyset &&
+              !text_input_active && !state.ctrl_down() && !state.alt_down() && !state.cmd_down()) {
+            state.battle_qe_mask |= bit;
+            ev.scancode = arrow;
+          }
+        } else if (state.battle_qe_mask & bit) {
+          state.battle_qe_mask &= static_cast<uint8_t>(~bit);
+          ev.scancode = arrow;
+        }
+      } else {
+        uint32_t mapped = 0;
+        uint8_t bit = 0;
+        uint8_t idx = 0;
+        const bool in_battle = ev.battle_camera_active && !ev.strat_camera_active;
+        if (MapWasdScancode(ev.scancode, in_battle, &mapped, &bit, &idx)) {
+          if (down) {
+            if (wasd_enabled && !(in_battle && ev.battle_fps_keyset) && !text_input_active &&
+                !state.ctrl_down() && !state.alt_down() && !state.cmd_down()) {
+              state.wasd_remapped_mask |= bit;
+              state.wasd_remapped_scancode[idx] = mapped;
+              ev.scancode = mapped;
+            }
+          } else {
+            if (state.wasd_remapped_mask & bit) {
+              state.wasd_remapped_mask &= static_cast<uint8_t>(~bit);
+              ev.scancode = state.wasd_remapped_scancode[idx] ? state.wasd_remapped_scancode[idx]
+                                                              : mapped;
+              state.wasd_remapped_scancode[idx] = 0;
+            }
+          }
+        }
+      }
+      break;
+    }
+    case EventKind::MouseButtonDown:
+      if (ev.has_button_modifiers) {
+        if (!ev.mod_cmd) state.cmd_left_down = state.cmd_right_down = false;
+        if (!ev.mod_ctrl) state.ctrl_left_down = state.ctrl_right_down = false;
+        if (!ev.mod_alt) state.alt_left_down = state.alt_right_down = false;
+        // A new physical press cannot belong to the previous gesture.
+        // Never eat its release as the end of an abandoned drag.
+        if (ev.button == kMouseButtonLeft && state.battle_drag_mode != FormationDragMode::None &&
+            !ev.mod_cmd && !(option_rotates ? ev.mod_alt : ev.mod_ctrl)) {
+          state.battle_drag_mode = FormationDragMode::None;
+          state.battle_drag_cancel_pending = true;
+          state.battle_drag_release_pending = false;
+          state.battle_drag_rot_dx = 0;
+        }
+      }
+      if (cmd_drag_enabled && ev.button == kMouseButtonLeft &&
+          !text_input_active && ev.can_start_battle_drag) {
+        if (state.cmd_down() || ev.mod_cmd) {
+          state.battle_drag_mode = FormationDragMode::Translate;
+          state.battle_drag_release_pending = false;
+          state.battle_drag_cancel_pending = false;
+          state.battle_drag_shift = ev.mod_shift;
+          state.battle_drag_rot_dx = 0.0f;
+          return true;
+        }
+        if (state.rotate_mod_down(option_rotates) ||
+            (option_rotates ? ev.mod_alt : ev.mod_ctrl)) {
+          state.battle_drag_mode = FormationDragMode::Rotate;
+          state.battle_drag_release_pending = false;
+          state.battle_drag_cancel_pending = false;
+          state.battle_drag_shift = ev.mod_shift;
+          state.battle_drag_rot_dx = 0.0f;
+          return true;
+        }
+      }
+      if (ev.button == kMouseButtonRight &&
+          state.battle_drag_mode != FormationDragMode::None &&
+          !state.battle_drag_release_pending) {
+        state.battle_drag_mode = FormationDragMode::None;
+        state.battle_drag_release_pending = false;
+        state.battle_drag_cancel_pending = true;
+        return true;
+      }
+      if (campaign_rotate_enabled && ev.button == kMouseButtonMiddle &&
+          ev.strat_camera_active && !text_input_active) {
+        state.strat_mmb_down = true;
+        return true;
+      }
+      break;
+    case EventKind::MouseButtonUp:
+      if (state.battle_drag_mode != FormationDragMode::None &&
+          ev.button == kMouseButtonLeft) {
+        state.battle_drag_release_pending = true;
+        state.battle_drag_shift = ev.mod_shift;
+        return true;
+      }
+      if (state.strat_mmb_down && ev.button == kMouseButtonMiddle) {
+        state.strat_mmb_down = false;
+        return true;
+      }
+      break;
+    case EventKind::MouseMotion:
+      if (state.battle_drag_mode != FormationDragMode::None) {
+        ev.state &= ~kMouseMaskLeft;
+        if (state.battle_drag_mode == FormationDragMode::Translate &&
+            (state.rotate_mod_down(option_rotates) ||
+             (option_rotates ? ev.mod_alt : ev.mod_ctrl))) {
+          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel);
+        }
+      }
+      if (state.strat_mmb_down) {
+        state.strat_mmb_dx += static_cast<float>(ev.motion_xrel);
+        return true;
+      }
+      break;
+    case EventKind::TextInput:
+      // WASD turned into arrows must not also type w/a/s/d (WM_CHAR).
+      if (wasd_enabled && !text_input_active && state.wasd_remapped_mask != 0 &&
+          (ev.text_char == 'w' || ev.text_char == 'a' || ev.text_char == 's' ||
+           ev.text_char == 'd' || ev.text_char == 'W' || ev.text_char == 'A' ||
+           ev.text_char == 'S' || ev.text_char == 'D'))
+        return true;
+      if (campaign_rotate_enabled && ev.strat_camera_active && !text_input_active &&
+          (ev.text_char == 'q' || ev.text_char == 'Q' ||
+           ev.text_char == 'e' || ev.text_char == 'E'))
+        return true;
+      // Q / E turned into battle camera rotation must not also type q / e.
+      if (!text_input_active &&
+          (((state.battle_qe_mask & 1u) && (ev.text_char == 'q' || ev.text_char == 'Q')) ||
+           ((state.battle_qe_mask & 2u) && (ev.text_char == 'e' || ev.text_char == 'E'))))
+        return true;
+      break;
+    case EventKind::Other:
+      break;
+  }
+  return false;
+}
+
+float ExtendedBattleSpeedRequest(float requested, float current, bool paused) {
+  if (!paused && requested == kStockMaxBattleSpeed &&
+      current >= kStockMaxBattleSpeed - 1e-3f)
+    return kExtendedMaxBattleSpeed;
+  return std::clamp(requested, 0.0f, kExtendedMaxBattleSpeed);
+}
+
+float ExtendedBattleSpeedAccel(float current_speed, bool paused, bool fine_step) {
+  const float effective = paused ? 0.0f : std::max(current_speed, 0.0f);
+  if (fine_step) {
+    return std::clamp(effective + kBattleSpeedFineStep, kBattleSpeedFineStep,
+                      kExtendedMaxBattleSpeed);
+  }
+  static constexpr float kPresets[] = {0.0f, 0.5f, 1.0f, 2.0f, 4.0f, 6.0f, 8.0f, 10.0f, 12.0f};
+  for (float p : kPresets) {
+    if (p > effective + 0.01f) return p;
+  }
+  return kExtendedMaxBattleSpeed;
+}
+
+float ExtendedBattleSpeedDecel(float current_speed, bool paused, bool fine_step) {
+  if (paused) return 0.0f;
+  if (fine_step) {
+    const float next = current_speed - kBattleSpeedFineStep;
+    return (next < 0.05f) ? 0.0f : std::clamp(next, 0.0f, kExtendedMaxBattleSpeed);
+  }
+  static constexpr float kPresetsDesc[] = {12.0f, 10.0f, 8.0f, 6.0f, 4.0f, 2.0f, 1.0f, 0.5f, 0.0f};
+  for (float p : kPresetsDesc) {
+    if (p < current_speed - 0.01f) return p;
+  }
+  return 0.0f;
+}
+
+namespace {
+
+std::string Quote(const std::string& name) {
+  return name.find(' ') == std::string::npos ? name : "\"" + name + "\"";
+}
+
+const char* StanceForCommand(const std::string& cmd) {
+  if (cmd == "force_ally" || cmd == "make_alliance") return "allied";
+  if (cmd == "force_peace" || cmd == "make_peace") return "neutral";
+  if (cmd == "force_war" || cmd == "declare_war") return "war";
+  return nullptr;
+}
+
+}  // namespace
+
+ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline) {
+  using K = ParsedExtraCommand::Kind;
+  ParsedExtraCommand out;
+  const std::vector<std::string> toks = TokenizeCommand(cmdline);
+  if (toks.empty()) return out;
+
+  const std::string cmd = ToLower(toks[0]);
+  constexpr int64_t kMaxAmount = 2000000000LL;
+
+  // Names with spaces (settlements) as the rest of the line.
+  auto rest_of_line = [&](size_t from) {
+    std::string s;
+    for (size_t i = from; i < toks.size(); ++i) {
+      if (!s.empty()) s += ' ';
+      s += toks[i];
+    }
+    return s;
+  };
+  auto parse_opt_faction = [&](K kind, const char* usage) {
+    out.kind = kind;
+    if (toks.size() == 1) {
+      out.valid = true;
+    } else if (toks.size() == 2) {
+      out.target = toks[1];
+      out.valid = true;
+    } else {
+      out.error = usage;
+    }
+    return out;
+  };
+  auto parse_settlement = [&](K kind, const char* usage) {
+    out.kind = kind;
+    if (toks.size() < 2) {
+      out.error = usage;
+      return out;
+    }
+    out.target = rest_of_line(1);
+    out.valid = true;
+    return out;
+  };
+  auto forward = [&](std::string vanilla) {
+    out.kind = K::ForwardVanilla;
+    out.vanilla = std::move(vanilla);
+    out.valid = true;
+    return out;
+  };
+
+  if (cmd == "garrison_info")
+    return parse_settlement(K::GarrisonInfo, "err: usage: garrison_info <settlement>");
+
+  if (cmd == "extra_help" || cmd == "mfmtw_help") {
+    out.kind = K::Help;
+    out.valid = true;
+    return out;
+  }
+
+  if (cmd == "add_money" || cmd == "set_money") {
+    const bool is_set = (cmd == "set_money");
+    out.kind = is_set ? K::SetMoney : K::AddMoney;
+    if (toks.size() == 2 || toks.size() == 3) {
+      int64_t val = 0;
+      if (!ParseInt64(toks.back(), &val)) {
+        out.error = "err: invalid amount (expected integer)";
+        return out;
+      }
+      if (toks.size() == 3) out.target = toks[1];
+      out.amount = std::clamp(val, -kMaxAmount, kMaxAmount);
+      out.valid = true;
+      return out;
+    }
+    out.error = is_set ? "err: usage: set_money [faction] <amount>"
+                       : "err: usage: add_money [faction] <amount>";
+    return out;
+  }
+
+  if (cmd == "add_population" || cmd == "add_pop") {
+    out.kind = K::AddPopulation;
+    if (toks.size() >= 3) {
+      int64_t val = 0;
+      if (!ParseInt64(toks.back(), &val)) {
+        out.error = "err: invalid population amount (expected integer)";
+        return out;
+      }
+      std::string settlement;
+      for (size_t i = 1; i + 1 < toks.size(); ++i) {
+        if (!settlement.empty()) settlement += ' ';
+        settlement += toks[i];
+      }
+      out.target = std::move(settlement);
+      out.amount = std::clamp(val, -kMaxAmount, kMaxAmount);
+      out.valid = true;
+      return out;
+    }
+    out.error = "err: usage: add_population <settlement> <amount>";
+    return out;
+  }
+
+  if (cmd == "remove_unit_caps" || cmd == "refill_pools")
+    return parse_opt_faction(K::RemoveUnitCaps, "err: usage: refill_pools [faction]");
+  if (cmd == "finish_all_buildings" || cmd == "process_all_cq")
+    return parse_opt_faction(K::FinishAllBuildings, "err: usage: finish_all_buildings [faction]");
+  if (cmd == "finish_all_recruitment" || cmd == "process_all_rq")
+    return parse_opt_faction(K::FinishAllRecruitment,
+                             "err: usage: finish_all_recruitment [faction]");
+  if (cmd == "refill_mp" || cmd == "reset_all_mp")
+    return parse_opt_faction(K::RefillMp, "err: usage: refill_mp [faction]");
+  if (cmd == "unlimited_movement" || cmd == "infinite_mp") {
+    out.kind = K::UnlimitedMovement;
+    out.target = toks.size() > 1 ? ToLower(toks[1]) : "on";
+    out.valid = toks.size() <= 2 && (out.target == "on" || out.target == "off");
+    if (!out.valid) out.error = "err: usage: unlimited_movement [on|off]";
+    return out;
+  }
+  if (cmd == "movement_status") {
+    out.kind = K::MovementStatus;
+    out.valid = toks.size() == 1;
+    if (!out.valid) out.error = "err: usage: movement_status";
+    return out;
+  }
+  if (cmd == "max_population")
+    return parse_opt_faction(K::MaxPopulation, "err: usage: max_population [faction]");
+  if (cmd == "peace_all" || cmd == "ally_all" || cmd == "war_all") {
+    parse_opt_faction(K::StanceAll, "err: usage: peace_all | ally_all | war_all [faction]");
+    out.stance = cmd == "peace_all" ? "neutral" : cmd == "ally_all" ? "allied" : "war";
+    return out;
+  }
+  if (cmd == "list_factions") {
+    out.kind = K::ListFactions;
+    out.valid = true;
+    return out;
+  }
+  if (cmd == "build_all" || cmd == "finish_buildings" || cmd == "finish_cq")
+    return parse_settlement(K::FinishBuildings, "err: usage: build_all <settlement>");
+  if (cmd == "recruit_all" || cmd == "finish_recruitment" || cmd == "finish_rq")
+    return parse_settlement(K::FinishRecruitment, "err: usage: recruit_all <settlement>");
+  if (cmd == "finish_queues")
+    return parse_settlement(K::FinishQueues, "err: usage: finish_queues <settlement>");
+  if (cmd == "annex") {
+    if (toks.size() < 2) {
+      out.kind = K::ForwardVanilla;
+      out.error = "err: usage: annex <settlement> (it becomes yours)";
+      return out;
+    }
+    return forward("capture_settlement " + Quote(rest_of_line(1)));
+  }
+  if (cmd == "reveal_map") return forward("toggle_fow");
+  if (cmd == "master_spies") return forward("toggle_perfect_spy");
+  if (cmd == "fast_ai") {
+    const std::string mult = toks.size() > 1 ? toks[1] : "64";
+    return forward("ai_turn_speed " + mult);
+  }
+  if (cmd == "yesman") {
+    out.kind = K::Yesman;
+    const std::string arg = toks.size() > 1 ? ToLower(toks[1]) : "on";
+    const bool off = arg == "off" || arg == "0" || arg == "false" || arg == "no";
+    out.vanilla = off ? "force_diplomacy off" : "force_diplomacy accept";
+    out.valid = true;
+    return out;
+  }
+  if (const char* stance = StanceForCommand(cmd)) {
+    out.kind = K::Diplomacy;
+    out.stance = stance;
+    if (toks.size() == 2 || toks.size() == 3) {
+      out.target = toks[1];
+      if (toks.size() == 3) out.target2 = toks[2];
+      out.valid = true;
+    } else {
+      out.error = "err: usage: " + cmd + " <faction> [other_faction] (default: you)";
+    }
+    return out;
+  }
+
+  return out;
+}
+
+const std::vector<std::string>& ExtraHelpLines() {
+  static const std::vector<std::string> lines = {
+      "-- Ironcrown Feral: expanded console --",
+      "Treasury: add_money [faction] <amt> | set_money [faction] <amt> (no 40k cap)",
+      "Settlements: build_all <sett> | recruit_all <sett> | finish_queues <sett>",
+      "Realm-wide: finish_all_buildings [faction] | finish_all_recruitment [faction]",
+      "People: add_population <sett> <amt> | max_population [faction] | refill_pools [faction]",
+      "Movement: refill_mp [faction] | unlimited_movement [on|off] | movement_status",
+      "Diplomacy: force_ally | force_peace | force_war <faction> [other]",
+      "Diplomacy: ally_all | peace_all | war_all [faction] | yesman [on|off]",
+      "Conquest: annex <settlement> (it becomes yours)",
+      "World: reveal_map | master_spies | fast_ai [x] | list_factions",
+      "Garrisons: garrison_info <sett> (its free garrison: units now / planned)",
+      "Names with spaces: use quotes. Up / Down: earlier commands (the game's own history).",
+  };
+  return lines;
+}
+
+std::vector<std::string> ParseFactionNames(const std::string& text) {
+  std::vector<std::string> names;
+  std::istringstream in(text);
+  std::string line;
+  while (std::getline(in, line)) {
+    const size_t semi = line.find(';');
+    if (semi != std::string::npos) line.resize(semi);
+    std::istringstream ls(line);
+    std::string key, name;
+    if (!(ls >> key) || key != "faction" || !(ls >> name)) continue;
+    while (!name.empty() && (name.back() == ',' || name.back() == '\r')) name.pop_back();
+    if (name.empty() || name == "slave") continue;
+    if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+  }
+  return names;
+}
+
+namespace {
+std::vector<std::string> g_factions;
+}  // namespace
+
+void SetFactionNames(std::vector<std::string> names) { g_factions = std::move(names); }
+const std::vector<std::string>& FactionNames() { return g_factions; }
+
+void LoadFactionNames(const std::string& install_dir, const std::vector<std::string>& game_args) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  // The launcher names the real mod folder; the game sees it through a link
+  // in the runtime's own install folder, not in the game install.
+  if (const char* mod = std::getenv("MFMTW_MOD_DIR"); mod && *mod)
+    candidates.push_back(fs::path(mod) / "data/descr_sm_factions.txt");
+  std::vector<fs::path> roots = {fs::path(install_dir)};
+  if (const char* home = std::getenv("HOME"))
+    roots.push_back(fs::path(home) / "Library/Application Support/ironcrown-feral/staged-mods");
+  for (const std::string& a : game_args) {
+    std::string rel;
+    if (a.rfind("@", 0) == 0) {
+      rel = a.substr(1);
+      const size_t slash = rel.find_last_of("/\\");
+      rel = slash == std::string::npos ? "" : rel.substr(0, slash);
+    } else if (a.rfind("--features.mod=", 0) == 0) {
+      rel = a.substr(std::strlen("--features.mod="));
+    }
+    std::replace(rel.begin(), rel.end(), '\\', '/');
+    if (!rel.empty())
+      for (const fs::path& r : roots) candidates.push_back(r / rel / "data/descr_sm_factions.txt");
+  }
+  candidates.push_back(fs::path(install_dir) / "data/descr_sm_factions.txt");
+  for (const fs::path& p : candidates) {
+    std::ifstream f(p);
+    if (!f) continue;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    auto names = ParseFactionNames(ss.str());
+    if (names.empty()) continue;
+    std::fprintf(stderr, "qol: %zu factions from %s\n", names.size(), p.c_str());
+    SetFactionNames(std::move(names));
+    return;
+  }
+  std::fprintf(stderr, "qol: no descr_sm_factions.txt found; *_all diplomacy commands disabled\n");
+}
+
+void ClickRescue::NoteCocoa(const ClickEdge& edge) {
+  ButtonQueue& q = queues_[edge.button == ClickButton::Right ? 1 : 0];
+  if (q.pending.size() >= kMaxPending) q.pending.erase(q.pending.begin());
+  q.pending.push_back(edge);
+  q.pending.back().ticks = 0;
+}
+
+void ClickRescue::MarkRescued(ButtonQueue& q, const ClickEdge& e, uint64_t now_ms) {
+  if (e.down) ++q.suppress_down; else ++q.suppress_up;
+  q.suppress_until = now_ms + kSuppressMs;
+}
+
+bool ClickRescue::OnCoreMessage(ClickButton button, bool down, uint64_t now_ms,
+                                std::vector<ClickEdge>* deliver_first) {
+  ButtonQueue& q = queues_[button == ClickButton::Right ? 1 : 0];
+  size_t match = q.pending.size();
+  for (size_t i = 0; i < q.pending.size(); ++i) {
+    if (q.pending[i].down == down) { match = i; break; }
+  }
+  if (match < q.pending.size()) {
+    for (size_t i = 0; i < match; ++i) {
+      if (deliver_first) deliver_first->push_back(q.pending[i]);
+      MarkRescued(q, q.pending[i], now_ms);
+    }
+    q.pending.erase(q.pending.begin(), q.pending.begin() + static_cast<long>(match) + 1);
+    return true;
+  }
+  if (now_ms > q.suppress_until) q.suppress_down = q.suppress_up = 0;
+  uint32_t& sup = down ? q.suppress_down : q.suppress_up;
+  if (sup > 0) {
+    --sup;
+    return false;
+  }
+  return true;
+}
+
+void ClickRescue::Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver) {
+  for (ButtonQueue& q : queues_) {
+    for (auto& e : q.pending) ++e.ticks;
+    size_t n = 0;
+    while (n < q.pending.size() && q.pending[n].ticks >= 2 &&
+           now_ms >= q.pending[n].t_ms + kRescueDelayMs) {
+      if (deliver) deliver->push_back(q.pending[n]);
+      MarkRescued(q, q.pending[n], now_ms);
+      ++n;
+    }
+    q.pending.erase(q.pending.begin(), q.pending.begin() + static_cast<long>(n));
+  }
+}
+
+void ClickRescue::Reset() {
+  for (ButtonQueue& q : queues_) {
+    q.pending.clear();
+    q.suppress_down = q.suppress_up = 0;
+    q.suppress_until = 0;
+  }
+}
+
+float ComputeRmbDragThresholdSq(float logical_px, float backing_scale) {
+  const float px = (logical_px >= 10.0f) ? std::min(logical_px, 200.0f) : 10.0f;
+  const float scale = (backing_scale >= 1.0f) ? std::min(backing_scale, 4.0f) : 1.0f;
+  const float scaled = px * scale;
+  return scaled * scaled;
+}
+
+int32_t ComputeStratOverlayZBias(float zoom_dist, int32_t near_bias, int32_t far_bias) {
+  const float t = std::clamp((zoom_dist - 0.20f) / 1.60f, 0.0f, 1.0f);
+  const int32_t clamped_near = std::max<int32_t>(near_bias, 2);
+  const int32_t clamped_far = std::max<int32_t>(far_bias, 2);
+  const float blended =
+      static_cast<float>(clamped_near) * (1.0f - t) + static_cast<float>(clamped_far) * t;
+  return std::max<int32_t>(2, static_cast<int32_t>(blended));
+}
+
+StratCullingRadii ComputeStratCullingRadii(int32_t hw_far, int32_t hw_near,
+                                           int32_t d_far, int32_t d_near,
+                                           bool improved_camera, bool rotate_camera) {
+  if (rotate_camera) {
+    // 62 covers the 16:9 rotated corner (57.9) at zoom=1.80f with margin and
+    // keeps 2*62+1 = 125 <= 128 for the 128x128 shroud texture.
+    const int32_t min_r = improved_camera ? 62 : 54;
+    const int32_t r = std::clamp(std::max({hw_far, hw_near, d_far, d_near, min_r}), 1, 255);
+    return {r, r, r, r, 2 * r + 2, 2 * r + 2};
+  }
+  if (improved_camera) {
+    const int32_t wf = std::clamp(std::max(hw_far, 55), 1, 255);
+    const int32_t wn = std::clamp(std::max(hw_near, 46), 1, 255);
+    const int32_t df = std::clamp(std::max(d_far, 33), 1, 255);
+    const int32_t dn = std::clamp(std::max(d_near, 29), 1, 255);
+    return {wf, wn, df, dn, 2 * wf + 2, df + dn + 2};
+  }
+  return {hw_far, hw_near, d_far, d_near, 2 * hw_far + 2, d_far + d_near + 2};
+}
+
+void ComputeRotatedFormationFrontLeft(float anchor_x, float anchor_z,
+                                      float off_x, float off_z,
+                                      uint16_t heading,
+                                      float* out_x, float* out_z) {
+  if (!out_x || !out_z) return;
+  constexpr float kTwoPiOver65536 = 6.28318530717958647692f / 65536.0f;
+  const float rad = static_cast<float>(heading) * kTwoPiOver65536;
+  const float s = std::sin(rad);
+  const float c = std::cos(rad);
+  *out_x = anchor_x + off_x * c + off_z * s;
+  *out_z = anchor_z - off_x * s + off_z * c;
+}
+
+void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float height) {
+  if (!eye || !look || !(height < 3.0f)) return;
+  const float dx = look[0] - eye[0];
+  const float dz = look[2] - eye[2];
+  const float horiz_dist = std::hypot(dx, dz);
+  if (!(horiz_dist >= 0.05f)) return;
+  const float max_look_y = eye[1] - horiz_dist * 0.08f;
+  if (look[1] > max_look_y) look[1] = max_look_y;
+}
+
+}  // namespace mfmtw::qol

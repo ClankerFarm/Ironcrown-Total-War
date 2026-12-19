@@ -1,0 +1,337 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace mfmtw::qol {
+
+struct Config {
+  bool m2ex_mode = false;      // MFMTW_M2EX_MODE: master gate for all M2EX patches & engine hooks
+  bool wasd = false;
+  bool cmd_drag = false;
+  // MFMTW_DRAG_ROTATE_OPTION: Option (Alt) is the formation rotate modifier and
+  // Control stays the game's normal Control; otherwise Control rotates and
+  // Option takes over the game's Control actions.
+  bool drag_rotate_option = false;
+  bool expanded_console = false;
+  bool fps_overlay = false;
+  int fps_limit = 0;           // MFMTW_FPS_LIMIT: frame rate cap (0 = off/uncapped, else 30/60/120)
+  bool health_bars = false;    // MFMTW_HEALTH_BARS=1 turns on unit card health bars
+  bool owned_territory_vision = false;
+  bool improved_camera = false;
+  bool improved_campaign_ai = false;
+  std::string campaign_ai_xml;
+  bool improved_battle_ai = false;
+  std::string formations_ai_txt;
+  std::string pathfinding_txt;
+  bool easy_nightfight = false;
+  bool campaign_rotate_camera = false;
+  bool universal_armour = false;
+  bool pop_on_disband = false;
+  bool no_event_cutscenes = false;
+  bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
+  bool unlimited_men = false;
+  bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
+  bool clear_formation_markers = false;  // MFMTW_CLEAR_FORMATION_MARKERS: solid bright non-flickering Spacebar/drag markers
+  bool run_by_default = false;    // MFMTW_RUN_DEFAULT: battle move orders run (hold Ctrl to walk)
+  bool garrisons = false;      // MFMTW_GARRISONS: automatic settlement garrisons
+  bool garrison_all = false;   // MFMTW_GARRISON_SCOPE=all: every faction, not just the player
+  int replenish = 0;           // MFMTW_REPLENISH: 0 off, 1 slow, 2 normal, 3 fast
+  bool replenish_all = false;  // MFMTW_REPLENISH_SCOPE=all
+  bool diagnostic_log = false; // MFMTW_DIAGNOSTIC_LOG: verbose structured diagnostics for issue reports
+  bool extended_compat = false; // MFMTW_COMPAT_MODE=standard disables binary limit extenders
+  bool extended_limits = false;// MFMTW_EXTENDED_LIMITS: Phase 5A 64-bit database limit extenders
+  bool extended_regions = false; // MFMTW_EXTENDED_REGIONS: Phase 5B >199 regions (512)
+  bool extended_factions = false;// MFMTW_EXTENDED_FACTIONS: Phase 5B >31 factions (64)
+  bool fix_pikemen = false;    // MFMTW_FIX_PIKEMEN=0 disables pikemen secondary/rank fix (under M2EX Mode)
+  bool fix_two_handers = false; // MFMTW_FIX_TWO_HANDERS=0 disables two-handed melee fix (under M2EX Mode)
+  bool fix_gunpowder = false;  // MFMTW_FIX_GUNPOWDER=0 disables fire-by-rank/aim fix (under M2EX Mode)
+  bool windowed = false;       // MFMTW_WINDOWED: free mouse cursor outside game window
+};
+
+void InitFromEnv();
+const Config& GetConfig();
+void SetConfigForTest(const Config& cfg);
+
+// Emits a timestamped [diag +<ms>ms][<category>] line to stderr and flushes
+// immediately when MFMTW_DIAGNOSTIC_LOG=1 is active. Safe no-op otherwise.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
+void DiagLog(const char* category, const char* fmt, ...);
+
+// Filters a 256-byte DirectInput8 keyboard state buffer (DIK_* scancodes).
+// Kept as a safety net; primary WASD remapping happens in TransformInputEvent
+// so both Win32 (hotkeys like Diplomacy 'D') and DirectInput8 see arrow keys.
+// battle_camera_active: a battle is on screen; Q/E then rotate its camera
+// (they are sent as the Left/Right rot_l/rot_r keys of the default keyset),
+// while A/D strafe via Numpad 1/3 unless the FPS keyset is active.
+void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
+                               bool strat_camera_active = false,
+                               bool battle_camera_active = false,
+                               bool battle_fps_keyset = false);
+
+// Lightweight, SDL-header-free representation of the subset of SDL_Event
+// fields used by input QoL transformation so unit tests run without SDL3.
+enum class EventKind : uint8_t {
+  Other = 0,
+  FocusLost,
+  KeyDown,
+  KeyUp,
+  MouseButtonDown,
+  MouseButtonUp,
+  MouseMotion,
+  TextInput,
+};
+
+struct InputEvent {
+  EventKind kind = EventKind::Other;
+  uint32_t scancode = 0;  // SDL_Scancode
+  uint32_t keycode = 0;   // SDL_Keycode
+  uint8_t button = 0;     // 1 = left, 2 = middle, 3 = right
+  uint32_t state = 0;     // SDL_MouseButtonFlags bitmask (bit 0 = L, bit 2 = R)
+  uint32_t text_char = 0; // TextInput: the character, if the text is exactly one ASCII one
+  int32_t motion_xrel = 0;
+  // Modifier state the host reports at the time of the event (SDL_GetModState):
+  // reliable even when a modifier's own key event was missed (focus changes).
+  // Cocoa mouse buttons carry authoritative modifier flags even after
+  // a lost key-up. Other event providers can use the tracked keys.
+  bool has_button_modifiers = false;
+  bool mod_cmd = false;
+  bool mod_ctrl = false;
+  bool mod_alt = false;
+  bool mod_shift = false;
+  // Context flags supplied by the runtime bridge:
+  bool can_start_battle_drag = false;
+  bool strat_camera_active = false;
+  bool battle_camera_active = false;
+  bool battle_fps_keyset = false;
+};
+
+// SDL3 scancode/button constants used by TransformInputEvent (verified via static_assert).
+inline constexpr uint32_t kScancodeA = 4;
+inline constexpr uint32_t kScancodeD = 7;
+inline constexpr uint32_t kScancodeE = 8;
+inline constexpr uint32_t kScancodeQ = 20;
+inline constexpr uint32_t kScancodeS = 22;
+inline constexpr uint32_t kScancodeW = 26;
+inline constexpr uint32_t kScancodeEscape = 41;
+inline constexpr uint32_t kScancodeHome = 74;
+inline constexpr uint32_t kScancodeRight = 79;
+inline constexpr uint32_t kScancodeLeft = 80;
+inline constexpr uint32_t kScancodeDown = 81;
+inline constexpr uint32_t kScancodeUp = 82;
+inline constexpr uint32_t kScancodeKp1 = 89;
+inline constexpr uint32_t kScancodeKp3 = 91;
+inline constexpr uint32_t kScancodeLCtrl = 224;
+inline constexpr uint32_t kScancodeLAlt = 226;
+inline constexpr uint32_t kScancodeLGui = 227;
+inline constexpr uint32_t kScancodeRCtrl = 228;
+inline constexpr uint32_t kScancodeRAlt = 230;
+inline constexpr uint32_t kScancodeRGui = 231;
+
+inline constexpr uint8_t kMouseButtonLeft = 1;
+inline constexpr uint8_t kMouseButtonMiddle = 2;
+inline constexpr uint8_t kMouseButtonRight = 3;
+inline constexpr uint32_t kMouseMaskLeft = 1u << 0;
+inline constexpr uint32_t kMouseMaskRight = 1u << 2;
+
+enum class FormationDragMode : uint8_t {
+  None = 0,
+  Translate = 1,
+  Rotate = 2,
+};
+
+struct InputFilterState {
+  bool ctrl_left_down = false;
+  bool ctrl_right_down = false;
+  bool alt_left_down = false;
+  bool alt_right_down = false;
+  bool cmd_left_down = false;
+  bool cmd_right_down = false;
+
+  FormationDragMode battle_drag_mode = FormationDragMode::None;
+  bool battle_drag_release_pending = false;
+  bool battle_drag_cancel_pending = false;
+  bool battle_drag_shift = false;
+  float battle_drag_rot_dx = 0.0f;
+
+  bool strat_q_down = false;
+  bool strat_e_down = false;
+  bool strat_mmb_down = false;
+  float strat_mmb_dx = 0.0f;
+  bool strat_reset_yaw = false;
+
+  uint8_t wasd_remapped_mask = 0;  // bit 0=W, 1=A, 2=S, 3=D
+  uint32_t wasd_remapped_scancode[4] = {};  // exact scancode emitted on key-down for stuck-free key-up
+  uint8_t battle_qe_mask = 0;      // bit 0=Q, 1=E sent as Left/Right (battle camera rotate)
+
+  bool ctrl_down() const { return ctrl_left_down || ctrl_right_down; }
+  bool alt_down() const { return alt_left_down || alt_right_down; }
+  bool cmd_down() const { return cmd_left_down || cmd_right_down; }
+  // The physical modifier that rotates formations: Option when
+  // option_rotates, otherwise Control.
+  bool rotate_mod_down(bool option_rotates) const {
+    return option_rotates ? alt_down() : ctrl_down();
+  }
+};
+
+// Transforms WASD -> Arrow keys (blocking conflicting Win32 letter hotkeys
+// like Diplomacy 'D' / Withdraw 'W'), tracks Command/Option battle formation
+// drag/rotate, captures Q/E/Middle-Mouse for 360° campaign camera rotation,
+// and in battle sends Q/E as Left/Right (the default keyset's rot_l/rot_r).
+// Returns true if the caller should consume the event.
+bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
+                         bool wasd_enabled, bool cmd_drag_enabled,
+                         bool campaign_rotate_enabled, bool text_input_active,
+                         bool option_rotates = false, bool m2ex_mode = false);
+
+struct ParsedExtraCommand {
+  enum class Kind {
+    None,
+    AddMoney,
+    SetMoney,
+    AddPopulation,
+    RemoveUnitCaps,
+    FinishAllBuildings,
+    FinishAllRecruitment,
+    RefillMp,
+    UnlimitedMovement,
+    MovementStatus,
+    MaxPopulation,
+    FinishBuildings,      // <settlement>: the whole construction queue (vanilla process_cq)
+    FinishRecruitment,    // <settlement>: the whole recruitment queue (vanilla process_rq)
+    FinishQueues,         // <settlement>: both queues
+    Diplomacy,            // stance (a, b): allied / neutral / war (vanilla diplomatic_stance)
+    StanceAll,            // stance [faction] with every other faction
+    Yesman,               // AI always accepts the player's proposals (vanilla force_diplomacy)
+    ForwardVanilla,       // `vanilla`: another command line, run as typed (annex, reveal_map, ...)
+    ListFactions,
+    GarrisonInfo,         // garrison_info <settlement>: its garrison now and planned
+    Help,
+  };
+  Kind kind = Kind::None;
+  std::string target;
+  std::string target2;   // Diplomacy: the second faction (empty: the player)
+  std::string stance;    // Diplomacy: allied, neutral or war
+  std::string vanilla;   // ForwardVanilla / Yesman: the vanilla command line
+  int64_t amount = 0;
+  bool valid = false;
+  std::string error;
+};
+
+ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline);
+
+// The text extra_help prints (one console line per entry).
+const std::vector<std::string>& ExtraHelpLines();
+
+// Faction type names from a descr_sm_factions.txt (lines `faction <name>[, ...]`),
+// in file order, without `slave`.
+std::vector<std::string> ParseFactionNames(const std::string& descr_sm_factions);
+void SetFactionNames(std::vector<std::string> names);
+const std::vector<std::string>& FactionNames();
+// Finds the mod's (else the base game's) descr_sm_factions.txt from the
+// install folder and the game's arguments, and loads its faction names.
+void LoadFactionNames(const std::string& install_dir, const std::vector<std::string>& game_args);
+
+
+// Battle speed (12x option). The stock battle speeds are 0, 1, 2 and 6.
+inline constexpr float kStockMaxBattleSpeed = 6.0f;
+inline constexpr float kExtendedMaxBattleSpeed = 12.0f;
+inline constexpr float kBattleSpeedFineStep = 0.1f;
+// The speed a set request becomes: a 6x request while already at 6x or
+// faster (and not paused) is 12x, so Ultra Fast-Forward steps 1 -> 6 -> 12.
+// Clamps cleanly to [0.0f, 12.0f].
+float ExtendedBattleSpeedRequest(float requested, float current, bool paused);
+// 9-point M2EX preset table: {0, 0.5, 1, 2, 4, 6, 8, 10, 12}.
+// When fine_step is true, steps by +0.1x clamped to [0.1f, 12.0f].
+float ExtendedBattleSpeedAccel(float current_speed, bool paused, bool fine_step);
+// Steps down through {12, 10, 8, 6, 4, 2, 1, 0.5, 0}.
+// When paused, returns 0.0f. When fine_step is true, steps by -0.1x snapping < 0.05f to 0.0f.
+float ExtendedBattleSpeedDecel(float current_speed, bool paused, bool fine_step);
+
+// Computes clamped positive Z-bias for campaign map overlays (green movement
+// extents, borders, arrows) across the extended camera zoom range [0.20, 1.80].
+int32_t ComputeStratOverlayZBias(float zoom_dist, int32_t near_bias, int32_t far_bias);
+
+struct StratCullingRadii {
+  int32_t half_width_far = 0;   // STRAT_MAP_VIEW + 0x10
+  int32_t half_width_near = 0;  // STRAT_MAP_VIEW + 0x14
+  int32_t depth_far = 0;        // STRAT_MAP_VIEW + 0x18
+  int32_t depth_near = 0;       // STRAT_MAP_VIEW + 0x1C
+  int32_t ring_w = 0;           // STRAT_MAP_VIEW + 0x20
+  int32_t ring_h = 0;           // STRAT_MAP_VIEW + 0x24
+};
+StratCullingRadii ComputeStratCullingRadii(int32_t hw_far, int32_t hw_near,
+                                           int32_t d_far, int32_t d_near,
+                                           bool improved_camera, bool rotate_camera);
+
+// Rotates a formation-local front-left offset by a 16-bit engine heading
+// (0..65535 -> 0..2pi) around (anchor_x, anchor_z), matching SelMgr::OrderMoveDrag's
+// atan2(-dz, dx) basis.
+void ComputeRotatedFormationFrontLeft(float anchor_x, float anchor_z,
+                                      float off_x, float off_z,
+                                      uint16_t heading,
+                                      float* out_x, float* out_z);
+
+// Clamps the battle RTS camera look-at Y coordinate slightly below the eye
+// when zoomed very close to the ground (height < 3.0f) so the horizon stays visible.
+void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float height);
+
+// Computes squared pixel drag threshold for right-click formation drags,
+// clamping logical threshold to [10, 200] px and backing scale to [1, 4].
+float ComputeRmbDragThresholdSq(float logical_px, float backing_scale);
+
+enum class ClickButton : uint8_t { Left = 0, Right = 1 };
+
+// Left/right-button edges that Cocoa delivered to the game window but Feral's Win32 layer
+// intermittently never turned into WM_LBUTTON* / WM_RBUTTON* (see HANDOVER, 2026-12-19 click trace:
+// whole clicks vanish, then delivery resumes with no backlog). Each edge Cocoa passes on
+// is queued per button; a core message of the same button and kind consumes it. An edge still
+// unconsumed after two game frames and kRescueDelayMs is delivered directly, in order. A late
+// real message for an already-rescued edge is dropped so a click never lands twice.
+struct ClickEdge {
+  ClickButton button = ClickButton::Left;
+  bool down = false;
+  bool double_click = false;
+  int32_t x = 0;  // client pixels, as in WM_LBUTTON* / WM_RBUTTON* lParam
+  int32_t y = 0;
+  uint32_t mk = 0;  // MK_* flags for wParam
+  uint64_t t_ms = 0;
+  uint32_t ticks = 0;
+};
+
+class ClickRescue {
+ public:
+  static constexpr uint64_t kRescueDelayMs = 60;
+  static constexpr uint64_t kSuppressMs = 3000;
+  static constexpr size_t kMaxPending = 16;
+
+  void NoteCocoa(const ClickEdge& edge);
+  // A real WM_*BUTTONDOWN/DBLCLK (down=true) or WM_*BUTTONUP reached the game. Older edges of
+  // the other kind for the same button that never arrived are appended to `deliver_first`, to be
+  // sent before it. Returns false when the message duplicates an edge already rescued and must
+  // be dropped.
+  bool OnCoreMessage(ClickButton button, bool down, uint64_t now_ms,
+                     std::vector<ClickEdge>* deliver_first);
+  bool OnCoreMessage(bool down, uint64_t now_ms, std::vector<ClickEdge>* deliver_first) {
+    return OnCoreMessage(ClickButton::Left, down, now_ms, deliver_first);
+  }
+  // Once per game frame: appends overdue edges from both buttons to `deliver`.
+  void Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver);
+  void Reset();
+  size_t pending() const { return queues_[0].pending.size() + queues_[1].pending.size(); }
+
+ private:
+  struct ButtonQueue {
+    std::vector<ClickEdge> pending;
+    uint32_t suppress_down = 0;
+    uint32_t suppress_up = 0;
+    uint64_t suppress_until = 0;
+  };
+  void MarkRescued(ButtonQueue& q, const ClickEdge& e, uint64_t now_ms);
+  ButtonQueue queues_[2];
+};
+
+}  // namespace mfmtw::qol

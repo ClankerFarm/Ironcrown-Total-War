@@ -5,18 +5,21 @@ enum ModInstallerError: LocalizedError {
     case unsupportedInstaller(String)
     case extractionFailed(String)
     case modRootNotFound
+    case destinationNotWritable(String)
     case cancelled
 
     var errorDescription: String? {
         switch self {
         case .innoextractNotFound:
-            return "innoextract was not found inside Ironcrown.app or on this Mac. Re-download Ironcrown or install innoextract via Homebrew."
+            return "innoextract was not found inside Ironcrown.app or on this Mac. Re-run ./scripts/build-local.sh or install innoextract via Homebrew."
         case .unsupportedInstaller(let name):
             return "\"\(name)\" is not a supported Inno Setup mod installer."
         case .extractionFailed(let details):
             return "Installer extraction failed: \(details)"
         case .modRootNotFound:
             return "Extraction finished, but no Medieval II mod folder (containing data/) was found inside the installer."
+        case .destinationNotWritable(let path):
+            return "Cannot write to \"\(path)\". Choose another folder to extract the mod into."
         case .cancelled:
             return "Mod extraction was cancelled."
         }
@@ -31,6 +34,27 @@ struct InstallerReceipt: Codable {
     var binCount: Int
     var extractedModDir: String
     var extractedAt: String
+    /// Name of the sidecar file (next to the receipt) listing every file/folder the launcher extracted.
+    var manifestFile: String?
+}
+
+/// Everything the launcher itself put into an extracted mod folder, relative to that folder.
+struct ExtractionManifest: Codable {
+    var files: [String]
+    var directories: [String]
+}
+
+struct ExtractedModRecord {
+    let receiptURL: URL
+    let receipt: InstallerReceipt
+    let manifestURL: URL
+    let modDir: URL
+}
+
+struct ModUninstallResult {
+    let removedFiles: Int
+    let keptUserFiles: Int
+    let movedToTrash: Bool
 }
 
 enum ModInstallerExtractor {
@@ -207,8 +231,19 @@ enum ModInstallerExtractor {
         return nil
     }
 
+    /// Default extraction target: the folder the installer .exe lives in.
+    /// Falls back to the launcher's own installed-mods folder when that folder is read-only.
+    static func defaultDestination(for exeURL: URL) -> URL {
+        let installerDir = exeURL.deletingLastPathComponent()
+        if FileManager.default.isWritableFile(atPath: installerDir.path) {
+            return installerDir
+        }
+        return AppConstants.installedModsDir
+    }
+
     static func extract(
         exeURL: URL,
+        destinationParent: URL,
         onProcessStarted: @escaping @Sendable (Process) -> Void,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> URL {
@@ -223,8 +258,15 @@ enum ModInstallerExtractor {
         let installedRoot = AppConstants.installedModsDir
         try fm.createDirectory(at: installedRoot, withIntermediateDirectories: true)
 
-        let stagingName = ".staging-\(UUID().uuidString)"
-        let stagingDir = installedRoot.appendingPathComponent(stagingName, isDirectory: true)
+        let destRoot = destinationParent.standardizedFileURL
+        try? fm.createDirectory(at: destRoot, withIntermediateDirectories: true)
+        guard fm.isWritableFile(atPath: destRoot.path) else {
+            throw ModInstallerError.destinationNotWritable(destRoot.path)
+        }
+
+        // Stage inside the destination so the final move is a cheap same-volume rename.
+        let stagingName = ".ironcrown-staging-\(UUID().uuidString)"
+        let stagingDir = destRoot.appendingPathComponent(stagingName, isDirectory: true)
         try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
         var cleanupStaging = true
@@ -275,15 +317,35 @@ enum ModInstallerExtractor {
         mergeSupplementalAppData(stagingDir: stagingDir, into: modRoot)
         performSafeCleanup(in: modRoot)
 
-        let finalDir = installedRoot.appendingPathComponent(canonicalName, isDirectory: true)
-        if fm.fileExists(atPath: finalDir.path) {
-            try fm.removeItem(at: finalDir)
+        // Never delete anything already in the user's folder: pick a free name instead.
+        var finalName = canonicalName
+        var finalDir = destRoot.appendingPathComponent(finalName, isDirectory: true)
+        var suffix = 2
+        while fm.fileExists(atPath: finalDir.path) {
+            finalName = "\(canonicalName)_\(suffix)"
+            finalDir = destRoot.appendingPathComponent(finalName, isDirectory: true)
+            suffix += 1
         }
         try fm.moveItem(at: modRoot, to: finalDir)
 
         try? fm.removeItem(at: stagingDir)
         cleanupStaging = false
 
+        // Receipts stay in the launcher's support folder (keyed by destination path) so future
+        // launches find the extraction wherever it was placed and never extract again.
+        // A sidecar manifest lists exactly what was extracted, so Uninstall touches nothing else.
+        var pathHash: UInt64 = 5381
+        for byte in finalDir.path.utf8 { pathHash = (pathHash &* 33) &+ UInt64(byte) }
+        let receiptBase = "\(finalName)-\(String(pathHash, radix: 16))"
+        let receiptURL = installedRoot.appendingPathComponent("\(receiptBase).receipt.json")
+        let manifestName = "\(receiptBase).files.json"
+        var manifestSaved = false
+        if let manifestData = try? JSONEncoder().encode(buildManifest(for: finalDir)) {
+            manifestSaved = (try? manifestData.write(
+                to: installedRoot.appendingPathComponent(manifestName),
+                options: .atomic
+            )) != nil
+        }
         let receipt = InstallerReceipt(
             installerPath: exeURL.path,
             installerFileName: exeURL.lastPathComponent,
@@ -291,19 +353,134 @@ enum ModInstallerExtractor {
             installerModifiedAt: modifiedTimestamp(exeURL),
             binCount: siblingBinCount(for: exeURL),
             extractedModDir: finalDir.path,
-            extractedAt: ISO8601DateFormatter().string(from: Date())
+            extractedAt: ISO8601DateFormatter().string(from: Date()),
+            manifestFile: manifestSaved ? manifestName : nil
         )
-        let receiptURL = installedRoot.appendingPathComponent("\(canonicalName).receipt.json")
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let receiptData = try? encoder.encode(receipt) {
             try? receiptData.write(to: receiptURL, options: .atomic)
         }
 
+        let readyName = finalName
         await MainActor.run {
-            onProgress(1.0, "Ready: \(canonicalName)")
+            onProgress(1.0, "Ready: \(readyName)")
         }
         return finalDir
+    }
+
+    private static func relativeEntries(in modDir: URL) -> [(rel: String, isDir: Bool)] {
+        let base = modDir.standardizedFileURL.path
+        guard let enumerator = FileManager.default.enumerator(
+            at: modDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: []
+        ) else {
+            return []
+        }
+        var out: [(String, Bool)] = []
+        for case let url as URL in enumerator {
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix(base + "/") else { continue }
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isDir = vals?.isDirectory == true && vals?.isSymbolicLink != true
+            out.append((String(path.dropFirst(base.count + 1)), isDir))
+        }
+        return out
+    }
+
+    private static func buildManifest(for modDir: URL) -> ExtractionManifest {
+        let entries = relativeEntries(in: modDir)
+        return ExtractionManifest(
+            files: entries.filter { !$0.isDir }.map(\.rel),
+            directories: entries.filter { $0.isDir }.map(\.rel)
+        )
+    }
+
+    /// The launcher's record for a mod folder it extracted itself (with a file list), or nil
+    /// for any folder the launcher did not extract.
+    static func extractionRecord(forModDir dir: URL) -> ExtractedModRecord? {
+        let fm = FileManager.default
+        let installedRoot = AppConstants.installedModsDir
+        let target = dir.standardizedFileURL.path
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: target, isDirectory: &isDir), isDir.boolValue,
+              let entries = try? fm.contentsOfDirectory(
+                at: installedRoot,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+              ) else {
+            return nil
+        }
+        for entry in entries where entry.path.hasSuffix(".receipt.json") {
+            guard let data = try? Data(contentsOf: entry),
+                  let receipt = try? JSONDecoder().decode(InstallerReceipt.self, from: data),
+                  let manifestName = receipt.manifestFile else {
+                continue
+            }
+            let recorded = URL(fileURLWithPath: receipt.extractedModDir, isDirectory: true)
+            guard recorded.standardizedFileURL.path == target else { continue }
+            let manifestURL = installedRoot.appendingPathComponent(manifestName)
+            guard fm.fileExists(atPath: manifestURL.path) else { continue }
+            return ExtractedModRecord(receiptURL: entry, receipt: receipt, manifestURL: manifestURL, modDir: recorded)
+        }
+        return nil
+    }
+
+    static func loadManifest(_ record: ExtractedModRecord) throws -> ExtractionManifest {
+        try JSONDecoder().decode(ExtractionManifest.self, from: Data(contentsOf: record.manifestURL))
+    }
+
+    /// Removes only what the launcher extracted. If the folder holds nothing else, the whole
+    /// folder goes to the Trash; otherwise the listed files are deleted and anything the user
+    /// added is left in place.
+    static func uninstall(_ record: ExtractedModRecord) throws -> ModUninstallResult {
+        let fm = FileManager.default
+        let manifest = try loadManifest(record)
+        let modDir = record.modDir.standardizedFileURL
+        let listedFiles = Set(manifest.files)
+        let listedDirs = Set(manifest.directories)
+
+        let current = relativeEntries(in: modDir)
+        // Finder's .DS_Store files don't count as user files.
+        let userFiles = current.filter {
+            !$0.isDir && !listedFiles.contains($0.rel) && ($0.rel as NSString).lastPathComponent != ".DS_Store"
+        }
+        let userDirs = current.filter { $0.isDir && !listedDirs.contains($0.rel) }
+
+        var removed = 0
+        var trashed = false
+        if userFiles.isEmpty && userDirs.isEmpty {
+            removed = current.filter { !$0.isDir && listedFiles.contains($0.rel) }.count
+            do {
+                try fm.trashItem(at: modDir, resultingItemURL: nil)
+                trashed = true
+            } catch {
+                try fm.removeItem(at: modDir)
+            }
+        } else {
+            for rel in manifest.files {
+                let url = modDir.appendingPathComponent(rel)
+                guard (try? fm.attributesOfItem(atPath: url.path)) != nil else { continue }
+                if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+            }
+            // Remove now-empty folders the launcher created, deepest first; then the root if empty.
+            for rel in manifest.directories.sorted(by: { $0.count > $1.count }) {
+                let url = modDir.appendingPathComponent(rel, isDirectory: true)
+                if let contents = try? fm.contentsOfDirectory(atPath: url.path),
+                   contents.allSatisfy({ $0 == ".DS_Store" }) {
+                    try? fm.removeItem(at: url)
+                }
+            }
+            if let contents = try? fm.contentsOfDirectory(atPath: modDir.path),
+               contents.allSatisfy({ $0 == ".DS_Store" }) {
+                try? fm.removeItem(at: modDir)
+            }
+        }
+
+        try? fm.removeItem(at: record.manifestURL)
+        try? fm.removeItem(at: record.receiptURL)
+        return ModUninstallResult(removedFiles: removed, keptUserFiles: userFiles.count, movedToTrash: trashed)
     }
 
     private final class OutputCollector: @unchecked Sendable {

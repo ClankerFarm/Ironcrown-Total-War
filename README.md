@@ -1,71 +1,101 @@
 # Ironcrown
 
-**Ironcrown** is a native Apple silicon engine and launcher built to make Windows total-conversion mods for Medieval II: Total War (as well as the base game) run natively on macOS — with Metal acceleration and modern quality-of-life features, without needing Wine, CrossOver, or virtual machines at runtime.
+**Ironcrown** is a macOS launcher and runtime extension library for **Feral Interactive's native macOS version of *Medieval II: Total War***. It makes large Windows total-conversion mods playable on macOS, extends built-in engine limits, fixes common mod crashes, and adds modern quality-of-life features — all without touching your original game or mod folders.
 
-> **Release `0.3.3` (pre-release).** Single-player campaign, quick battle, and custom battle are playable on Apple silicon Macs.
+> **Release `0.4.0` — Full Release.** Ironcrown has migrated from the previous Windows-binary native port (`0.3.3` and earlier) to Feral Interactive's native macOS engine.
 
-## Why Ironcrown?
+## Upgrading from `0.3.3` or Earlier?
 
-Large *Medieval II: Total War* total-conversion mods are built for the Windows version of the game and often struggle or fail to run well on macOS. Ironcrown bridges that gap by running the Windows game and mods natively on Apple silicon inside a single macOS app (`Ironcrown.app`), while keeping your original game and mod folders completely untouched.
+Starting with **`0.4.0`**, Ironcrown is built directly on **Feral Interactive's native macOS version** of *Medieval II: Total War*. This migration was a necessary step: targeting Feral's native macOS engine provides significantly better stability, performance, and mod compatibility on Apple silicon while letting Ironcrown focus on extending engine limits, resolving mod crashes, and adding new gameplay features.
+
+If you are updating from `0.3.3` or earlier, you will need the native macOS version of the game installed:
+
+- **Steam:** *Total War: MEDIEVAL II – Definitive Edition*
+- **Mac App Store:** *Medieval II: Total War Collection*
+
+Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary native port source code is preserved in [`native-port-edition/`](native-port-edition/).
 
 ## What You Need
 
-- **An Apple silicon Mac** running macOS 14 or later.
-- **Windows *Medieval II: Total War* game files** installed on your Mac. Because total-conversion mods target the Windows release, you need the Windows game files (for example downloaded via **CrossOver Steam**, the **Steam console**, or another third-party store).
-- **Any total-conversion mod** you want to play (optional — you can also launch the **Base Game (Vanilla)**).
+- **An Apple silicon Mac** running **macOS 14 (Sonoma)** or later (with Rosetta 2 available for Feral's x86_64 game binary).
+- **Feral Interactive's native macOS *Medieval II: Total War***:
+  - *Total War: MEDIEVAL II – Definitive Edition* on **Steam**, or
+  - *Medieval II: Total War Collection* on the **Mac App Store**.
+- **Any total-conversion mod** you want to play (optional — you can also play the **Base Game**).
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.3.3-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
-2. Open **Ironcrown.app** (on first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**) and go to the **Setup** tab:
-   - If prompted, click *Install Apple Developer Tools* to install Apple's Command Line Tools through the standard macOS prompt (no Terminal or Homebrew required).
-   - Choose your Windows `Medieval II Total War` folder (and optionally a default mod folder).
-   - Click *Build Native Engine* — the runtime SDK is bundled inside `Ironcrown.app` and compiles the native engine for your install.
-3. Open the General tab, choose Base Game (Vanilla) or Mod under Launch Target, adjust your settings, and click **Play**.
+1. Download `Ironcrown-v0.4.0-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
+3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
+4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
 
-Your engine, SDK cache, and settings live in `~/Library/Application Support/ironcrown-tw/`. Your original game and mod directories are never modified.
+Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders are never modified.
 
-## Performance & Graphics
+## M2EX Mode
 
-- **Native Metal (experimental):** Talks directly to Apple silicon GPUs and dramatically improves performance (higher frame rates and lower CPU/GPU overhead, especially in large battles and on the campaign map). If you encounter any visual glitches, you can switch back to SDL GPU on Metal (stable) at any time in the Advanced tab.
-- **Uncapped Frame Rate:** Choose 30 / 60 / 120 FPS, or set Frame Rate Limit to Off (which automatically disables VSync) for uncapped FPS, plus an optional on-screen FPS counter.
-- **Visual Enhancements:** Post-process SMAA, Anisotropic Filtering (up to 16x), Sharper Texture LOD Bias, GPU draw-call batching, and static vertex-buffer caching.
-- **Display Modes:** Windowed, Borderless Fullscreen, and Exclusive Fullscreen.
+**M2EX Mode** is an optional master toggle (off by default) that brings a broad suite of engine enhancements, balance fixes, and mod-compatibility extensions to Feral's native macOS game. It is **inspired by M2EX** and takes a similar approach to unlocking new possibilities and optimizations on macOS:
+
+- **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
+- **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files.
+- **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, and expanded mod configuration support.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown launches the unmodified base game with no runtime extension loaded.
 
 ## Features
 
-### General & Gameplay
-- **Base Game & Mod Switcher:** Switch freely between **Base Game (Vanilla)** and any mod folder (`.cfg` auto-discovered) — or select an Inno Setup `.exe` mod installer pack to unpack and configure it automatically — from the **General** tab without rebuilding.
-- **WASD Camera** with automatic pause in console/text input and conflict suppression for letter shortcuts.
-- **Improved Camera Control (Uncapped Zoom):** Allows closer soldier-level zoom-in and raises battle and campaign map zoom-out limits.
-- **Improved Campaign AI** and **Improved Battle Formations & Pathfinding** toggles applied at runtime without modifying mod files.
-- **Night Attacks for Any General** toggle.
+### Mod Staging & Compatibility
+- **Automatic Mod Staging:** Safely stages Windows total-conversion mods for Feral's virtual filesystem (including `.cfg` translation, asset compatibility handling, and overlay support) without editing your original mod folder.
+- **`.exe` Mod Installer Support:** Select an Inno Setup mod installer `.exe` and Ironcrown extracts and configures it automatically using bundled `innoextract`.
+- **Legacy Animation Compatibility:** Automatically converts legacy 32-bit Granny `.anim` files at runtime so mods with older animations run cleanly in battles without crashing.
+- **Base Game & Mod Switcher:** Switch freely between the Base Game and any installed mod from the **Play** tab.
 
-### Extra (Campaign & Battle QoL)
-- **⌘ + Drag Formations:** Hold `⌘` and left-drag with a trackpad or mouse to move fixed formations in battle. Hold `⌃` and left-drag to rotate a formation in place, or hold `⌃` mid-drag while moving left/right to turn it live. The **Rotate with ⌥ Option** sub-option makes `⌥` the rotate key instead and leaves `⌃` as the game's normal Control.
-- **Solid Formation Preview:** Optionally, the formation preview you see at a moving unit's destination while holding `Space` is drawn steady (no blinking), larger and in vivid magenta, clear over any terrain.
-- **360° Campaign Camera:** Freely rotate the campaign map camera.
-- **Battle Camera Q / E:** Q and E rotate the battle camera, and with WASD Camera on, A and D move it left and right.
-- **Run by Default:** Right-click move orders in battle make units run; hold `⌃ Control` while right-clicking to walk.
-- **Battle Speed up to 12x:** At 6x, Ultra Fast-Forward or `Page Up` goes on to 12x; `Page Down` steps back to 6x.
-- **Additional Campaign & Battle QoL:** Optional toggles for *Universal Armour Upgrades*, *Population on Disband*, *Disable Battle Event Cutscenes*, and *Unlimited Battlefield Reinforcements*.
+### Campaign & Gameplay Extras
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
+- **No Fog of War in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
-- **No Fog in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
-- **Expanded Console Commands** (`~` key): Uncapped treasury/population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
+- **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
+- **Universal Armour Upgrades** & **Population on Disband** support.
 
-### Diagnostics & Updates
-- **Full Diagnostic Logging & AI Report Export:** Enable **Full Diagnostic Logging** in **Advanced** before reproducing an issue, then click **Export Diagnostic Log** to generate a single AI-ready report in `~/Library/Application Support/ironcrown-tw/diagnostics/` ([docs/diagnostics.md](docs/diagnostics.md)).
-- **Updates:** Open **Ironcrown.app → Updates → Check for Updates** to download and install new releases directly from GitHub Releases (with SHA-256 verification).
+### Battle, Camera & Controls
+- **Unit Health Bars:** Optional on-unit health bars in battle.
+- **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
+- **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly.
+- **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
+- **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
+- **Clear Formation Markers**, **Disable Battle Cutscenes**, and **Unlimited Battlefield Reinforcements**.
+
+### Display, Performance & Diagnostics
+- **Display Mode & Frame Rate Limit:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable an optional on-screen FPS counter.
+- **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
+- **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
+- **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).
+
+## Building from Source
+
+Requires macOS 14+, Xcode Command Line Tools (`swiftc`, `clang++`), `python3`, and optionally `innoextract` (`brew install innoextract`).
+
+```bash
+# Run CI checks and unit tests
+./scripts/ci.sh
+
+# Build dist/Ironcrown.app
+./scripts/build-local.sh
+
+# Package dist/Ironcrown-v0.4.0-arm64.dmg
+./scripts/build-dmg.sh --app dist/Ironcrown.app --output dist/Ironcrown-v0.4.0-arm64.dmg
+```
 
 ## Repository Layout
 
 | Path | Purpose |
 | --- | --- |
-| [`app/`](app/) | Unified SwiftUI launcher (`Ironcrown.app`) for setup, settings, launching, and GitHub updates |
-| [`native-port/`](native-port/) | Native macOS port sources, runtime patches, data overrides, lifting scripts, and C++ unit tests |
-| [`scripts/`](scripts/) | App bundle, SDK, engine, and DMG build scripts plus CI checks (`scripts/ci.sh`) |
-| [`docs/`](docs/) | Console command reference, garrison documentation, and release notes |
+| [`app/`](app/) | SwiftUI launcher (`Ironcrown.app`) for setup, mod staging, settings, launching, and GitHub updates |
+| [`feral-extender/`](feral-extender/) | Native macOS runtime extension library (`libironcrown_feral.dylib`) and C++ unit tests |
+| [`data/`](data/) | Runtime AI, formation, pathfinding, and difficulty data overrides |
+| [`scripts/`](scripts/) | Build, packaging, verification, and CI scripts (`scripts/ci.sh`) |
+| [`tests/`](tests/) | Swift unit tests for mod translation, launch planning, and settings migrations |
+| [`docs/`](docs/) | Console command reference, garrison documentation, diagnostics guide, and release notes |
+| [`native-port-edition/`](native-port-edition/) | Archived source code of the previous Windows-binary native port (`0.3.3` and earlier) |
 
 ## License
 

@@ -1,0 +1,638 @@
+#include "hooks_modules.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "feral_addresses.h"
+#include "hook_engine.h"
+#include "input_cocoa.h"
+#include "feralex_config.h"
+#include "qol_features.h"
+
+namespace mfmtw::feral {
+
+namespace {
+
+// ============================================================================
+// 360-Degree Rotatable Campaign Map Camera
+// ============================================================================
+
+using InitCullingRadiiFn = void (*)(void* view, const float dir[3], float height);
+using ComputeCameraEyeLookFn = void (*)(void* view, float out_eye[3], float out_look[3],
+                                        float dist, uint8_t add_terrain_y, uint8_t use_zoom_curve);
+using RtsCamComputeEyeAndLookFn = uint8_t (*)(const float target_xyz[3], uint16_t yaw_u16,
+                                              float out_eye[3], float out_look[3], float height);
+
+InitCullingRadiiFn g_orig_init_culling = nullptr;
+ComputeCameraEyeLookFn g_orig_compute_eye_look = nullptr;
+RtsCamComputeEyeAndLookFn g_orig_rts_compute_eye_look = nullptr;
+
+float g_strat_yaw = 0.0f;
+float g_pan_acc_x = 0.0f;
+float g_pan_acc_y = 0.0f;
+std::chrono::steady_clock::time_point g_last_cam_tick{};
+std::chrono::steady_clock::time_point g_last_pan_tick{};
+
+void HookedInitCullingRadii(void* view, const float dir[3], float height) {
+  g_strat_yaw = 0.0f;
+  g_pan_acc_x = 0.0f;
+  g_pan_acc_y = 0.0f;
+  g_orig_init_culling(view, dir, height);
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if ((cfg.improved_camera || cfg.campaign_rotate_camera) && view) {
+    auto* v = static_cast<char*>(view);
+    const int32_t hw_far = *reinterpret_cast<const int32_t*>(v + 0x10);
+    const int32_t hw_near = *reinterpret_cast<const int32_t*>(v + 0x14);
+    const int32_t d_far = *reinterpret_cast<const int32_t*>(v + 0x18);
+    const int32_t d_near = *reinterpret_cast<const int32_t*>(v + 0x1C);
+    const auto r = mfmtw::qol::ComputeStratCullingRadii(
+        hw_far, hw_near, d_far, d_near, cfg.improved_camera, cfg.campaign_rotate_camera);
+    *reinterpret_cast<int32_t*>(v + 0x10) = r.half_width_far;
+    *reinterpret_cast<int32_t*>(v + 0x14) = r.half_width_near;
+    *reinterpret_cast<int32_t*>(v + 0x18) = r.depth_far;
+    *reinterpret_cast<int32_t*>(v + 0x1C) = r.depth_near;
+    *reinterpret_cast<int32_t*>(v + 0x20) = r.ring_w;
+    *reinterpret_cast<int32_t*>(v + 0x24) = r.ring_h;
+  }
+}
+
+void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
+                                float dist, uint8_t add_terrain_y, uint8_t use_zoom_curve) {
+  const auto now = std::chrono::steady_clock::now();
+  float dt = 0.016f;
+  if (g_last_cam_tick.time_since_epoch().count() != 0) {
+    dt = std::clamp(std::chrono::duration<float>(now - g_last_cam_tick).count(), 0.0f, 0.1f);
+  }
+  g_last_cam_tick = now;
+
+  bool q_down = false;
+  bool e_down = false;
+  bool reset_yaw = false;
+  float mmb_dx = 0.0f;
+  ConsumeStratCameraInput(&q_down, &e_down, &mmb_dx, &reset_yaw);
+
+  const bool enabled = mfmtw::qol::GetConfig().campaign_rotate_camera;
+  if (!enabled || reset_yaw) {
+    g_strat_yaw = 0.0f;
+  } else {
+    constexpr float kKeyRotSpeed = 1.8f;
+    constexpr float kMouseRotSpeed = 0.0055f;
+    constexpr float kPi = 3.14159265358979323846f;
+    const float key_dir = (e_down ? 1.0f : 0.0f) - (q_down ? 1.0f : 0.0f);
+    g_strat_yaw += key_dir * kKeyRotSpeed * dt + mmb_dx * kMouseRotSpeed;
+    while (g_strat_yaw > kPi) g_strat_yaw -= 2.0f * kPi;
+    while (g_strat_yaw < -kPi) g_strat_yaw += 2.0f * kPi;
+  }
+
+  // Must capture override flag BEFORE calling original (original clears +0x7811).
+  const bool was_override =
+      view && *reinterpret_cast<const uint8_t*>(static_cast<const char*>(view) + 0x7811) != 0;
+
+  g_orig_compute_eye_look(view, out_eye, out_look, dist, add_terrain_y, use_zoom_curve);
+
+  if (!enabled || !use_zoom_curve || !view || !out_eye || !out_look || was_override) return;
+  if (std::fabs(g_strat_yaw) <= 1e-6f) return;
+
+  auto* v = static_cast<char*>(view);
+  const float t = *reinterpret_cast<const float*>(v + 0x7848);
+  const float tx = *reinterpret_cast<const float*>(v + 0x7170) * t +
+                   *reinterpret_cast<const float*>(v + 0x717C) * (1.0f - t);
+  const float tz = *reinterpret_cast<const float*>(v + 0x7178) * t +
+                   *reinterpret_cast<const float*>(v + 0x7184) * (1.0f - t);
+  const float s = std::sin(g_strat_yaw);
+  const float co = std::cos(g_strat_yaw);
+
+  const float d_eye = out_eye[2] - tz;
+  const float d_look = out_look[2] - tz;
+  const float ex = tx + s * d_eye;
+  const float ez = tz + co * d_eye;
+  const float lx = tx + s * d_look;
+  const float lz = tz + co * d_look;
+
+  out_eye[0] = ex;
+  out_eye[2] = ez;
+  out_look[0] = lx;
+  out_look[2] = lz;
+  *reinterpret_cast<float*>(v + 0x721C) = ex;
+  *reinterpret_cast<float*>(v + 0x7224) = ez;
+  *reinterpret_cast<float*>(v + 0x7228) = lx;
+  *reinterpret_cast<float*>(v + 0x7230) = lz;
+}
+
+void HookedStratMapPanWrapper(int32_t dx, int32_t dy) {
+  int32_t out_dx = dx;
+  int32_t out_dy = dy;
+  if (mfmtw::qol::GetConfig().campaign_rotate_camera && std::fabs(g_strat_yaw) > 1e-6f) {
+    const auto now = std::chrono::steady_clock::now();
+    if (g_last_pan_tick.time_since_epoch().count() != 0 &&
+        std::chrono::duration<float>(now - g_last_pan_tick).count() > 0.15f) {
+      g_pan_acc_x = 0.0f;
+      g_pan_acc_y = 0.0f;
+    }
+    g_last_pan_tick = now;
+
+    const float fdx = static_cast<float>(dx);
+    const float fdy = static_cast<float>(dy);
+    const float s = std::sin(g_strat_yaw);
+    const float co = std::cos(g_strat_yaw);
+    g_pan_acc_x += fdx * co + fdy * s;
+    g_pan_acc_y += -fdx * s + fdy * co;
+    out_dx = static_cast<int32_t>(std::trunc(g_pan_acc_x));
+    out_dy = static_cast<int32_t>(std::trunc(g_pan_acc_y));
+    g_pan_acc_x -= static_cast<float>(out_dx);
+    g_pan_acc_y -= static_cast<float>(out_dy);
+    if (out_dx == 0 && out_dy == 0) return;
+  }
+
+  void* view = *GamePtr<void*>(addr::kStratMapViewPtr);
+  if (view) {
+    GameFn<void (*)(void*, int32_t, int32_t)>(addr::kFnStratMapPanInner)(view, out_dx, out_dy);
+  }
+}
+
+// ============================================================================
+// Battle Speed up to 12x
+// ============================================================================
+
+using SetBattleSpeedFn = void (*)(void* clock, float speed);
+using BattleSpeedStepFn = void (*)(void* self);
+using MovieQueuePushFn = void (*)(void* mgr, void* std_str_path, uint8_t flag, int32_t fac);
+using StratOverlaySetZBiasFn = void (*)();
+
+SetBattleSpeedFn g_orig_set_battle_speed = nullptr;
+BattleSpeedStepFn g_orig_battle_accel = nullptr;
+BattleSpeedStepFn g_orig_battle_decel = nullptr;
+MovieQueuePushFn g_orig_movie_queue_push = nullptr;
+StratOverlaySetZBiasFn g_orig_strat_overlay_zbias = nullptr;
+
+void HookedStratOverlaySetZBias() {
+  void* view = *GamePtr<void*>(addr::kStratMapViewPtr);
+  void* ctx = *GamePtr<void*>(addr::kD3dRendererCtxPtr);
+  if (!view || !ctx) return;
+  const float zoom = *reinterpret_cast<const float*>(static_cast<const char*>(view) + 0x7240);
+  const int32_t near_bias = *GamePtr<int32_t>(addr::kStratOverlayNearZBias);
+  const int32_t far_bias = *GamePtr<int32_t>(addr::kStratOverlayFarZBias);
+  const int32_t zbias = mfmtw::qol::ComputeStratOverlayZBias(zoom, near_bias, far_bias);
+  GameFn<void (*)(void*, int32_t)>(addr::kFnSetZBias)(ctx, zbias);
+}
+
+thread_local bool g_in_decelerate = false;
+
+bool ReadBattleSpeed(void* clock, float* out) {
+  if (!clock) return false;
+  void* inner = *reinterpret_cast<void**>(clock);
+  if (!inner) return false;
+  *out = *reinterpret_cast<const float*>(static_cast<const char*>(inner) + 0x54);
+  return true;
+}
+
+bool BattleClockPaused(void* clock) {
+  return clock && GameFn<uint8_t (*)(void*)>(addr::kFnClockIsPaused)(clock) != 0;
+}
+
+void HookedSetBattleSpeed(void* clock, float speed) {
+  if (mfmtw::qol::GetConfig().battle_speed_12x && clock && !g_in_decelerate) {
+    float current = 0.0f;
+    if (ReadBattleSpeed(clock, &current)) {
+      const float adjusted =
+          mfmtw::qol::ExtendedBattleSpeedRequest(speed, current, BattleClockPaused(clock));
+      if (adjusted != speed) {
+        mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (12x option)", current, adjusted);
+        speed = adjusted;
+      }
+    }
+  }
+  g_orig_set_battle_speed(clock, speed);
+}
+
+bool StepBattleSpeedM2ex(bool accel, bool fine_step) {
+  void* clock = *GamePtr<void*>(addr::kBattleClockPtr);
+  float current = 0.0f;
+  if (!clock || !ReadBattleSpeed(clock, &current)) return false;
+  bool allowed = true;
+  auto* state = *GamePtr<const int32_t*>(addr::kBattleStatePtr);
+  if (state && *state <= 4) {
+    allowed = GameFn<uint8_t (*)(void*)>(addr::kFnClockSpeedAllowed)(clock) != 0;
+  }
+  if (allowed) {
+    allowed = GameFn<void* (*)()>(addr::kFnBattleSpeedBlocked)() == nullptr;
+  }
+  if (!allowed) return false;
+  const bool paused = BattleClockPaused(clock);
+  const float next = accel
+      ? mfmtw::qol::ExtendedBattleSpeedAccel(current, paused, fine_step)
+      : mfmtw::qol::ExtendedBattleSpeedDecel(current, paused, fine_step);
+  if (g_orig_set_battle_speed) {
+    g_orig_set_battle_speed(clock, next);
+  } else {
+    GameFn<SetBattleSpeedFn>(addr::kFnSetBattleSpeed)(clock, next);
+  }
+  mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (%s%s)",
+                      current, next, accel ? "accel" : "decel",
+                      fine_step ? " fine" : "");
+  return true;
+}
+
+void HookedBattleSpeedAccel(void* self) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.m2ex_mode && cfg.battle_speed_12x) {
+    void* ks = reinterpret_cast<void*>(GameAddr(addr::kKeyState));
+    const bool fine = GameFn<uint8_t (*)(void*, uint32_t)>(addr::kFnKeyStateIsModDown)(ks, 2) != 0;
+    if (StepBattleSpeedM2ex(true, fine)) return;
+  }
+  g_orig_battle_accel(self);
+}
+
+void HookedBattleSpeedDecel(void* self) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.m2ex_mode && cfg.battle_speed_12x) {
+    void* ks = reinterpret_cast<void*>(GameAddr(addr::kKeyState));
+    const bool fine = GameFn<uint8_t (*)(void*, uint32_t)>(addr::kFnKeyStateIsModDown)(ks, 2) != 0;
+    if (StepBattleSpeedM2ex(false, fine)) return;
+  }
+  const bool prev = g_in_decelerate;
+  g_in_decelerate = true;
+  g_orig_battle_decel(self);
+  g_in_decelerate = prev;
+}
+
+// ============================================================================
+// Night Attacks for Any General
+// ============================================================================
+
+uint8_t HookedCanFightAtNight(const void* character) {
+  if (!character) return 0;
+  const void* rec = *reinterpret_cast<const void* const*>(static_cast<const char*>(character) + 0xC0);
+  if (!rec) return 0;
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.m2ex_mode) {
+    const auto& m2 = mfmtw::qol::GetM2exConfig();
+    if (m2.easy_nightfight_set ? m2.easy_nightfight : cfg.easy_nightfight) return 1;
+  }
+  return *reinterpret_cast<const int32_t*>(static_cast<const char*>(rec) + 0x100) != 0 ? 1u : 0u;
+}
+
+// ============================================================================
+// 3D Audio Parity (rolloff_factor, stratmap_rolloff_factor, doppler_factor)
+// ============================================================================
+
+using ParseDescrSoundsFn = int32_t (*)(void* self, uint32_t flag);
+ParseDescrSoundsFn g_orig_parse_descr_sounds = nullptr;
+bool g_audio_parity_logged = false;
+
+int32_t HookedParseDescrSounds(void* self, uint32_t flag) {
+  const int32_t ret = g_orig_parse_descr_sounds(self, flag);
+  const auto& m2 = mfmtw::qol::GetM2exConfig();
+  *GamePtr<float>(addr::kAudioRolloffFactor) = m2.rolloff_factor;
+  *GamePtr<float>(addr::kAudioStratRolloffFactor) = m2.stratmap_rolloff_factor;
+  *GamePtr<float>(addr::kAudioDopplerFactor) = m2.doppler_factor;
+  if (void* mgr = *GamePtr<void*>(addr::kAudioManagerPtr)) {
+    GameFn<void (*)(void*)>(addr::kFnAudioApplyRolloff)(mgr);
+    GameFn<void (*)(void*)>(addr::kFnAudioApplyDoppler)(mgr);
+  }
+  if (!g_audio_parity_logged) {
+    g_audio_parity_logged = true;
+    std::fprintf(stderr, "[m2ex-audio] applied rolloff=%.2f strat_rolloff=%.2f doppler=%.2f\n",
+                 m2.rolloff_factor, m2.stratmap_rolloff_factor, m2.doppler_factor);
+  }
+  return ret;
+}
+
+void HookedMovieQueuePush(void* mgr, void* std_str_path, uint8_t flag, int32_t fac) {
+  if (mfmtw::qol::GetConfig().skip_intro_movies) {
+    const auto ret = reinterpret_cast<uintptr_t>(__builtin_return_address(0));
+    if (ret == GameAddr(addr::kRetStartupSplashMovie) ||
+        ret == GameAddr(addr::kRetStartupIntroMovie)) {
+      mfmtw::qol::DiagLog("movies", "skipped startup splash/intro movie (ret=0x%lx)",
+                          static_cast<unsigned long>(ret));
+      return;
+    }
+  }
+  g_orig_movie_queue_push(mgr, std_str_path, flag, fac);
+}
+
+// ============================================================================
+// Improved Camera Patch Table
+// ============================================================================
+
+// Battle camera height limits {min, max} read by the patched CAM_* instructions.
+constexpr float kImprovedCamMinHeight = 0.1f;
+constexpr float kImprovedCamMaxHeight = 100.0f;
+float* g_cam_height_slab = nullptr;
+
+void SyncBattleCameraHeightLimits() {
+  if (!g_cam_height_slab) return;
+  const auto& m2 = mfmtw::qol::GetM2exConfig();
+  float lo = kImprovedCamMinHeight;
+  float hi = kImprovedCamMaxHeight;
+  if (m2.loaded_from_data) {
+    lo = m2.camera_min_height;
+    hi = m2.camera_max_height;
+  }
+  if (!(lo >= 0.1f)) lo = 0.1f;          // M2EX floor; also rejects NaN
+  if (lo > 100.0f) lo = 100.0f;
+  if (!(hi >= 1.0f)) hi = 1.0f;
+  if (hi > 500.0f) hi = 500.0f;
+  if (hi < lo + 0.5f) hi = lo + 0.5f;
+  if (g_cam_height_slab[0] != lo) g_cam_height_slab[0] = lo;
+  if (g_cam_height_slab[1] != hi) g_cam_height_slab[1] = hi;
+}
+
+uint8_t HookedRtsComputeEyeAndLook(const float target_xyz[3], uint16_t yaw_u16,
+                                   float out_eye[3], float out_look[3], float height) {
+  const uint8_t clamped =
+      g_orig_rts_compute_eye_look(target_xyz, yaw_u16, out_eye, out_look, height);
+  mfmtw::qol::ClampBattleRtsCloseZoomLookAt(out_eye, out_look, height);
+  return clamped;
+}
+
+bool InstallImprovedCameraPatches(HookStats* stats) {
+  auto record = [&](bool ok) {
+    if (ok) ++stats->installed;
+    else ++stats->failed;
+  };
+
+  static constexpr uint8_t kMovssPfx[4] = {0xf3, 0x0f, 0x10, 0x05};   // movss disp(%rip), %xmm0
+  static constexpr uint8_t kMovss1Pfx[4] = {0xf3, 0x0f, 0x10, 0x0d};  // movss disp(%rip), %xmm1
+  static constexpr uint8_t kMovss2Pfx[4] = {0xf3, 0x0f, 0x10, 0x15};  // movss disp(%rip), %xmm2
+  static constexpr uint8_t kMinss0Pfx[4] = {0xf3, 0x0f, 0x5d, 0x05};  // minss disp(%rip), %xmm0
+  static constexpr uint8_t kMinss1Pfx[4] = {0xf3, 0x0f, 0x5d, 0x0d};  // minss disp(%rip), %xmm1
+  static constexpr uint8_t kMinss2Pfx[4] = {0xf3, 0x0f, 0x5d, 0x15};  // minss disp(%rip), %xmm2
+  static constexpr uint8_t kUcomiss2Pfx[3] = {0x0f, 0x2e, 0x15};      // ucomiss disp(%rip), %xmm2
+
+  // Battle camera height limits (CAM_CONTROL_TW / CAM_CONTROLLER_RTS / ZOOM_TO / TRACK_GENERAL).
+  // Stock reads the shared __const literals 3.0f (min) and 40.0f (max). M2EX Mode redirects
+  // every one of those reads to a near data slab {min, max} so descr_ex.txt
+  // camera_min_height / camera_max_height apply at runtime (SyncBattleCameraHeightLimits);
+  // without descr_ex.txt the slab keeps the M2EX fallback values 0.1f / 100.0f.
+  g_cam_height_slab = static_cast<float*>(AllocNearDataSlab(2u * sizeof(float)));
+  if (!g_cam_height_slab) {
+    std::fprintf(stderr, "[ironcrown-feral] camera height slab allocation failed\n");
+    ++stats->failed;
+  } else {
+    g_cam_height_slab[0] = kImprovedCamMinHeight;
+    g_cam_height_slab[1] = kImprovedCamMaxHeight;
+    SyncBattleCameraHeightLimits();
+    const uintptr_t min_addr = reinterpret_cast<uintptr_t>(&g_cam_height_slab[0]);
+    const uintptr_t max_addr = reinterpret_cast<uintptr_t>(&g_cam_height_slab[1]);
+
+    record(PatchRipDisp32ToAddr(0x100391866ULL, 4, 8, kMovssPfx, 4, addr::kConst3_0f, min_addr, "tw_in_min"));
+    record(PatchRipDisp32ToAddr(0x100391872ULL, 4, 8, kMinss0Pfx, 4, addr::kConst40_0f, max_addr, "tw_in_max"));
+    record(PatchRipDisp32ToAddr(0x1003919dfULL, 4, 8, kMovss1Pfx, 4, addr::kConst3_0f, min_addr, "tw_out_min"));
+    record(PatchRipDisp32ToAddr(0x1003919ebULL, 4, 8, kMinss1Pfx, 4, addr::kConst40_0f, max_addr, "tw_out_max"));
+    record(PatchRipDisp32ToAddr(0x100391a7cULL, 4, 8, kMovssPfx, 4, addr::kConst3_0f, min_addr, "tw_m2_min0"));
+    record(PatchRipDisp32ToAddr(0x100391a9dULL, 4, 8, kMovss1Pfx, 4, addr::kConst3_0f, min_addr, "tw_m2_min1"));
+
+    // CAM_CONTROLLER_RTS
+    record(PatchRipDisp32ToAddr(0x100391ca0ULL, 4, 8, kMovss2Pfx, 4, addr::kConst3_0f, min_addr, "rts_act_min"));
+    record(PatchRipDisp32ToAddr(0x100391cacULL, 4, 8, kMinss2Pfx, 4, addr::kConst40_0f, max_addr, "rts_act_max"));
+    record(PatchRipDisp32ToAddr(0x10039232cULL, 3, 7, kUcomiss2Pfx, 3, addr::kConst40_0f, max_addr, "rts_cmp_max"));
+    record(PatchRipDisp32ToAddr(0x100392389ULL, 4, 8, kMovssPfx, 4, addr::kConst3_0f, min_addr, "rts_zoomin_min"));
+
+    // 0x100392339: `movl $40.0f, height(%rip)` (10B) runs when height > max. Replace it with
+    // `minss max(%rip), %xmm2; jmp 0x100392324` (8B + 2B): xmm2 holds the new height, the
+    // jump re-stores min(height, max) at 0x100392324, and the re-test at 0x10039232c
+    // (now equal) takes the jbe out to 0x1003924c5. No branch targets 0x10039233a..0x100392342.
+    static constexpr uint8_t kExpectedRtsStoreMax[10] = {
+        0xc7, 0x05, 0x59, 0xcf, 0xc1, 0x01, 0x00, 0x00, 0x20, 0x42};
+    uint8_t rts_clamp_max[10] = {0xf3, 0x0f, 0x5d, 0x15, 0x00, 0x00, 0x00, 0x00, 0xeb, 0xe1};
+    const int64_t rts_disp64 = static_cast<int64_t>(max_addr) -
+                               static_cast<int64_t>(GameAddr(addr::kInsnRtsStoreMaxHeight) + 8u);
+    const int32_t rts_disp = static_cast<int32_t>(rts_disp64);
+    if (static_cast<int64_t>(rts_disp) == rts_disp64) {
+      std::memcpy(rts_clamp_max + 4, &rts_disp, sizeof(rts_disp));
+      record(PatchBytes(addr::kInsnRtsStoreMaxHeight, kExpectedRtsStoreMax, rts_clamp_max,
+                        sizeof(kExpectedRtsStoreMax), "rts_store_max_cfg"));
+    } else {
+      ++stats->failed;
+    }
+
+    // ZOOM_TO & TRACK_GENERAL
+    record(PatchRipDisp32ToAddr(0x10078d082ULL, 4, 8, kMinss0Pfx, 4, addr::kConst40_0f, max_addr, "zoomto_max"));
+    record(PatchRipDisp32ToAddr(0x10078d08aULL, 4, 8, kMovss1Pfx, 4, addr::kConst3_0f, min_addr, "zoomto_min"));
+    record(PatchRipDisp32ToAddr(0x10078e042ULL, 4, 8, kMinss1Pfx, 4, addr::kConst40_0f, max_addr, "trackgen_max"));
+  }
+
+  // RTM_CAM max height (40.0f -> 100.0f)
+  record(PatchRipDisp32(0x1005bac02ULL, 4, 8, kMinss1Pfx, 4, addr::kConst40_0f, addr::kConst100_0f, "rtm_max0"));
+  record(PatchRipDisp32(0x1005bac6cULL, 4, 8, kMinss1Pfx, 4, addr::kConst40_0f, addr::kConst100_0f, "rtm_max1"));
+
+  // Campaign map max zoom (STRAT_MAP_VIEW): 1.08f -> 1.8f (4 sites)
+  static constexpr uint64_t kStratZoomMaxSites[4] = {
+      0x100b1a1a0ULL, 0x100b1a210ULL, 0x100b1a290ULL, 0x100b1a310ULL};
+  for (int i = 0; i < 4; ++i) {
+    char label[32];
+    std::snprintf(label, sizeof(label), "strat_zoom_max_%d", i);
+    record(PatchRipDisp32(kStratZoomMaxSites[i], 4, 8, kMinss1Pfx, 4,
+                          addr::kConst1_08f, addr::kConst1_8f, label));
+  }
+
+  // Clamp campaign overlay Z-bias across the extended zoom range [0.20, 1.80]
+  // so green movement range, borders, and arrows stay above terrain.
+  static constexpr uint8_t kPreStratOverlayZBias[19] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x05, 0x2d, 0xdc, 0x31, 0x03,
+      0xf3, 0x0f, 0x10, 0x80, 0x40, 0x72, 0x00, 0x00};
+  static constexpr RipRelFixup kStratOverlayZBiasFixup{7, 11};
+  record(InstallDetourRelocated(addr::kFnStratOverlaySetZBias, 19,
+                                kPreStratOverlayZBias, 19,
+                                &kStratOverlayZBiasFixup, 1,
+                                reinterpret_cast<void*>(&HookedStratOverlaySetZBias),
+                                reinterpret_cast<void**>(&g_orig_strat_overlay_zbias),
+                                "StratOverlaySetZBias"));
+
+  static constexpr uint8_t kPreRtsComputeEyeAndLook[15] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+      0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x50};
+  record(InstallDetour(addr::kFnRtsCamComputeEyeAndLook, 15,
+                       kPreRtsComputeEyeAndLook, sizeof(kPreRtsComputeEyeAndLook),
+                       reinterpret_cast<void*>(&HookedRtsComputeEyeAndLook),
+                       reinterpret_cast<void**>(&g_orig_rts_compute_eye_look),
+                       "CAM_CONTROLLER_RTS::ComputeEyeAndLook"));
+  return true;
+}
+
+void InstallAlwaysOnCameraAndCapPatches(HookStats* stats) {
+  auto record = [&](bool ok) {
+    if (ok) ++stats->installed;
+    else ++stats->failed;
+  };
+  static constexpr uint8_t kMovss1Pfx[4] = {0xf3, 0x0f, 0x10, 0x0d};  // movss disp(%rip), %xmm1
+
+  // Always-on unit far-cull distance (8 sites: 400.0f -> 2000.0f)
+  static constexpr uint64_t kCullSites[8] = {
+      0x100a9061bULL, 0x100a90968ULL, 0x100a90cceULL, 0x100a91018ULL,
+      0x100a9138bULL, 0x100a916d8ULL, 0x100a91a7bULL, 0x100a91dd8ULL};
+  for (int i = 0; i < 8; ++i) {
+    char label[32];
+    std::snprintf(label, sizeof(label), "unit_cull_%d", i);
+    record(PatchRipDisp32(kCullSites[i], 4, 8, kMovss1Pfx, 4, addr::kConst400_0f,
+                          addr::kConst2000_0f, label));
+  }
+
+  // Per-unit EDU max soldier clamp: 300 (0x12c) -> 512 (0x200)
+  static constexpr uint8_t kExpectedMax300[11] = {
+      0x3d, 0x2c, 0x01, 0x00, 0x00, 0x41, 0xbf, 0x2c, 0x01, 0x00, 0x00};
+  static constexpr uint8_t kReplaceMax512[11] = {
+      0x3d, 0x00, 0x02, 0x00, 0x00, 0x41, 0xbf, 0x00, 0x02, 0x00, 0x00};
+  record(PatchBytes(addr::kPatchEduUnitMaxSoldiers, kExpectedMax300, kReplaceMax512,
+                    sizeof(kExpectedMax300), "EDU_CreateUnit_max_soldiers_512"));
+}
+
+}  // namespace
+
+void TriggerBattleSpeedStep(bool accel, bool fine_step) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.m2ex_mode || !cfg.battle_speed_12x) return;
+  auto* state = *GamePtr<const int32_t*>(addr::kBattleStatePtr);
+  if (!state) return;
+  StepBattleSpeedM2ex(accel, fine_step);
+}
+
+void RefreshCameraAndCutsceneFlags() {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.m2ex_mode && cfg.improved_camera) {
+    SyncBattleCameraHeightLimits();
+    *GamePtr<uint8_t>(addr::kCameraRestrictCfg) = 0;
+    *GamePtr<uint8_t>(addr::kLiveRestrictCam) = 0;
+    *GamePtr<int32_t>(addr::kLiveRestrictCamMode) = 0;
+    *GamePtr<uint8_t>(addr::kLockCamRestrict) = 0;
+    if (auto* camp = *GamePtr<uint8_t*>(addr::kCampaignOptionsPtr)) {
+      camp[0x4960] = 0;
+    }
+  }
+  if (cfg.no_event_cutscenes) {
+    *GamePtr<uint8_t>(addr::kEventCutscenesCfg) = 0;
+  }
+  if (cfg.unlimited_men) {
+    *GamePtr<uint8_t>(addr::kUnlimitedMenOnBattlefield) = 1u;
+    *GamePtr<uint32_t>(addr::kMaxSoldiersOnBattlefield) = 100000u;
+  }
+}
+
+HookStats InstallCameraSpeedHooks() {
+  HookStats stats{};
+  auto record = [&](bool ok) {
+    if (ok) ++stats.installed;
+    else ++stats.failed;
+  };
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+  RefreshCameraAndCutsceneFlags();
+  if (cfg.m2ex_mode) {
+    InstallAlwaysOnCameraAndCapPatches(&stats);
+  }
+
+  if (cfg.m2ex_mode && cfg.improved_camera) {
+    InstallImprovedCameraPatches(&stats);
+  }
+
+  if (cfg.m2ex_mode && (cfg.improved_camera || cfg.campaign_rotate_camera)) {
+    static constexpr uint8_t kPreInitCulling[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68};
+    record(InstallDetour(addr::kFnStratMapInitCulling, 17, kPreInitCulling, sizeof(kPreInitCulling),
+                         reinterpret_cast<void*>(&HookedInitCullingRadii),
+                         reinterpret_cast<void**>(&g_orig_init_culling),
+                         "STRAT_MAP_VIEW::init_culling_radii"));
+
+    static constexpr uint8_t kExpStratTerrainDraw[40] = {
+        0x43, 0x8b, 0x74, 0x34, 0xf0,
+        0x43, 0x8b, 0x54, 0x34, 0xf4,
+        0x48, 0x8b, 0xbb, 0xe8, 0x11, 0x00, 0x00,
+        0x48, 0x8b, 0x8b, 0xf0, 0x11, 0x00, 0x00,
+        0x47, 0x8b, 0x44, 0x34, 0xf8,
+        0x47, 0x8b, 0x4c, 0x34, 0xfc,
+        0x48, 0x83, 0xec, 0x08,
+        0x6a, 0x00,
+    };
+    static constexpr uint8_t kRepStratTerrainDraw[40] = {
+        0x43, 0x8b, 0x44, 0x34, 0xf0,
+        0x43, 0x8b, 0x54, 0x34, 0xf4,
+        0x48, 0x8b, 0xbb, 0xe8, 0x11, 0x00, 0x00,
+        0x48, 0x8b, 0x8b, 0xf0, 0x11, 0x00, 0x00,
+        0x31, 0xf6,
+        0x45, 0x31, 0xc0,
+        0x47, 0x8b, 0x4c, 0x34, 0xfc,
+        0x48, 0x83, 0xec, 0x08,
+        0x50,
+        0x90,
+    };
+    record(PatchBytes(addr::kPatchStratTerrainBaseVert, kExpStratTerrainDraw,
+                      kRepStratTerrainDraw, sizeof(kExpStratTerrainDraw),
+                      "STRAT_MAP_VIEW::render_terrain_base_vertex"));
+  }
+
+  if (cfg.m2ex_mode && cfg.campaign_rotate_camera) {
+    static constexpr uint8_t kPreComputeEye[18] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnStratMapComputeEyeLook, 18, kPreComputeEye, sizeof(kPreComputeEye),
+                         reinterpret_cast<void*>(&HookedComputeCameraEyeLook),
+                         reinterpret_cast<void**>(&g_orig_compute_eye_look),
+                         "STRAT_MAP_VIEW::compute_camera_eye_look"));
+
+    static constexpr uint8_t kPrePanWrapper[8] = {0x55, 0x48, 0x89, 0xe5, 0x89, 0xf2, 0x89, 0xfe};
+    record(InstallDetour(addr::kFnStratMapPanWrapper, 15, kPrePanWrapper, sizeof(kPrePanWrapper),
+                         reinterpret_cast<void*>(&HookedStratMapPanWrapper), nullptr,
+                         "StratMapPan_wrapper"));
+  }
+
+  if (cfg.m2ex_mode && cfg.battle_speed_12x) {
+    static constexpr uint8_t kPreSetBattleSpeed[9] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnSetBattleSpeed, 15, kPreSetBattleSpeed, sizeof(kPreSetBattleSpeed),
+                         reinterpret_cast<void*>(&HookedSetBattleSpeed),
+                         reinterpret_cast<void**>(&g_orig_set_battle_speed), "SetBattleSpeed"));
+
+    record(PatchVtableSlot(addr::kVtBattleSpeedAccelSlot, addr::kFnBattleSpeedAccelExpected,
+                           reinterpret_cast<void*>(&HookedBattleSpeedAccel),
+                           reinterpret_cast<void**>(&g_orig_battle_accel),
+                           "BattleSpeedAccelerate"));
+    record(PatchVtableSlot(addr::kVtBattleSpeedDecelSlot, addr::kFnBattleSpeedDecelExpected,
+                           reinterpret_cast<void*>(&HookedBattleSpeedDecel),
+                           reinterpret_cast<void**>(&g_orig_battle_decel),
+                           "BattleSpeedDecelerate"));
+
+    static constexpr uint8_t kMovss2Pfx[4] = {0xf3, 0x0f, 0x10, 0x15};
+    record(PatchRipDisp32(addr::kInsnSetPlayerSpeedClamp10, 4, 8, kMovss2Pfx, 4,
+                          addr::kConst10_0f, addr::kConst12_0f, "Battle::SetPlayerSpeed_12x"));
+
+    static constexpr uint8_t kExpCamSpeedThrottle[6] = {0x0f, 0x84, 0xc3, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kRepCamSpeedThrottle[6] = {0xe9, 0xc4, 0x00, 0x00, 0x00, 0x90};
+    record(PatchBytes(addr::kPatchCamMgrSpeedThrottle, kExpCamSpeedThrottle, kRepCamSpeedThrottle,
+                      sizeof(kExpCamSpeedThrottle), "CAM_MGR::Update_keep_battle_speed"));
+  }
+
+  if (cfg.m2ex_mode) {
+    static constexpr uint8_t kPreNightFight[11] = {
+        0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x87, 0xc0, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnCanFightAtNight, 18, kPreNightFight, sizeof(kPreNightFight),
+                         reinterpret_cast<void*>(&HookedCanFightAtNight), nullptr,
+                         "CHARACTER::can_fight_at_night"));
+
+    static constexpr uint8_t kPreParseDescrSounds[20] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+        0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xb8, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnParseDescrSounds, 20, kPreParseDescrSounds,
+                         sizeof(kPreParseDescrSounds),
+                         reinterpret_cast<void*>(&HookedParseDescrSounds),
+                         reinterpret_cast<void**>(&g_orig_parse_descr_sounds),
+                         "Audio::ParseDescrSounds"));
+  }
+
+  if (cfg.m2ex_mode || cfg.skip_intro_movies) {
+    static constexpr uint8_t kPreMovieQueuePush[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x89, 0xcb, 0x41, 0x89, 0xd6};
+    record(InstallDetour(addr::kFnMovieQueuePush, 16, kPreMovieQueuePush,
+                         sizeof(kPreMovieQueuePush),
+                         reinterpret_cast<void*>(&HookedMovieQueuePush),
+                         reinterpret_cast<void**>(&g_orig_movie_queue_push),
+                         "MovieQueue_Push"));
+  }
+
+  return stats;
+}
+
+}  // namespace mfmtw::feral
