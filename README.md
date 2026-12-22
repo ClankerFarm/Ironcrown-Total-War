@@ -52,16 +52,18 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 ### Campaign & Gameplay Extras
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
 - **No Fog of War in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
+- **Group Army Cards:** Sorts your army's unit cards: faction leader, heir, other generals by unit strength, then matching troops together, with melee infantry before ranged infantry and cavalry.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
 - **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
 - **Universal Armour Upgrades** & **Population on Disband** support.
 
 ### Battle, Camera & Controls
 - **Unit Health & Ammo Bars:** Optional unit health bars in battle, plus a half-thickness blue ammo bar above the health bar for missile units.
-- **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) if macOS input delivery stalls.
+- **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) and the battle pause key (`P`) if macOS input delivery stalls.
 - **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
 - **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly.
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
+- **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
 - **Clear Formation Markers**, **Disable Battle Cutscenes**, and **Unlimited Battlefield Reinforcements**.
 
