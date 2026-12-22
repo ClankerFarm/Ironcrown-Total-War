@@ -991,24 +991,56 @@ struct PendingKeyEdge {
   bool down = false;
   bool active = false;
   uint64_t t_ms = 0;
+  uint32_t ticks = 0;
+};
+
+struct SuppressedKeyEdge {
+  uint16_t vk = 0;
+  bool down = false;
+  uint64_t until_ms = 0;
 };
 
 constexpr size_t kKeyRescueCap = 64;
-constexpr uint64_t kKeyRescueDelayMs = 60;
+constexpr size_t kKeySuppressCap = 32;
+constexpr uint64_t kKeyRescueDelayMs = 90;
+constexpr uint32_t kKeyRescueMinTicks = 2;
 constexpr uint64_t kKeyRescueMaxAgeMs = 1000;
+constexpr uint64_t kKeyRescueSuppressMs = 600;
 
 std::mutex g_key_rescue_mu;
 PendingKeyEdge g_key_rescue[kKeyRescueCap]{};
+SuppressedKeyEdge g_key_suppress[kKeySuppressCap]{};
 
-void CancelKeyRescueEdge(uint16_t vk, bool down) {
+// Returns true if this native key event is a late duplicate of an edge we already rescued.
+bool ConsumeKeyRescueEdge(uint16_t vk, bool down, uint64_t now_ms) {
   std::lock_guard<std::mutex> lock(g_key_rescue_mu);
   for (auto& e : g_key_rescue) {
     if (e.active && e.vk == vk && e.down == down) {
       e.active = false;
+      return false;
+    }
+  }
+  for (auto& s : g_key_suppress) {
+    if (s.until_ms != 0 && now_ms <= s.until_ms && s.vk == vk && s.down == down) {
+      s.until_ms = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+void RecordSuppressedKeyEdgeLocked(uint16_t vk, bool down, uint64_t now_ms) {
+  size_t slot = 0;
+  for (size_t i = 0; i < kKeySuppressCap; ++i) {
+    if (g_key_suppress[i].until_ms == 0 || now_ms > g_key_suppress[i].until_ms) {
+      slot = i;
       break;
     }
   }
+  g_key_suppress[slot] = SuppressedKeyEdge{vk, down, now_ms + kKeyRescueSuppressMs};
 }
+
+int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_t lParam);
 
 void TickKeyRescue() {
   void* hwnd = g_last_wndproc_hwnd.load();
@@ -1020,12 +1052,14 @@ void TickKeyRescue() {
     std::lock_guard<std::mutex> lock(g_key_rescue_mu);
     for (auto& e : g_key_rescue) {
       if (!e.active) continue;
+      ++e.ticks;
       const uint64_t age = (now >= e.t_ms) ? (now - e.t_ms) : 0;
       if (age > kKeyRescueMaxAgeMs) {
         e.active = false;
-      } else if (age >= kKeyRescueDelayMs && due_count < 16) {
+      } else if (e.ticks >= kKeyRescueMinTicks && age >= kKeyRescueDelayMs && due_count < 16) {
         due[due_count++] = e;
         e.active = false;
+        RecordSuppressedKeyEdgeLocked(e.vk, e.down, now);
       }
     }
   }
@@ -1033,7 +1067,7 @@ void TickKeyRescue() {
     g_rescue_depth.fetch_add(1);
     for (size_t i = 0; i < due_count; ++i) {
       const uint32_t msg = due[i].down ? kWmKeyDown : kWmKeyUp;
-      g_orig_wndproc(hwnd, msg, static_cast<uint64_t>(due[i].vk), due[i].lparam);
+      HookedCoreInputWndProc(hwnd, msg, static_cast<uint64_t>(due[i].vk), due[i].lparam);
     }
     g_rescue_depth.fetch_sub(1);
   }
@@ -1172,9 +1206,13 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
   if (hWnd) g_last_wndproc_hwnd.store(hWnd);
   if (g_rescue_depth.load() == 0) {
     if (msg == kWmKeyDown || msg == kWmSysKeyDown) {
-      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), true);
+      if (ConsumeKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), true, RescueNowMs())) {
+        return 0;
+      }
     } else if (msg == kWmKeyUp || msg == kWmSysKeyUp) {
-      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false);
+      if (ConsumeKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false, RescueNowMs())) {
+        return 0;
+      }
     }
     if (msg == kWmKeyDown && wParam == kVkP) {
       bool pass = true;
@@ -1444,6 +1482,7 @@ void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down) {
       e.down = down;
       e.active = true;
       e.t_ms = now;
+      e.ticks = 0;
       break;
     }
   }

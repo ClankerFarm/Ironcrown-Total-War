@@ -5,7 +5,9 @@ set -euo pipefail
 DMG="$1"
 VERSION="$2"
 MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/ironcrown-verify.XXXXXX")"
+HOST=""
 cleanup() {
+  [[ -n "$HOST" ]] && rm -f "$HOST" 2>/dev/null || true
   hdiutil detach "$MOUNT" -force >/dev/null 2>&1 || true
   rmdir "$MOUNT" 2>/dev/null || true
 }
@@ -31,7 +33,7 @@ built_commit="$(plutil -extract IroncrownSourceCommit raw "$APP/Contents/Info.pl
 source_switches="$(grep -rhoE '"MFMTW_[A-Z0-9_]+"' "$REPO_ROOT/feral-extender/src" | tr -d '"' | sort -u)"
 packaged_switches="$(strings -a "$DYLIB" | grep -oE '^MFMTW_[A-Z0-9_]+$' | sort -u)"
 [[ "$source_switches" == "$packaged_switches" ]] || \
-  fail "extender switches differ from the source: $(diff <(echo "$source_switches") <(echo "$packaged_switches") | grep '^[<>]' | tr '\n' ' ')"
+  fail "extender switches differ from the source: $({ diff <(echo "$source_switches") <(echo "$packaged_switches") || true; } | grep '^[<>]' | tr '\n' ' ')"
 
 for f in descr_campaign_ai_db_ex.xml descr_campaign_ai_db_improved.xml \
          descr_formations_ai_improved.txt descr_pathfinding_improved.txt descr_difficulty.txt; do

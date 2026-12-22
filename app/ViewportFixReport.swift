@@ -42,8 +42,9 @@ enum ViewportFixReport: Equatable {
         guard let data = try? handle.read(upToCount: 256 * 1024) else { return .notRequested }
         let report = parse(log: String(decoding: data, as: UTF8.self))
         if report == .notLoaded,
-           let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-           now.timeIntervalSince(modified) < 20 {
+           let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+           let started = (attrs[.creationDate] as? Date) ?? (attrs[.modificationDate] as? Date),
+           now.timeIntervalSince(started) < 20 {
             return .notRequested  // The game may still be starting.
         }
         return report

@@ -365,41 +365,44 @@ bool ProcessCocoaEvent(NSEvent* event) {
     ev.battle_fps_keyset = IsBattleFpsKeysetActive();
   }
 
-  std::lock_guard<std::mutex> lock(g_input_mu);
-  UpdateModifiersFromFlagsLocked(flags);
-  if (space_changed) g_raw.space = space_val;
+  bool swallow = false;
+  {
+    std::lock_guard<std::mutex> lock(g_input_mu);
+    UpdateModifiersFromFlagsLocked(flags);
+    if (space_changed) g_raw.space = space_val;
 
-  if (!track_in_filter) return false;
+    if (track_in_filter) {
+      // Safety guards: never leave drag/MMB swallow states latched outside their active mode.
+      if (g_filter.battle_drag_mode != mfmtw::qol::FormationDragMode::None && !ev.battle_camera_active) {
+        g_filter.battle_drag_mode = mfmtw::qol::FormationDragMode::None;
+        g_filter.battle_drag_release_pending = false;
+        g_filter.battle_drag_cancel_pending = true;
+        mfmtw::qol::DiagLog("input", "cleared stale battle_drag_mode outside battle camera");
+      }
+      if (g_filter.strat_mmb_down && type == NSEventTypeLeftMouseDown &&
+          (([NSEvent pressedMouseButtons] & (1u << 2)) == 0)) {
+        g_filter.strat_mmb_down = false;
+        mfmtw::qol::DiagLog("input", "cleared stale strat_mmb_down on LMB down");
+      }
 
-  // Safety guards: never leave drag/MMB swallow states latched outside their active mode.
-  if (g_filter.battle_drag_mode != mfmtw::qol::FormationDragMode::None && !ev.battle_camera_active) {
-    g_filter.battle_drag_mode = mfmtw::qol::FormationDragMode::None;
-    g_filter.battle_drag_release_pending = false;
-    g_filter.battle_drag_cancel_pending = true;
-    mfmtw::qol::DiagLog("input", "cleared stale battle_drag_mode outside battle camera");
-  }
-  if (g_filter.strat_mmb_down && type == NSEventTypeLeftMouseDown &&
-      (([NSEvent pressedMouseButtons] & (1u << 2)) == 0)) {
-    g_filter.strat_mmb_down = false;
-    mfmtw::qol::DiagLog("input", "cleared stale strat_mmb_down on LMB down");
-  }
-
-  const bool consumed = mfmtw::qol::TransformInputEvent(
-      ev, g_filter, cfg.wasd, cfg.cmd_drag, cfg.campaign_rotate_camera,
-      text_active, cfg.drag_rotate_option, cfg.m2ex_mode);
-  const bool swallow = allow_swallow && consumed;
-  if (is_left_edge) {
-    NoteMouseEdgeForRescue(event, mfmtw::qol::ClickButton::Left,
-                           type == NSEventTypeLeftMouseDown, swallow, ev);
-  } else if (is_right_edge) {
-    NoteMouseEdgeForRescue(event, mfmtw::qol::ClickButton::Right,
-                           type == NSEventTypeRightMouseDown, swallow, ev);
-  }
-  if (swallow && (is_left_edge || is_right_edge)) {
-    mfmtw::qol::DiagLog("input", "cocoa swallowed %s type=%d drag_mode=%d battle_cam=%d",
-                        is_right_edge ? "RMB" : "LMB",
-                        static_cast<int>(type), static_cast<int>(g_filter.battle_drag_mode),
-                        ev.battle_camera_active ? 1 : 0);
+      const bool consumed = mfmtw::qol::TransformInputEvent(
+          ev, g_filter, cfg.wasd, cfg.cmd_drag, cfg.campaign_rotate_camera,
+          text_active, cfg.drag_rotate_option, cfg.m2ex_mode);
+      swallow = allow_swallow && consumed;
+      if (is_left_edge) {
+        NoteMouseEdgeForRescue(event, mfmtw::qol::ClickButton::Left,
+                               type == NSEventTypeLeftMouseDown, swallow, ev);
+      } else if (is_right_edge) {
+        NoteMouseEdgeForRescue(event, mfmtw::qol::ClickButton::Right,
+                               type == NSEventTypeRightMouseDown, swallow, ev);
+      }
+      if (swallow && (is_left_edge || is_right_edge)) {
+        mfmtw::qol::DiagLog("input", "cocoa swallowed %s type=%d drag_mode=%d battle_cam=%d",
+                            is_right_edge ? "RMB" : "LMB",
+                            static_cast<int>(type), static_cast<int>(g_filter.battle_drag_mode),
+                            ev.battle_camera_active ? 1 : 0);
+      }
+    }
   }
   if (!swallow &&
       (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp || type == NSEventTypeFlagsChanged)) {

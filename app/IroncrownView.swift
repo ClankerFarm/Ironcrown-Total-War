@@ -174,6 +174,7 @@ struct IroncrownView: View {
         label: (Element) -> String
     ) -> some View {
         let entries = options.map { (value: $0[keyPath: value], label: label($0)) }
+        let selectedLabel = entries.first { $0.value == selection.wrappedValue }?.label ?? "Select\u{2026}"
         return Menu {
             ForEach(entries, id: \.value) { entry in
                 Button {
@@ -187,10 +188,11 @@ struct IroncrownView: View {
                 }
             }
         } label: {
-            Text(entries.first { $0.value == selection.wrappedValue }?.label ?? "Select\u{2026}")
+            Text(selectedLabel)
                 .lineLimit(1)
         }
-        .accessibilityLabel(title)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(selectedLabel))
     }
 
     // MARK: - Play tab

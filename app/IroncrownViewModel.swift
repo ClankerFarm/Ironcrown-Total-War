@@ -924,6 +924,7 @@ final class IroncrownViewModel: ObservableObject {
                             enableEventMovies: false
                         )
                     )
+                    appliedFeralPrefs = true
                 }
                 args = FeralPreferencesStore.buildLaunchArguments(
                     FeralPreferencesStore.LaunchArgumentsOptions(
