@@ -239,16 +239,33 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     return;
   }
 
-  if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.expanded_console ||
-      cfg.clear_formation_markers || cfg.run_by_default) {
-    mfmtw::feral::InstallCocoaInputHook();
-  }
+  mfmtw::feral::InstallCocoaInputHook();
 
   mfmtw::feral::HookStats total{};
   auto accumulate = [&](const mfmtw::feral::HookStats& s) {
     total.installed += s.installed;
     total.failed += s.failed;
   };
+  {
+    // Prevent the Feral presentation viewport-shrinking/resizing bug at 0x10155cac0
+    // by returning the input rectangle unchanged in xmm0:xmm1.
+    constexpr uint64_t kViewportTransformVa = 0x10155cac0ULL;
+    constexpr uint8_t kExpected[10] = {
+        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48};
+    constexpr uint8_t kPassthrough[10] = {
+        0xF2, 0x0F, 0x10, 0x06,        // movsd (%rsi), %xmm0
+        0xF2, 0x0F, 0x10, 0x4E, 0x08,  // movsd 8(%rsi), %xmm1
+        0xC3};                         // retq
+    const auto* cur = reinterpret_cast<const uint8_t*>(kViewportTransformVa + g_main_slide);
+    if (std::memcmp(cur, kPassthrough, sizeof(kPassthrough)) != 0) {
+      if (mfmtw::feral::PatchBytes(kViewportTransformVa, kExpected, kPassthrough,
+                                   sizeof(kPassthrough), "ViewportShrinkFix")) {
+        ++total.installed;
+      } else {
+        ++total.failed;
+      }
+    }
+  }
   if (cfg.m2ex_mode) {
     accumulate(mfmtw::feral::InstallCasOverflowFixHooks());
     accumulate(mfmtw::feral::InstallUiTexturePageCapHooks());
