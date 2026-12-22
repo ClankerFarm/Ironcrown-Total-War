@@ -30,7 +30,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
 
-Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders on disk are never modified — when the extender is enabled, Ironcrown applies lightweight in-memory runtime patches at launch (including the fix for the known viewport-shrinking issue).
+Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders on disk are never modified — Ironcrown applies its runtime patches in memory at launch.
 
 ## M2EX Mode
 
@@ -39,7 +39,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files.
 - **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, and expanded mod configuration support.
-- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown launches the unmodified base game with no runtime extension loaded.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, the only thing Ironcrown changes in the running game is the 10-byte picture size fix. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
 
 ## Features
 
@@ -67,6 +67,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 
 ### Display, Performance & Diagnostics
 - **Display Mode & Frame Rate Limit:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable an optional on-screen FPS counter.
+- **Keep Picture at Full Size:** Stops Feral's engine from shrinking the game picture inside its window. On by default in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
 - **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
 - **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).
