@@ -154,6 +154,8 @@ void InitFromEnv() {
     g_cfg.replenish_all = scope && std::strcmp(scope, "all") == 0;
   }
   g_cfg.windowed = EnvFlag("MFMTW_WINDOWED");
+  g_cfg.viewport_fix = EnvFlagDefault("MFMTW_VIEWPORT_FIX", true);
+  g_cfg.viewport_only = EnvFlag("MFMTW_VIEWPORT_ONLY");
   g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
 
   if (!g_cfg.m2ex_mode) {

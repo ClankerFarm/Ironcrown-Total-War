@@ -1,5 +1,6 @@
 #include "hook_engine.h"
 #include "hooks_modules.h"
+#include "hooks_viewport.h"
 #include "input_cocoa.h"
 #include "qol_features.h"
 
@@ -210,6 +211,15 @@ __attribute__((constructor)) void IroncrownFeralInit() {
   mfmtw::qol::InitFromEnv();
   ComputeMainTextBounds();
   g_pid = ::getpid();
+
+  if (mfmtw::qol::GetConfig().viewport_only) {
+    // Default launch with every feature off: fix the viewport and leave the rest of the
+    // game (signal handlers, input, animation, pause behaviour) exactly as Feral shipped it.
+    mfmtw::feral::InitHookEngine(g_main_slide, g_main_text_start, g_main_text_end);
+    mfmtw::feral::InstallViewportFix();
+    return;
+  }
+
   InstallSignalHandlers();
   std::atexit(IroncrownAtExit);
 
@@ -232,6 +242,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
 
   mfmtw::feral::InitHookEngine(g_main_slide, g_main_text_start, g_main_text_end);
   if (!mfmtw::feral::IsKnownFeralBinary()) {
+    mfmtw::feral::InstallViewportFix();  // Changes nothing here; reports status=unsupported.
     std::fprintf(stderr,
                  "[ironcrown-feral] warning: loaded into non-matching binary (%s); hooks skipped\n",
                  image_name ? image_name : "(unknown)");
@@ -246,26 +257,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     total.installed += s.installed;
     total.failed += s.failed;
   };
-  {
-    // Prevent the Feral presentation viewport-shrinking/resizing bug at 0x10155cac0
-    // by returning the input rectangle unchanged in xmm0:xmm1.
-    constexpr uint64_t kViewportTransformVa = 0x10155cac0ULL;
-    constexpr uint8_t kExpected[10] = {
-        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48};
-    constexpr uint8_t kPassthrough[10] = {
-        0xF2, 0x0F, 0x10, 0x06,        // movsd (%rsi), %xmm0
-        0xF2, 0x0F, 0x10, 0x4E, 0x08,  // movsd 8(%rsi), %xmm1
-        0xC3};                         // retq
-    const auto* cur = reinterpret_cast<const uint8_t*>(kViewportTransformVa + g_main_slide);
-    if (std::memcmp(cur, kPassthrough, sizeof(kPassthrough)) != 0) {
-      if (mfmtw::feral::PatchBytes(kViewportTransformVa, kExpected, kPassthrough,
-                                   sizeof(kPassthrough), "ViewportShrinkFix")) {
-        ++total.installed;
-      } else {
-        ++total.failed;
-      }
-    }
-  }
+  accumulate(mfmtw::feral::InstallViewportFix());
   if (cfg.m2ex_mode) {
     accumulate(mfmtw::feral::InstallCasOverflowFixHooks());
     accumulate(mfmtw::feral::InstallUiTexturePageCapHooks());

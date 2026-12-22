@@ -47,6 +47,8 @@ struct Config {
   bool fix_pikemen = false;    // MFMTW_FIX_PIKEMEN=0 disables pikemen secondary/rank fix (under M2EX Mode)
   bool fix_two_handers = false; // MFMTW_FIX_TWO_HANDERS=0 disables two-handed melee fix (under M2EX Mode)
   bool fix_gunpowder = false;  // MFMTW_FIX_GUNPOWDER=0 disables fire-by-rank/aim fix (under M2EX Mode)
+  bool viewport_fix = true;    // MFMTW_VIEWPORT_FIX=0 leaves Feral's presentation viewport alone
+  bool viewport_only = false;  // MFMTW_VIEWPORT_ONLY: install the viewport fix and nothing else
   bool windowed = false;       // MFMTW_WINDOWED: free mouse cursor outside game window
 };
 

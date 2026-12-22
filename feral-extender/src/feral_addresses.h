@@ -329,6 +329,12 @@ inline constexpr uint64_t kFnConstrainCursorToWindow = 0x100e0c870ULL; // 18B cl
 inline constexpr uint64_t kFnApplyMouseAssociated = 0x100eb6be0ULL;    // 18B clean
 inline constexpr uint64_t kFnWarpCursor = 0x100eb68f0ULL;              // 20B clean
 
+// ── Presentation viewport shrink fix (hooks_viewport.cpp) ────────────────────
+// Rect Transform(this, const Rect&): insets the presentation rect (16B in xmm0:xmm1).
+inline constexpr uint64_t kFnViewportTransform = 0x10155cac0ULL;
+inline constexpr uint64_t kFnMetalSetViewport1 = 0x10127f3c0ULL;  // 15B clean, packet in rdx
+inline constexpr uint64_t kFnMetalSetViewport2 = 0x1012fb130ULL;  // 17B clean, packet in rcx
+
 // ── Garrison unit card drag/selection lock hooks ─────────────────────────────
 inline constexpr uint64_t kVtUiUnitCard = 0x101e06888ULL;
 inline constexpr uint64_t kVtUiUnitCardOnMouseEventSlot = 0x101e06a40ULL;      // vtable + 0x1b8
