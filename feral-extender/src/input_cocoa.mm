@@ -6,12 +6,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 
 #include "feral_addresses.h"
 #include "hook_engine.h"
 #include "qol_features.h"
+#include "window_cocoa.h"
 
 namespace mfmtw::feral {
 
@@ -24,6 +26,7 @@ constexpr unsigned short kVK_ANSI_D = 0x02;
 constexpr unsigned short kVK_ANSI_Q = 0x0C;
 constexpr unsigned short kVK_ANSI_W = 0x0D;
 constexpr unsigned short kVK_ANSI_E = 0x0E;
+constexpr unsigned short kVK_ANSI_P = 0x23;
 constexpr unsigned short kVK_Space = 0x31;
 constexpr unsigned short kVK_Escape = 0x35;
 constexpr unsigned short kVK_RightCommand = 0x36;
@@ -93,6 +96,37 @@ uint64_t SteadyMs() {
       std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+// Pointer position of a mouse event in backing pixels from the top left of the content view, with
+// the size of that view so the position can be scaled to the game's client area. False when there
+// is no usable view or, unless allow_outside, when the pointer is not over it.
+bool ReadContentPoint(NSEvent* event, mfmtw::qol::ClickEdge* out, bool allow_outside) {
+  NSView* view = event.window.contentView;
+  if (!view) return false;
+  const NSRect bounds = view.bounds;
+  const NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+  const bool inside = NSPointInRect(point, bounds);
+  if (NSIsEmptyRect(bounds) || (!allow_outside && !inside)) return false;
+  const NSRect backing = [view convertRectToBacking:bounds];
+  const NSPoint backing_point = [view convertPointToBacking:point];
+  out->view_w = static_cast<int32_t>(std::lround(backing.size.width));
+  out->view_h = static_cast<int32_t>(std::lround(backing.size.height));
+  if (out->view_w <= 0 || out->view_h <= 0) return false;
+  out->x = static_cast<int32_t>(std::floor(backing_point.x - backing.origin.x));
+  out->y = static_cast<int32_t>(
+      std::floor(view.isFlipped ? backing_point.y - backing.origin.y
+                                : backing.origin.y + backing.size.height - backing_point.y));
+  if (inside) {
+    out->x = std::clamp(out->x, 0, out->view_w - 1);
+    out->y = std::clamp(out->y, 0, out->view_h - 1);
+  }
+  out->t_ms = SteadyMs();
+  return true;
+}
+
+uint32_t ModifierMk(const mfmtw::qol::InputEvent& ev) {
+  return (ev.mod_shift ? 0x4u : 0u) | (ev.mod_ctrl ? 0x8u : 0u);  // MK_SHIFT, MK_CONTROL
+}
+
 // Only clicks the game window itself takes: a focus-acquiring click (window not yet key)
 // and clicks outside the content view are left to Feral, as is the release of such a press.
 bool g_rescue_down_noted[2] = {false, false};
@@ -102,32 +136,80 @@ void NoteMouseEdgeForRescue(NSEvent* event, mfmtw::qol::ClickButton button, bool
   const auto& cfg = mfmtw::qol::GetConfig();
   if (!cfg.m2ex_mode && !cfg.diagnostic_log) return;
   const size_t bi = (button == mfmtw::qol::ClickButton::Right) ? 1u : 0u;
+  // Cocoa counts clicks across buttons: left then right in quick succession has clickCount 2.
+  static int last_down_button = -1;
+  const int previous_button = last_down_button;
+  if (down) last_down_button = static_cast<int>(bi);
   NSWindow* win = event.window;
   if (down) {
     g_rescue_down_noted[bi] = false;
-    if (swallowed || !win || !win.isKeyWindow || !NSApp.isActive) return;
-    const NSRect b = win.contentView.bounds;
-    const NSPoint p = event.locationInWindow;
-    if (p.x < 0 || p.y < 0 || p.x >= b.size.width || p.y >= b.size.height) return;
+    if (swallowed || !GameWindowTakesMouse(win)) return;
   } else {
     const bool had_down = g_rescue_down_noted[bi];
     g_rescue_down_noted[bi] = false;
     if (!had_down || swallowed || !win) return;
   }
-  const NSRect b = win.contentView.bounds;
-  const NSPoint p = event.locationInWindow;
-  const double sf = win.backingScaleFactor > 0 ? win.backingScaleFactor : 1.0;
   mfmtw::qol::ClickEdge e;
+  if (!ReadContentPoint(event, &e, /*allow_outside=*/!down)) return;
   e.button = button;
   e.down = down;
-  e.double_click = down && event.clickCount >= 2 && (event.clickCount % 2 == 0);
-  e.x = static_cast<int32_t>(std::max(0.0, p.x) * sf);
-  e.y = static_cast<int32_t>(std::max(0.0, b.size.height - p.y) * sf);
-  e.mk = (down ? (button == mfmtw::qol::ClickButton::Right ? 0x2u : 0x1u) : 0u) |
-         (ev.mod_shift ? 0x4u : 0u) | (ev.mod_ctrl ? 0x8u : 0u);
-  e.t_ms = SteadyMs();
+  e.double_click = down && event.clickCount >= 2 && (event.clickCount % 2 == 0) &&
+                   previous_button == static_cast<int>(bi);
+  e.mk = (down ? (button == mfmtw::qol::ClickButton::Right ? 0x2u : 0x1u) : 0u) | ModifierMk(ev);
   NoteCocoaClickEdge(e);
   if (down) g_rescue_down_noted[bi] = true;
+}
+
+// Reports where the pointer is while no button is held, so hover highlights and tooltips recover
+// when the game misses mouse moves.
+void NoteMouseHover(NSEvent* event, const mfmtw::qol::InputEvent& ev) {
+  NSWindow* win = event.window;
+  mfmtw::qol::ClickEdge e;
+  const bool usable = GameWindowTakesMouse(win) && win.isVisible &&
+                      NSEvent.pressedMouseButtons == 0 &&
+                      ReadContentPoint(event, &e, /*allow_outside=*/false);
+  e.mk = ModifierMk(ev);
+  NoteCocoaHover(usable ? &e : nullptr);
+}
+
+// MFMTW_DIAGNOSTIC_LOG: zoom and speed keys, scrolling and trackpad gestures.
+void LogGestureDiagnostics(NSEvent* event) {
+  switch (event.type) {
+    case NSEventTypeKeyDown:
+      switch (event.keyCode) {
+        case 0x18: case 0x1B: case 0x1E: case 0x21:  // = - ] [
+        case kVK_ANSI_P: case kVK_Space: case 0x45: case 0x4E:  // keypad + -
+          mfmtw::qol::DiagLog("input", "key down kc=0x%x mods=0x%lx", event.keyCode,
+                              static_cast<unsigned long>(event.modifierFlags & 0xffff0000u));
+          break;
+        default: break;
+      }
+      break;
+    case NSEventTypeScrollWheel: {
+      static uint64_t last_ms = 0;
+      const uint64_t now = SteadyMs();
+      if (now < last_ms + 250) break;
+      last_ms = now;
+      mfmtw::qol::DiagLog("input", "scroll dy=%.2f precise=%d phase=%lu momentum=%lu",
+                          event.scrollingDeltaY, event.hasPreciseScrollingDeltas ? 1 : 0,
+                          static_cast<unsigned long>(event.phase),
+                          static_cast<unsigned long>(event.momentumPhase));
+      break;
+    }
+    case NSEventTypeMagnify:
+      mfmtw::qol::DiagLog("display", "NSEventTypeMagnify mag=%.3f phase=%lu", event.magnification,
+                          static_cast<unsigned long>(event.phase));
+      break;
+    case NSEventTypeSmartMagnify:
+      mfmtw::qol::DiagLog("display", "NSEventTypeSmartMagnify");
+      break;
+    case NSEventTypeBeginGesture:
+    case NSEventTypeSwipe:
+      mfmtw::qol::DiagLog("input", "gesture type=%ld dx=%.2f dy=%.2f",
+                          static_cast<long>(event.type), event.deltaX, event.deltaY);
+      break;
+    default: break;
+  }
 }
 
 bool ProcessCocoaEvent(NSEvent* event) {
@@ -250,6 +332,15 @@ bool ProcessCocoaEvent(NSEvent* event) {
   }
 
   ev.has_button_modifiers = ev.kind == mfmtw::qol::EventKind::MouseButtonDown;
+  if (cfg.diagnostic_log) LogGestureDiagnostics(event);
+  if (cfg.m2ex_mode) {
+    if (type >= NSEventTypeLeftMouseDown && type <= NSEventTypeRightMouseDragged) {
+      RestoreCachedWindowFocus(event.window);
+      if (type == NSEventTypeMouseMoved) NoteMouseHover(event, ev);
+    } else if (type == NSEventTypeKeyDown && keycode == kVK_Escape) {
+      CancelPendingMousePresses();
+    }
+  }
   const bool is_left_edge =
       (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseUp);
   const bool is_right_edge =
@@ -401,7 +492,9 @@ bool ProcessCocoaEvent(NSEvent* event) {
     if (vk != 0) {
       if (type == NSEventTypeKeyDown) {
         if (!ev.mod_cmd && ![event isARepeat]) {
-          NoteCocoaKeyEdge(vk, sc, ext, true);
+          const bool pause_key = keycode == kVK_ANSI_P && !text_active && !ev.mod_shift &&
+                                 !ev.mod_ctrl && !ev.mod_alt;
+          if (!pause_key || !NoteCocoaPauseKey()) NoteCocoaKeyEdge(vk, sc, ext, true);
         }
       } else if (type == NSEventTypeKeyUp) {
         if (!ev.mod_cmd) {
@@ -478,10 +571,15 @@ NSEvent* RemapConsoleKey(NSEvent* event) {
 @implementation NSWindow (IroncrownFeralInputSwizzle)
 - (void)ic_feralSendEvent:(NSEvent*)event {
   event = mfmtw::feral::RemapConsoleKey(event);
-  if (mfmtw::feral::ProcessCocoaEvent(event)) {
+  // Feral's window still needs the release that ends a live drag or resize, even when a battle
+  // gesture consumed it.
+  if (event && mfmtw::feral::ProcessCocoaEvent(event) &&
+      (event.type != NSEventTypeLeftMouseUp ||
+       mfmtw::feral::FeralFrameState(self) == mfmtw::qol::kFrameStateIdle)) {
     return;
   }
   [self ic_feralSendEvent:event];
+  mfmtw::feral::ReleaseStuckFrameState(self);
 }
 @end
 
@@ -526,6 +624,7 @@ void InstallCocoaInputHook() {
                 mfmtw::qol::DiagLog("click", "game window resigned key");
               }];
 
+  StartFrameStateWatch();
   g_swizzled = true;
   std::fprintf(stderr, "[ironcrown-feral] hook cocoa_sendEvent on %s OK\n", cls_name);
 }

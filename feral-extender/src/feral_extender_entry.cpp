@@ -250,6 +250,8 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     return;
   }
 
+  if (cfg.m2ex_mode) mfmtw::feral::InstallWindowResizeGuard();
+  if (cfg.diagnostic_log) mfmtw::feral::InstallCocoaDisplayDiagnostics();
   mfmtw::feral::InstallCocoaInputHook();
 
   mfmtw::feral::HookStats total{};
@@ -280,7 +282,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
 
   std::fprintf(
       stderr,
-      "[ironcrown-feral] hooks active: installed=%d failed=%d (m2ex_mode=%d ext_limits=%d ext_regions=%d ext_factions=%d windowed=%d wasd=%d cmd_drag=%d run_default=%d clear_markers=%d health_bars=%d fog_owned=%d cam=%d rot_cam=%d speed12x=%d night=%d cutscenes=%d skip_intro=%d armour=%d pop_disband=%d console=%d garrisons=%d replenish=%d)\n",
+      "[ironcrown-feral] hooks active: installed=%d failed=%d (m2ex_mode=%d ext_limits=%d ext_regions=%d ext_factions=%d windowed=%d wasd=%d cmd_drag=%d run_default=%d clear_markers=%d health_bars=%d fog_owned=%d cam=%d rot_cam=%d speed12x=%d night=%d cutscenes=%d skip_intro=%d armour=%d pop_disband=%d console=%d garrisons=%d replenish=%d group_cards=%d reshape_groups=%d)\n",
       total.installed,
       total.failed,
       cfg.m2ex_mode ? 1 : 0,
@@ -304,7 +306,9 @@ __attribute__((constructor)) void IroncrownFeralInit() {
       cfg.pop_on_disband ? 1 : 0,
       cfg.expanded_console ? 1 : 0,
       cfg.garrisons ? 1 : 0,
-      cfg.replenish);
+      cfg.replenish,
+      cfg.group_army_cards ? 1 : 0,
+      cfg.reshape_groups ? 1 : 0);
   std::fflush(stderr);
 
   if (!LogEnabled()) return;

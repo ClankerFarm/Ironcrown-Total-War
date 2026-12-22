@@ -39,6 +39,7 @@ constexpr uint8_t kVkDown = 0x28;
 constexpr uint8_t kVkA = 0x41;
 constexpr uint8_t kVkD = 0x44;
 constexpr uint8_t kVkE = 0x45;
+constexpr uint8_t kVkP = 0x50;
 constexpr uint8_t kVkQ = 0x51;
 constexpr uint8_t kVkS = 0x53;
 constexpr uint8_t kVkW = 0x57;
@@ -60,6 +61,7 @@ constexpr uint32_t kWmChar = 0x0102u;
 constexpr uint32_t kWmSysKeyDown = 0x0104u;
 constexpr uint32_t kWmSysKeyUp = 0x0105u;
 constexpr uint32_t kWmSysChar = 0x0106u;
+constexpr uint32_t kWmMouseMove = 0x0200u;
 constexpr uint32_t kWmLButtonDown = 0x0201u;
 constexpr uint32_t kWmLButtonUp = 0x0202u;
 constexpr uint32_t kWmLButtonDblClk = 0x0203u;
@@ -68,6 +70,11 @@ constexpr uint32_t kWmRButtonUp = 0x0205u;
 constexpr uint32_t kWmRButtonDblClk = 0x0206u;
 constexpr uint32_t kWmMButtonDown = 0x0207u;
 constexpr uint32_t kWmMButtonUp = 0x0208u;
+
+// Mouse message wParam flags.
+constexpr uint32_t kMkLButton = 0x0001u;
+constexpr uint32_t kMkRButton = 0x0002u;
+constexpr uint32_t kMkControl = 0x0008u;
 
 std::atomic<void*> g_active_battle_menu{nullptr};
 std::atomic<uint32_t> g_battle_selected_count{0};
@@ -179,6 +186,21 @@ bool SelMgrIsRunning64(void* sel_mgr) {
     }
   }
   return false;
+}
+
+// Set while a rescued right click is delivered: Ctrl was down when it was made, but the player may
+// have let go since.
+thread_local bool g_rescued_walk_mod = false;
+
+// Run flag of a move order with "Units run by default" on.
+uint8_t ResolveRunByDefaultFlag(void* sel_mgr) {
+  if (!IsWalkModifierHeld() && !g_rescued_walk_mod) return 1u;
+  // The order only makes units run, never stop running, so a walk order for units that already
+  // run has to clear their run state first.
+  if (SelMgrIsRunning64(sel_mgr)) {
+    GameFn<void (*)(void*, uint8_t)>(addr::kFnSelMgrSetRunning)(sel_mgr, 0u);
+  }
+  return 0u;
 }
 
 std::vector<void*> CollectSelectedUnitCards() {
@@ -364,9 +386,7 @@ void CommitBattleFormationOrder(bool shift_down) {
     if (!g_drag_session.last_valid || !deploy_valid) return;
 
     uint8_t run = SelMgrIsRunning64(sel_mgr) ? 1u : 0u;
-    if (mfmtw::qol::GetConfig().run_by_default) {
-      run = IsWalkModifierHeld() ? 0u : 1u;
-    }
+    if (mfmtw::qol::GetConfig().run_by_default) run = ResolveRunByDefaultFlag(sel_mgr);
 
     if (g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
         !g_drag_session.rotated_targets.empty()) {
@@ -585,7 +605,7 @@ void HookedBattleMenuUpdateDrag(void* menu) {
 
 void HookedOrderMoveGround(void* sel_mgr, const float* pos_xyz, int32_t area_id, uint8_t run) {
   if (mfmtw::qol::GetConfig().run_by_default) {
-    run = IsWalkModifierHeld() ? 0u : 1u;
+    run = ResolveRunByDefaultFlag(sel_mgr);
   }
   g_orig_order_move_ground(sel_mgr, pos_xyz, area_id, run);
 }
@@ -593,7 +613,7 @@ void HookedOrderMoveGround(void* sel_mgr, const float* pos_xyz, int32_t area_id,
 void HookedOrderMoveDrag(void* sel_mgr, const float* pos1_xyz, const float* pos2_xyz,
                          int32_t area_id_1, int32_t area_id_2, uint8_t run) {
   if (mfmtw::qol::GetConfig().run_by_default) {
-    run = IsWalkModifierHeld() ? 0u : 1u;
+    run = ResolveRunByDefaultFlag(sel_mgr);
   }
   g_orig_order_move_drag(sel_mgr, pos1_xyz, pos2_xyz, area_id_1, area_id_2, run);
 }
@@ -839,6 +859,7 @@ uint8_t MapWasdVirtualKey(uint64_t vk, bool strat_cam, bool battle_cam, bool fps
 // ---- Click rescue: see mfmtw::qol::ClickRescue. ----
 std::mutex g_rescue_mu;
 mfmtw::qol::ClickRescue g_rescue;
+mfmtw::qol::PauseKeyRescue g_pause_rescue;
 std::atomic<void*> g_last_wndproc_hwnd{nullptr};
 std::atomic<int> g_rescue_depth{0};
 std::atomic<uint32_t> g_rescue_logged{0};
@@ -848,9 +869,29 @@ uint64_t RescueNowMs() {
       std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+bool GetGameClientSize(void* hwnd, int32_t* out_w, int32_t* out_h) {
+  int32_t rect[4] = {};  // Win32 RECT: left, top, right, bottom
+  if (!GameFn<int32_t (*)(void*, int32_t*)>(addr::kFnDozeGetClientRect)(hwnd, rect)) return false;
+  if (rect[2] < 1 || rect[2] > 32767 || rect[3] < 1 || rect[3] > 32767) return false;
+  *out_w = rect[2];
+  *out_h = rect[3];
+  return true;
+}
+
+int64_t ClientPosLParam(const mfmtw::qol::ClickEdge& e, int32_t client_w, int32_t client_h,
+                        int32_t* out_x, int32_t* out_y) {
+  *out_x = mfmtw::qol::ClientPixel(e.x, e.view_w, client_w);
+  *out_y = mfmtw::qol::ClientPixel(e.y, e.view_h, client_h);
+  return static_cast<int64_t>((static_cast<uint32_t>(*out_y & 0xffff) << 16) |
+                              static_cast<uint32_t>(*out_x & 0xffff));
+}
+
 void DeliverRescued(void* hwnd, const std::vector<mfmtw::qol::ClickEdge>& edges,
                     const char* why) {
   if (!hwnd || !g_orig_wndproc) return;
+  int32_t client_w = 0;
+  int32_t client_h = 0;
+  if (!GetGameClientSize(hwnd, &client_w, &client_h)) return;
   for (const auto& e : edges) {
     const bool is_right = (e.button == mfmtw::qol::ClickButton::Right);
     uint32_t msg = 0;
@@ -872,29 +913,75 @@ void DeliverRescued(void* hwnd, const std::vector<mfmtw::qol::ClickEdge>& edges,
         label = "up";
       }
     }
-    const int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(e.y & 0xffff) << 16) |
-                                            static_cast<uint32_t>(e.x & 0xffff));
+    int32_t x = 0;
+    int32_t y = 0;
+    const int64_t lp = ClientPosLParam(e, client_w, client_h, &x, &y);
     const uint32_t n = g_rescue_logged.fetch_add(1);
     if (n < 200) {
-      std::fprintf(stderr, "[ironcrown-feral][click] rescued %s at %d,%d (%s, %llums late)\n",
-                   label, e.x, e.y, why,
-                   static_cast<unsigned long long>(RescueNowMs() - e.t_ms));
+      std::fprintf(stderr,
+                   "[ironcrown-feral][click] rescued %s at %d,%d (%s, %llums late, "
+                   "view=%dx%d client=%dx%d)\n",
+                   label, x, y, why,
+                   static_cast<unsigned long long>(RescueNowMs() - e.t_ms),
+                   e.view_w, e.view_h, client_w, client_h);
     }
+    const bool prev_walk_mod = g_rescued_walk_mod;
+    g_rescued_walk_mod = is_right && (e.mk & kMkControl) != 0u;
     g_rescue_depth.fetch_add(1);
+    // The game acts on the widget under its last mouse move, so move there before pressing.
+    if (e.down) g_orig_wndproc(hwnd, kWmMouseMove, e.mk & ~(kMkLButton | kMkRButton), lp);
     g_orig_wndproc(hwnd, msg, e.mk, lp);
     g_rescue_depth.fetch_sub(1);
+    g_rescued_walk_mod = prev_walk_mod;
   }
 }
 
 void TickClickRescue() {
   const auto& cfg = mfmtw::qol::GetConfig();
   if (!cfg.m2ex_mode && !cfg.diagnostic_log) return;
+  void* hwnd = g_last_wndproc_hwnd.load();
+  if (!hwnd || !g_orig_wndproc || g_rescue_depth.load() != 0) return;
+
+  const uint64_t now = RescueNowMs();
   std::vector<mfmtw::qol::ClickEdge> due;
+  mfmtw::qol::ClickEdge hover;
+  bool hover_ready = false;
+  uint64_t pause_late_ms = 0;
+  bool pause_due = false;
   {
     std::lock_guard<std::mutex> lock(g_rescue_mu);
-    g_rescue.Tick(RescueNowMs(), &due);
+    pause_due = g_pause_rescue.Tick(now, &pause_late_ms);
+    g_rescue.Tick(now, &due);
+    hover_ready = due.empty() && g_rescue.TakeHover(now, &hover);
   }
-  if (!due.empty()) DeliverRescued(g_last_wndproc_hwnd.load(), due, "never reached the game");
+
+  if (pause_due) {
+    g_rescue_depth.fetch_add(1);
+    g_orig_wndproc(hwnd, kWmKeyDown, kVkP, 1);
+    g_orig_wndproc(hwnd, kWmKeyUp, kVkP, 0xc0000001LL);
+    g_rescue_depth.fetch_sub(1);
+    std::fprintf(stderr,
+                 "[ironcrown-feral][click] rescued P key (missing at core input, %llums late)\n",
+                 static_cast<unsigned long long>(pause_late_ms));
+  }
+  if (!due.empty()) DeliverRescued(hwnd, due, "missing at core input");
+  if (hover_ready) {
+    int32_t client_w = 0;
+    int32_t client_h = 0;
+    if (!GetGameClientSize(hwnd, &client_w, &client_h)) return;
+    int32_t x = 0;
+    int32_t y = 0;
+    const int64_t lp = ClientPosLParam(hover, client_w, client_h, &x, &y);
+    g_rescue_depth.fetch_add(1);
+    g_orig_wndproc(hwnd, kWmMouseMove, hover.mk, lp);
+    g_rescue_depth.fetch_sub(1);
+    static uint64_t last_log_ms = 0;
+    if (now >= last_log_ms + 1000) {
+      last_log_ms = now;
+      mfmtw::qol::DiagLog("click", "restored hover at %d,%d view=%dx%d client=%dx%d", x, y,
+                          hover.view_w, hover.view_h, client_w, client_h);
+    }
+  }
 }
 
 // ---- Universal keyboard rescue: mirrors ClickRescue for dropped keys (Esc, Space, Shift, etc.). ----
@@ -1089,6 +1176,20 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
     } else if (msg == kWmKeyUp || msg == kWmSysKeyUp) {
       CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false);
     }
+    if (msg == kWmKeyDown && wParam == kVkP) {
+      bool pass = true;
+      {
+        std::lock_guard<std::mutex> lock(g_rescue_mu);
+        pass = g_pause_rescue.OnCoreKeyDown(RescueNowMs());
+      }
+      if (!pass) {
+        mfmtw::qol::DiagLog("click", "dropped late duplicate of rescued P key");
+        return 0;
+      }
+    } else if (msg == kWmMouseMove && cfg.m2ex_mode) {
+      std::lock_guard<std::mutex> lock(g_rescue_mu);
+      g_rescue.ClearHover();
+    }
   }
   if ((cfg.m2ex_mode || cfg.diagnostic_log) &&
       (msg == kWmLButtonDown || msg == kWmLButtonUp || msg == kWmLButtonDblClk ||
@@ -1251,6 +1352,47 @@ void HookedUiMgrDispatchMouseEvent(void* ui_mgr, void* ev) {
   g_orig_ui_mgr_dispatch_mouse(ui_mgr, ev);
 }
 
+// Extra -> Redraw grouped formations. With grouped units selected, the stock game answers a right-drag
+// by moving the groups as they stand. Both checks for a grouped selection (order and preview) are made to
+// take the path of ungrouped units, so the drag draws a new line and the grouping stays. Both or
+// neither: a preview that disagrees with the order is worse than the stock behaviour.
+bool InstallGroupDragPatches() {
+  static constexpr uint8_t kPreviewTest[5] = {0x41, 0x83, 0x7e, 0x3c, 0x01};
+  static constexpr uint8_t kOrderBranch[6] = {0x0f, 0x85, 0xe9, 0x00, 0x00, 0x00};
+  static constexpr uint8_t kOrderJump[6] = {0xe9, 0xea, 0x00, 0x00, 0x00, 0x90};
+  uint8_t preview_stub[27] = {
+      0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0,  // movabs $ret_preview, %r11
+      0x4c, 0x39, 0x5d, 0x08,              // cmp %r11, 8(%rbp)
+      0x74, 0x06,                          // je  1f
+      0x41, 0x83, 0x7e, 0x3c, 0x01,        // cmpl $1, 0x3c(%r14)  (the original test)
+      0xc3,                                // ret
+      0x48, 0x83, 0xfc, 0x00,              // 1: cmp $0, %rsp      (never equal)
+      0xc3};                               // ret
+  const uint64_t ret_preview = GameAddr(addr::kRetGroupDragPreview);
+  std::memcpy(preview_stub + 2, &ret_preview, sizeof(ret_preview));
+
+  auto patch_order = [&] {
+    return PatchBytes(addr::kInsnGroupDragOrderBranch, kOrderBranch, kOrderJump,
+                      sizeof(kOrderBranch), "BattleGroupDrag_order");
+  };
+  auto patch_preview = [&] {
+    return InstallCallPatch(addr::kInsnGroupDragPreviewTest, sizeof(kPreviewTest), kPreviewTest,
+                            preview_stub, sizeof(preview_stub), "BattleGroupDrag_preview");
+  };
+
+  {
+    ScopedPatchVerifyOnly verify_only;
+    if (!patch_preview() || !patch_order()) return false;
+  }
+  if (!patch_order()) return false;
+  if (patch_preview()) return true;
+  if (!WriteMemory(GameAddr(addr::kInsnGroupDragOrderBranch), kOrderBranch, sizeof(kOrderBranch),
+                   true)) {
+    mfmtw::qol::DiagLog("battle", "could not roll back grouped drag order patch");
+  }
+  return false;
+}
+
 }  // namespace
 
 float M2exRightClickDragPixels() {
@@ -1264,6 +1406,28 @@ float M2exRightClickDragPixels() {
 void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge) {
   std::lock_guard<std::mutex> lock(g_rescue_mu);
   g_rescue.NoteCocoa(edge);
+}
+
+void NoteCocoaHover(const mfmtw::qol::ClickEdge* edge) {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  if (edge) {
+    g_rescue.NoteHover(*edge);
+  } else {
+    g_rescue.ClearHover();
+  }
+}
+
+void CancelPendingMousePresses() {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_rescue.CancelPendingPresses();
+}
+
+bool NoteCocoaPauseKey() {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.m2ex_mode && !cfg.diagnostic_log) return false;  // TickClickRescue does not run.
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_pause_rescue.NoteCocoa(RescueNowMs());
+  return true;
 }
 
 void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down) {
@@ -1289,6 +1453,7 @@ void ResetClickRescue() {
   {
     std::lock_guard<std::mutex> lock(g_rescue_mu);
     g_rescue.Reset();
+    g_pause_rescue.Reset();
   }
   {
     std::lock_guard<std::mutex> lock(g_key_rescue_mu);
@@ -1384,6 +1549,8 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void*>(&HookedOrderMoveDrag),
                          reinterpret_cast<void**>(&g_orig_order_move_drag), "SelMgr::OrderMoveDrag"));
   }
+
+  if (cfg.reshape_groups) record(InstallGroupDragPatches());
 
   if (cfg.cmd_drag || cfg.m2ex_mode) {
     record(PatchVtableSlot(addr::kVtBattleMenuDtor0Slot, addr::kFnBattleMenuDtor0Expected,

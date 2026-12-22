@@ -134,6 +134,8 @@ void InitFromEnv() {
     g_cfg.health_bars = (*v == '1' || *v == 'y' || *v == 'Y' || *v == 't' || *v == 'T');
   }
   g_cfg.owned_territory_vision = EnvFlag("MFMTW_OWNED_TERRITORY_VISION");
+  g_cfg.group_army_cards = EnvFlag("MFMTW_GROUP_ARMY_CARDS");
+  g_cfg.reshape_groups = EnvFlag("MFMTW_RESHAPE_GROUPS");
   g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
   g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
   g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
@@ -817,7 +819,14 @@ void LoadFactionNames(const std::string& install_dir, const std::vector<std::str
   std::fprintf(stderr, "qol: no descr_sm_factions.txt found; *_all diplomacy commands disabled\n");
 }
 
+int32_t ClientPixel(int32_t v, int32_t src, int32_t dst) {
+  if (src <= 0 || dst < 1 || dst > 32767) return v;
+  const double scaled = std::floor(static_cast<double>(v) * dst / src);
+  return static_cast<int32_t>(std::clamp(scaled, -32768.0, 32767.0));
+}
+
 void ClickRescue::NoteCocoa(const ClickEdge& edge) {
+  ClearHover();
   ButtonQueue& q = queues_[edge.button == ClickButton::Right ? 1 : 0];
   if (q.pending.size() >= kMaxPending) q.pending.erase(q.pending.begin());
   q.pending.push_back(edge);
@@ -867,12 +876,149 @@ void ClickRescue::Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver) {
   }
 }
 
+void ClickRescue::NoteHover(const ClickEdge& edge) {
+  if (!has_hover_) hover_since_ms_ = edge.t_ms;
+  has_hover_ = true;
+  hover_ = edge;
+}
+
+void ClickRescue::ClearHover() {
+  has_hover_ = false;
+  last_hover_ms_ = 0;
+}
+
+bool ClickRescue::TakeHover(uint64_t now_ms, ClickEdge* out) {
+  if (!out || !has_hover_ || pending() > 0 || now_ms < hover_since_ms_) return false;
+  const bool fresh = now_ms <= hover_.t_ms + kHoverMaxAgeMs;
+  if (fresh && now_ms - hover_since_ms_ <= kHoverSettleMs &&
+      (last_hover_ms_ == 0 || now_ms > last_hover_ms_ + kHoverRepeatMs)) {
+    return false;  // The real mouse move may still arrive.
+  }
+  has_hover_ = false;
+  if (!fresh) {
+    last_hover_ms_ = 0;
+    return false;
+  }
+  *out = hover_;
+  last_hover_ms_ = now_ms;
+  return true;
+}
+
+void ClickRescue::CancelPendingPresses() {
+  ClearHover();
+  for (ButtonQueue& q : queues_) {
+    const auto first_press = std::find_if(q.pending.begin(), q.pending.end(),
+                                          [](const ClickEdge& e) { return e.down; });
+    q.pending.erase(first_press, q.pending.end());
+  }
+}
+
 void ClickRescue::Reset() {
+  ClearHover();
   for (ButtonQueue& q : queues_) {
     q.pending.clear();
     q.suppress_down = q.suppress_up = 0;
     q.suppress_until = 0;
   }
+}
+
+bool PauseKeyRescue::OnCoreKeyDown(uint64_t now_ms) {
+  if (pending_ms_ != 0) {
+    pending_ms_ = 0;
+    return true;
+  }
+  const uint64_t until = suppress_until_ms_;
+  suppress_until_ms_ = 0;
+  return now_ms >= until;
+}
+
+bool PauseKeyRescue::Tick(uint64_t now_ms, uint64_t* late_ms) {
+  if (pending_ms_ == 0 || now_ms < pending_ms_ + kDelayMs) return false;
+  const uint64_t age = now_ms - pending_ms_;
+  pending_ms_ = 0;
+  if (age > kMaxAgeMs) return false;
+  suppress_until_ms_ = now_ms + kSuppressMs;
+  if (late_ms) *late_ms = age;
+  return true;
+}
+
+bool WindowResizeGuard::ShouldSuppress(Size current, Size next, double now_s, bool eligible) {
+  if (!eligible) {
+    Reset();
+    return false;
+  }
+  if (current == next) return false;
+  const bool shrink = next.w < current.w && next.h < current.h;
+  const Size large = shrink ? current : next;
+  const Size small = shrink ? next : current;
+  // Only a jump of at least 10 % in both dimensions between two usable sizes counts.
+  if (small.w < 320 || small.h < 200 || small.w * 1.1 > large.w || small.h * 1.1 > large.h) {
+    Reset();
+    return false;
+  }
+  const bool same_pair = large_ == large && small_ == small;
+  if (same_pair && shrink && suppress_until_s_ > now_s) return true;
+  const bool alternates = shrink != ((steps_ & 1) != 0);
+  if (same_pair && now_s - since_s_ < kLoopSeconds && alternates) {
+    if (++steps_ < kLoopSteps) return false;
+    suppress_until_s_ = now_s + kSuppressSeconds;
+    steps_ = 0;
+    return true;
+  }
+  Reset();
+  if (shrink) {
+    large_ = large;
+    small_ = small;
+    since_s_ = now_s;
+    steps_ = 1;
+  }
+  return false;
+}
+
+bool StuckFrameStateGuard::Update(int state, bool left_button_down, bool in_live_resize,
+                                  double now_s) {
+  if (state != last_state_) {
+    last_state_ = state;
+    stale_since_s_ = 0.0;
+  }
+  const bool stale =
+      !left_button_down && (state == kFrameStateLiveDrag ||
+                            (state == kFrameStateLiveResize && !in_live_resize));
+  if (!stale) {
+    stale_since_s_ = 0.0;
+    return false;
+  }
+  if (stale_since_s_ == 0.0) stale_since_s_ = now_s;
+  if (now_s - stale_since_s_ < kStuckSeconds) return false;
+  stale_since_s_ = 0.0;
+  return true;
+}
+
+bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previous) {
+  constexpr size_t kPausedOffset = 0x50;
+  constexpr size_t kPlayerPausedOffset = 0x1104c;
+  constexpr size_t kPlayerPtrOffset = 0x11058;
+  constexpr size_t kPlayerStride = 0x20;
+  constexpr size_t kPlayerCountOffset = 0x11420;
+  constexpr uint32_t kMaxPlayers = 32;
+  if (!battle || !player) return false;
+  auto* b = static_cast<uint8_t*>(battle);
+  uint32_t count = 0;
+  std::memcpy(&count, b + kPlayerCountOffset, sizeof(count));
+  if (count == 0 || count > kMaxPlayers) return false;
+  bool found = false;
+  bool any_paused = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const void* entry = nullptr;
+    std::memcpy(&entry, b + kPlayerPtrOffset + i * kPlayerStride, sizeof(entry));
+    found = found || entry == player;
+    any_paused = any_paused || b[kPlayerPausedOffset + i * kPlayerStride] != 0;
+  }
+  const uint8_t wanted = any_paused ? 1 : 0;
+  if (!found || b[kPausedOffset] == wanted) return false;
+  if (previous) *previous = b[kPausedOffset];
+  b[kPausedOffset] = wanted;
+  return true;
 }
 
 float ComputeRmbDragThresholdSq(float logical_px, float backing_scale) {

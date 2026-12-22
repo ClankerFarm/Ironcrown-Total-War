@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -2041,6 +2042,81 @@ void RemoveCardFromList(void* card_list, void* card) {
   }
 }
 
+// Extra -> Group army cards. Reorders the cards of the player's own land army in the campaign army
+// strip; mfmtw::garrison::GroupArmyCards holds the order. Only the widget list changes, never the
+// army itself. Leaves the strip alone if any card is not what it expects.
+void GroupPlayerArmyCards(void* hud, uint32_t tab_idx) {
+  if (tab_idx != 0u || !hud || !mfmtw::qol::GetConfig().group_army_cards) return;
+  auto at = [](void* base, size_t offset) { return static_cast<char*>(base) + offset; };
+  void* card_list = *reinterpret_cast<void**>(at(hud, 0x300));
+  if (!card_list) return;
+  auto** children = *reinterpret_cast<void***>(at(card_list, 0x68));
+  const uint32_t n = *reinterpret_cast<const uint32_t*>(at(card_list, 0x74));
+  if (!children || n < 2u || n > 256u) return;
+
+  void* player = LookupPlayerFaction();
+  if (!player) return;
+  auto unit_ref_valid = GameFn<uint8_t (*)(void*)>(addr::kFnUnitRefValid);
+  auto unit_ref_get = GameFn<void* (*)(void*)>(addr::kFnUnitRefGet);
+  auto unit_strength = GameFn<float (*)(void*)>(addr::kFnUnitStrength);
+
+  void* army = nullptr;
+  std::vector<uint32_t> slots;
+  std::vector<mfmtw::garrison::ArmyCard> cards;
+  for (uint32_t i = 0; i < n; ++i) {
+    void* widget = children[i];
+    if (!IsUnitCardWidget(widget)) continue;
+    void* uref = at(widget, 0x458);
+    if (!unit_ref_valid(uref)) return;
+    void* unit = unit_ref_get(uref);
+    if (!unit) return;
+    void* unit_army = *reinterpret_cast<void**>(at(unit, 0x460));
+    if (!unit_army || (army && unit_army != army)) return;
+    army = unit_army;
+    if (*reinterpret_cast<void**>(at(army, 0x70)) != player) return;
+    void* edu = *reinterpret_cast<void**>(at(unit, 0x480));
+    constexpr uint32_t kCategoryShip = 4u;
+    if (!edu || *reinterpret_cast<const uint32_t*>(at(edu, 0x70)) == kCategoryShip) return;
+
+    mfmtw::garrison::ArmyCard card;
+    card.card = widget;
+    card.strength = unit_strength(unit);
+    if (!std::isfinite(card.strength)) return;
+    if (void* character = *reinterpret_cast<void**>(at(unit, 0x718))) {
+      void* record = *reinterpret_cast<void**>(at(character, 0xc0));
+      const uint8_t flags = record ? *reinterpret_cast<const uint8_t*>(at(record, 0x78)) : 0u;
+      card.rank = (flags & 1u)   ? mfmtw::garrison::CardRank::FactionLeader
+                  : (flags & 2u) ? mfmtw::garrison::CardRank::FactionHeir
+                                 : mfmtw::garrison::CardRank::General;
+    } else if (unit == *reinterpret_cast<void**>(at(army, 0x130))) {
+      card.rank = mfmtw::garrison::CardRank::General;
+    } else {
+      static std::map<std::string, mfmtw::garrison::UnitInfo> units;
+      if (std::string edu_text;
+          units.empty() && ReadGameDataText("export_descr_unit.txt", &edu_text)) {
+        units = mfmtw::garrison::ParseUnits(edu_text);
+      }
+      const auto info = units.find(UnitTypeName(edu));
+      if (info == units.end()) return;
+      card.card_class = info->second.card_class;
+      card.group = info->second.card_group;
+      card.name = info->first;
+    }
+    slots.push_back(i);
+    cards.push_back(std::move(card));
+  }
+  if (cards.size() < 2u) return;
+
+  mfmtw::garrison::GroupArmyCards(&cards);
+  bool changed = false;
+  for (size_t i = 0; i < cards.size(); ++i) {
+    void*& slot = children[slots[i]];
+    changed = changed || slot != cards[i].card;
+    slot = cards[i].card;
+  }
+  if (changed) GameFn<void (*)(void*)>(addr::kFnCampaignHudLayoutCards)(hud);
+}
+
 void StripGarrisonCardsFromHud(void* hud) {
   if (!hud || !mfmtw::qol::GetConfig().garrisons) return;
   void* card_list = *reinterpret_cast<void* const*>(static_cast<const char*>(hud) + 0x300);
@@ -2204,6 +2280,7 @@ void HookedHudBuildForChar(void* hud, uint32_t tab_idx, addr::TrackedRef32 char_
   if (hud && mfmtw::qol::GetConfig().garrisons && tab_idx == 0u) {
     StripGarrisonCardsFromHud(hud);
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_ref) {
@@ -2217,6 +2294,7 @@ void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_
   UnlockAllGarrisonCards();
   if (!hud || !mfmtw::qol::GetConfig().garrisons || tab_idx != 0u) {
     g_orig_hud_build_sett(hud, tab_idx, sett_ref);
+    GroupPlayerArmyCards(hud, tab_idx);
     return;
   }
 
@@ -2255,6 +2333,7 @@ void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_
       }
     }
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 void HookedHudBuildForFort(void* hud, void* fort_ref, uint32_t tab_idx) {
@@ -2263,6 +2342,7 @@ void HookedHudBuildForFort(void* hud, void* fort_ref, uint32_t tab_idx) {
   if (hud && mfmtw::qol::GetConfig().garrisons && tab_idx == 0u) {
     StripGarrisonCardsFromHud(hud);
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 }  // namespace
@@ -2655,7 +2735,9 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedHudPerFrameSync),
                          reinterpret_cast<void**>(&g_orig_hud_per_frame_sync),
                          "CAMPAIGN_MAP_HUD::PerFrameSync"));
+  }
 
+  if (cfg.garrisons || cfg.group_army_cards) {
     static constexpr uint8_t kPreBuildChar[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
@@ -2679,7 +2761,9 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedHudBuildForFort),
                          reinterpret_cast<void**>(&g_orig_hud_build_fort),
                          "CAMPAIGN_MAP_HUD::BuildForFort"));
+  }
 
+  if (cfg.garrisons) {
     static constexpr uint8_t kPreBattleReg[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe};

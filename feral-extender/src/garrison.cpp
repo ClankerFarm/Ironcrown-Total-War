@@ -49,6 +49,29 @@ std::vector<std::string> Lines(const std::string& text) {
   return out;
 }
 
+// stat_pri: attack, charge, projectile, range, ammo, weapon type, tech type, damage type,
+// sound type, ... Groups units that carry the same kind of weapon.
+std::string WeaponFamily(const std::string& stat_pri, const std::string& unit_class) {
+  std::vector<std::string> fields;
+  std::istringstream in(stat_pri);
+  for (std::string f; fields.size() < 9 && std::getline(in, f, ',');) fields.push_back(Trim(f));
+  fields.resize(9);
+  const std::string& projectile = fields[2];
+  const std::string& tech = fields[6];
+  const std::string& sound = fields[8];
+
+  if (!projectile.empty() && projectile != "no") {
+    for (const char* family : {"bolt", "arrow", "javelin", "bullet"}) {
+      if (projectile.find(family) != std::string::npos) return family;
+    }
+    return projectile;
+  }
+  if (unit_class == "spearmen") return "spear";
+  if (sound == "axe" || sound == "mace" || sound == "knife") return sound;
+  if (tech == "melee_blade" || sound == "sword") return "sword";
+  return (sound.empty() || sound == "none") ? tech : sound;
+}
+
 }  // namespace
 
 std::map<std::string, UnitInfo> ParseUnits(const std::string& edu) {
@@ -65,6 +88,13 @@ std::map<std::string, UnitInfo> ParseUnits(const std::string& edu) {
       info.role = category == "cavalry" ? Role::Cavalry
                   : cls == "missile"    ? Role::Missile
                                         : Role::Melee;
+    info.card_class = category == "cavalry" ? CardClass::Cavalry
+                      : (category == "siege" || category == "ship" || category == "handler" ||
+                         category == "non_combatant")
+                          ? CardClass::Other
+                      : cls == "missile" ? CardClass::RangedInfantry
+                                         : CardClass::MeleeInfantry;
+    if (info.card_group.empty()) info.card_group = cls;
     units[Lower(current)] = info;
   };
   for (const std::string& raw : Lines(edu)) {
@@ -88,6 +118,8 @@ std::map<std::string, UnitInfo> ParseUnits(const std::string& edu) {
         const size_t comma2 = rest.find(',', comma + 1);
         if (comma2 != std::string::npos) info.upkeep = std::atoi(rest.c_str() + comma2 + 1);
       }
+    } else if (key == "stat_pri") {
+      info.card_group = WeaponFamily(Lower(rest), cls);
     } else if (key == "attributes") {
       const std::string a = Lower(rest);
       if (a.find("general_unit") != std::string::npos ||
@@ -272,6 +304,32 @@ int SoldiersToAdd(int current, int full, double rate) {
   int add = static_cast<int>(full * rate + 0.999);
   if (add < 1) add = 1;
   return std::min(add, full - current);
+}
+
+void GroupArmyCards(std::vector<ArmyCard>* cards) {
+  if (!cards) return;
+  std::stable_sort(cards->begin(), cards->end(), [](const ArmyCard& a, const ArmyCard& b) {
+    if (a.rank != b.rank) return a.rank < b.rank;
+    if (a.rank == CardRank::Troops && a.card_class != b.card_class) {
+      return a.card_class < b.card_class;
+    }
+    return a.strength > b.strength;
+  });
+
+  // The strongest unit leads its weapon family and pulls the rest of it forward, then each unit
+  // type does the same inside the family.
+  auto it = std::find_if(cards->begin(), cards->end(),
+                         [](const ArmyCard& c) { return c.rank == CardRank::Troops; });
+  while (it != cards->end()) {
+    const auto family_end =
+        std::stable_partition(it + 1, cards->end(), [lead = *it](const ArmyCard& c) {
+          return c.card_class == lead.card_class && c.group == lead.group;
+        });
+    while (it != family_end) {
+      it = std::stable_partition(it + 1, family_end,
+                                 [name = it->name](const ArmyCard& c) { return c.name == name; });
+    }
+  }
 }
 
 }  // namespace mfmtw::garrison

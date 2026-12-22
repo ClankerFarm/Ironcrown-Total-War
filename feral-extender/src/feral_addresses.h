@@ -25,6 +25,7 @@ inline constexpr uint64_t kCampaignPtr = 0x103a1fd20ULL;
 inline constexpr uint64_t kCampaignAliasPtr = 0x103a1fd30ULL;
 inline constexpr uint64_t kCampaignOptionsPtr = 0x103a1fe20ULL;
 inline constexpr uint64_t kBattleClockPtr = 0x103a1fd40ULL;
+inline constexpr uint64_t kCameraManagerPtr = 0x101dcfbe0ULL;
 inline constexpr uint64_t kBattleStatePtr = 0x103a1fd48ULL;
 inline constexpr uint64_t kPlayerFactionMgrPtr = 0x103a1fd58ULL;
 inline constexpr uint64_t kStratUiPtr = 0x103a1fd78ULL;
@@ -102,8 +103,15 @@ inline constexpr uint64_t kRetStartupIntroMovie = 0x1009f31e5ULL;
 inline constexpr uint64_t kFnDozeGetKeyboardState = 0x10141a2f0ULL;   // 14B clean
 inline constexpr uint64_t kFnDozeGetAsyncKeyState = 0x10141a190ULL;   // 14B clean
 inline constexpr uint64_t kFnCoreInputWndProc = 0x10183ab30ULL;       // 17B clean
+inline constexpr uint64_t kFnDozeGetClientRect = 0x101424800ULL;      // int (hwnd, int32 rect[4])
+// Right-drag with grouped units selected: the preview test at the call site and the branch in the
+// order code that both fall back to moving the groups as they stand.
+inline constexpr uint64_t kInsnGroupDragPreviewTest = 0x100044b9eULL;  // cmpl $1,0x3c(%r14)
+inline constexpr uint64_t kRetGroupDragPreview = 0x1000453adULL;       // caller whose test must fail
+inline constexpr uint64_t kInsnGroupDragOrderBranch = 0x1007c694eULL;  // jne +0xe9 -> jmp
 inline constexpr uint64_t kFnKeyStateIsModDown = 0x1009d06c0ULL;
 
+inline constexpr uint64_t kFnSelMgrSetRunning = 0x1007c54c0ULL;       // (sel_mgr, run)
 inline constexpr uint64_t kFnOrderMoveGround = 0x1007c6df0ULL;        // 20B clean
 inline constexpr uint64_t kFnOrderMoveDrag = 0x1007c6850ULL;          // 20B clean
 
@@ -161,6 +169,12 @@ inline constexpr uint64_t kFnBattleSpeedAccelExpected = 0x100370870ULL;
 inline constexpr uint64_t kVtBattleSpeedDecelSlot = 0x101e28460ULL;
 inline constexpr uint64_t kFnBattleSpeedDecelExpected = 0x100370ab0ULL;
 inline constexpr uint64_t kFnClockIsPaused = 0x100507860ULL;
+inline constexpr uint64_t kFnSetBattlePaused = 0x1005082a0ULL;         // 17B clean
+inline constexpr uint64_t kFnBattleSetPlayerPaused = 0x10013c6a0ULL;   // (battle, player, paused)
+inline constexpr uint64_t kCallSetPlayerPaused = 0x100507fc1ULL;       // e8 da 46 c3 ff
+inline constexpr uint64_t kVtPauseBtnSetToggledSlot = 0x101e27750ULL;
+inline constexpr uint64_t kFnPauseBtnSetToggledExpected = 0x1004ec9f0ULL;
+inline constexpr uint64_t kFnGetBattleTimeScale = 0x100508d30ULL;      // float (clock)
 inline constexpr uint64_t kFnClockSpeedAllowed = 0x100508c70ULL;
 inline constexpr uint64_t kFnBattleSpeedBlocked = 0x10049d1d0ULL;
 inline constexpr uint64_t kFnGetEffectiveBattleSpeed = 0x100508cb0ULL;
@@ -174,6 +188,7 @@ inline constexpr uint64_t kFnCanFightAtNight = 0x1008af450ULL;        // 23B lea
 inline constexpr uint64_t kFnUiUnitCardDraw = 0x100227570ULL;         // 17B clean
 inline constexpr uint64_t kFnUnitRefValid = 0x100898070ULL;
 inline constexpr uint64_t kFnUnitRefGet = 0x100899690ULL;
+inline constexpr uint64_t kFnUnitStrength = 0x1001e9cc0ULL;            // float (unit)
 inline constexpr uint64_t kFnUnitRefCtor = 0x100897fb0ULL;
 inline constexpr uint64_t kFnEduGetFullSoldiers = 0x1007e6ae0ULL;
 inline constexpr uint64_t kFnFlushUiQuads = 0x1019fc000ULL;

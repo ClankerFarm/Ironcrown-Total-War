@@ -16,6 +16,12 @@ struct RawInputSnapshot {
 // resign-active observer. Safe to call once during extender initialization.
 void InstallCocoaInputHook();
 
+// M2EX Mode: refuses a repeated shrink-and-restore loop of the game window. See WindowResizeGuard.
+void InstallWindowResizeGuard();
+
+// MFMTW_DIAGNOSTIC_LOG: logs window, screen, view and Metal layer size changes.
+void InstallCocoaDisplayDiagnostics();
+
 // Live runtime context queries against Feral globals.
 bool IsTextInputActive();
 bool IsStratCameraActive();
@@ -29,6 +35,12 @@ bool IsBattleMenuReadyForDrag();
 // game, and drop the queues when the game window loses focus.
 void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge);
 void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down);
+// Pointer position with no button held, or nullptr when the pointer is not over the game.
+void NoteCocoaHover(const mfmtw::qol::ClickEdge* edge);
+// Battle pause key (P). False when its own rescue is off and NoteCocoaKeyEdge must cover it.
+bool NoteCocoaPauseKey();
+// Escape: presses the game has not seen yet must not land after the player cancelled.
+void CancelPendingMousePresses();
 void ResetClickRescue();
 float GetGameWindowBackingScale();
 

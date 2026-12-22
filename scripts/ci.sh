@@ -22,6 +22,17 @@ if grep -rnE --exclude=ci.sh 'ironcrown-tw' app/ scripts/; then
   exit 1
 fi
 
+echo "== Every extender source file is built, every launcher switch reaches the extender"
+for src in feral-extender/src/*.cpp feral-extender/src/*.mm; do
+  for script in scripts/ci.sh scripts/build-local.sh; do
+    grep -qF "$src" "$script" || { echo "$src is not built by $script" >&2; exit 1; }
+  done
+done
+grep -oE 'env\["MFMTW_[A-Z0-9_]+"\]' app/EffectiveLaunchPlan.swift | grep -oE 'MFMTW_[A-Z0-9_]+' | sort -u |
+  while read -r name; do
+    grep -rqF "\"$name\"" feral-extender/src || { echo "The extender does not read $name" >&2; exit 1; }
+  done
+
 echo "== python scripts compile"
 python3 - <<'PY'
 import pathlib
@@ -41,6 +52,15 @@ echo "== QoL, M2EX config & garrison unit test"
   feral-extender/tests/qol_features_test.cpp \
   -o "$out/qol_features_test"
 "$out/qol_features_test"
+
+echo "== Rescue, window guard, pause flag & army card unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/feralex_config.cpp \
+  feral-extender/src/garrison.cpp \
+  feral-extender/tests/input_window_test.cpp \
+  -o "$out/input_window_test"
+"$out/input_window_test"
 
 echo "== Granny legacy anim -> GR2 converter unit test"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
@@ -83,11 +103,16 @@ echo "== Feral extender dylib compiles for x86_64"
   -o "$out/input_cocoa.o"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
   -I feral-extender/src \
+  feral-extender/src/window_cocoa.mm \
+  -o "$out/window_cocoa.o"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I feral-extender/src \
   feral-extender/src/fps_overlay.mm \
   -o "$out/fps_overlay.o"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
   "$out/input_cocoa.o" \
+  "$out/window_cocoa.o" \
   "$out/fps_overlay.o" \
   feral-extender/src/feral_extender_entry.cpp \
   feral-extender/src/hook_engine.cpp \

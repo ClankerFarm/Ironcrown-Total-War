@@ -17,6 +17,8 @@ struct Config {
   bool expanded_console = false;
   bool fps_overlay = false;
   int fps_limit = 0;           // MFMTW_FPS_LIMIT: frame rate cap (0 = off/uncapped, else 30/60/120)
+  bool group_army_cards = false;  // MFMTW_GROUP_ARMY_CARDS: sort the player's army strip, like troops together
+  bool reshape_groups = false;    // MFMTW_RESHAPE_GROUPS: right-drag redraws grouped units without ungrouping
   bool health_bars = false;    // MFMTW_HEALTH_BARS=1 turns on unit card health bars
   bool owned_territory_vision = false;
   bool improved_camera = false;
@@ -302,7 +304,13 @@ struct ClickEdge {
   uint32_t mk = 0;  // MK_* flags for wParam
   uint64_t t_ms = 0;
   uint32_t ticks = 0;
+  int32_t view_w = 0;  // Cocoa content size in backing pixels when x/y were read (0 = unknown)
+  int32_t view_h = 0;
 };
+
+// Maps a coordinate in a view `src` pixels wide to a client area `dst` pixels wide, so a rescued
+// click lands where the player pointed when the two sizes differ. Unusable sizes return v as is.
+int32_t ClientPixel(int32_t v, int32_t src, int32_t dst);
 
 class ClickRescue {
  public:
@@ -322,6 +330,17 @@ class ClickRescue {
   }
   // Once per game frame: appends overdue edges from both buttons to `deliver`.
   void Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver);
+  // Pointer position Cocoa reported with no button held. It is handed out by TakeHover only when
+  // the game received no mouse move of its own (ClearHover) and no click edge is waiting.
+  static constexpr uint64_t kHoverSettleMs = 33;
+  static constexpr uint64_t kHoverRepeatMs = 100;
+  static constexpr uint64_t kHoverMaxAgeMs = 250;
+  void NoteHover(const ClickEdge& edge);
+  bool TakeHover(uint64_t now_ms, ClickEdge* out);
+  void ClearHover();
+  // Drops every button press that has not reached the game, with the edges queued after it.
+  // Releases of presses the game already saw stay queued.
+  void CancelPendingPresses();
   void Reset();
   size_t pending() const { return queues_[0].pending.size() + queues_[1].pending.size(); }
 
@@ -334,6 +353,80 @@ class ClickRescue {
   };
   void MarkRescued(ButtonQueue& q, const ClickEdge& e, uint64_t now_ms);
   ButtonQueue queues_[2];
+  ClickEdge hover_{};
+  bool has_hover_ = false;
+  uint64_t hover_since_ms_ = 0;
+  uint64_t last_hover_ms_ = 0;
 };
+
+// The battle pause key (P) toggles, so a rescued press must never land twice. Same idea as
+// ClickRescue: a press the game has not seen after kDelayMs is delivered once, and a real
+// message that turns up shortly after is dropped.
+class PauseKeyRescue {
+ public:
+  static constexpr uint64_t kDelayMs = 90;
+  static constexpr uint64_t kMaxAgeMs = 1000;
+  static constexpr uint64_t kSuppressMs = 600;
+
+  void NoteCocoa(uint64_t now_ms) { pending_ms_ = now_ms; }
+  // A real key-down reached the game. False: duplicate of a rescued press, drop it.
+  bool OnCoreKeyDown(uint64_t now_ms);
+  // Once per game frame. True: deliver the press now; *late_ms is how long it was missing.
+  bool Tick(uint64_t now_ms, uint64_t* late_ms);
+  void Reset() { pending_ms_ = suppress_until_ms_ = 0; }
+
+ private:
+  uint64_t pending_ms_ = 0;
+  uint64_t suppress_until_ms_ = 0;
+};
+
+// Breaks a resize loop: the game window repeatedly shrunk from one size to a much smaller one and
+// restored. The third shrink between the same two sizes within kLoopSeconds is refused, and so
+// are further ones for kSuppressSeconds.
+class WindowResizeGuard {
+ public:
+  struct Size {
+    int w = 0;
+    int h = 0;
+    bool operator==(const Size& o) const { return w == o.w && h == o.h; }
+  };
+  static constexpr double kLoopSeconds = 2.0;
+  static constexpr double kSuppressSeconds = 1.5;
+  static constexpr int kLoopSteps = 5;  // shrink, grow, shrink, grow, shrink
+
+  // True: skip this frame change. `eligible` is false whenever the player or macOS may
+  // legitimately be resizing (live resize, mouse held, full screen, inactive window).
+  bool ShouldSuppress(Size current, Size next, double now_s, bool eligible);
+  void Reset() { *this = WindowResizeGuard{}; }
+
+ private:
+  Size large_{};
+  Size small_{};
+  double since_s_ = 0.0;
+  double suppress_until_s_ = 0.0;
+  int steps_ = 0;
+};
+
+// CFeralNSWindow.mFrameState: 1 = live resize, 2 = live drag. If the matching end event is lost
+// the window stays in that state and ignores input.
+inline constexpr int kFrameStateIdle = 0;
+inline constexpr int kFrameStateLiveResize = 1;
+inline constexpr int kFrameStateLiveDrag = 2;
+
+class StuckFrameStateGuard {
+ public:
+  static constexpr double kStuckSeconds = 0.35;
+  // True once the state has contradicted the mouse for kStuckSeconds.
+  bool Update(int state, bool left_button_down, bool in_live_resize, double now_s);
+
+ private:
+  int last_state_ = kFrameStateIdle;
+  double stale_since_s_ = 0.0;
+};
+
+// Battle::SetPlayerPaused leaves the battle-wide pause flag out of step with the per-player ones.
+// Sets it to "any player paused" when `player` belongs to the battle. Returns true if it changed
+// something; *previous then holds the old value.
+bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previous);
 
 }  // namespace mfmtw::qol

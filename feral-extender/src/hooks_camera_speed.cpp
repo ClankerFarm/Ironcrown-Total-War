@@ -198,15 +198,76 @@ void HookedSetBattleSpeed(void* clock, float speed) {
   if (mfmtw::qol::GetConfig().battle_speed_12x && clock && !g_in_decelerate) {
     float current = 0.0f;
     if (ReadBattleSpeed(clock, &current)) {
-      const float adjusted =
-          mfmtw::qol::ExtendedBattleSpeedRequest(speed, current, BattleClockPaused(clock));
-      if (adjusted != speed) {
-        mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (12x option)", current, adjusted);
-        speed = adjusted;
-      }
+      const bool paused = BattleClockPaused(clock);
+      const float adjusted = mfmtw::qol::ExtendedBattleSpeedRequest(speed, current, paused);
+      mfmtw::qol::DiagLog("battle", "SetBattleSpeed req=%.2f cur=%.2f paused=%d -> %.2f", speed,
+                          current, paused ? 1 : 0, adjusted);
+      speed = adjusted;
     }
   }
   g_orig_set_battle_speed(clock, speed);
+}
+
+// The game pauses per player and keeps one battle-wide flag that its pause button and clock read.
+// Its toggle can leave that flag behind, so the battle stays paused (or running) with the button
+// showing the opposite.
+using SetPlayerPausedFn = void (*)(void* battle, void* player, uint8_t paused);
+
+void HookedSetPlayerPaused(void* battle, void* player, uint8_t paused) {
+  GameFn<SetPlayerPausedFn>(addr::kFnBattleSetPlayerPaused)(battle, player, paused);
+  uint8_t previous = 0;
+  if (mfmtw::qol::ReconcileBattlePauseFlag(battle, player, &previous)) {
+    mfmtw::qol::DiagLog("battle", "SetPlayerPaused(%u): corrected battle pause flag %u -> %u",
+                        static_cast<unsigned>(paused), static_cast<unsigned>(previous),
+                        previous ? 0u : 1u);
+  }
+}
+
+// ---- Pause and speed diagnostics (MFMTW_DIAGNOSTIC_LOG only) ----
+using SetBattlePausedFn = void (*)(void* clock, uint8_t paused);
+using PauseBtnSetToggledFn = void (*)(void* button, uint8_t toggled);
+SetBattlePausedFn g_orig_set_battle_paused = nullptr;
+PauseBtnSetToggledFn g_orig_pause_btn_set_toggled = nullptr;
+
+uint64_t GameCallerVa(const void* return_address) {
+  const uintptr_t ret = reinterpret_cast<uintptr_t>(return_address);
+  return (ret >= TextStart() && ret < TextEnd()) ? ret - MainSlide() : 0u;
+}
+
+void LogBattleClockDiag(const char* tag, uint64_t caller_va, const char* detail) {
+  void* clock = *GamePtr<void*>(addr::kBattleClockPtr);
+  const auto* inner = clock ? *reinterpret_cast<const char* const*>(clock) : nullptr;
+  float speed = 0.0f;
+  ReadBattleSpeed(clock, &speed);
+  const float effective =
+      clock ? GameFn<float (*)(void*)>(addr::kFnGetBattleTimeScale)(clock) : -1.0f;
+  const char* camera = *GamePtr<const char*>(addr::kCameraManagerPtr);
+  mfmtw::qol::DiagLog(
+      "battle",
+      "%s %s raw_p=%u speed=%.1f np=%u clock_p=%d eff2=%.1f cam244=%.1f caller=0x%llx", tag, detail,
+      inner ? static_cast<unsigned>(static_cast<uint8_t>(inner[0x50])) : 0u, speed,
+      inner ? *reinterpret_cast<const uint32_t*>(inner + 0x11420) : 0u,
+      BattleClockPaused(clock) ? 1 : 0, effective,
+      camera ? *reinterpret_cast<const float*>(camera + 0x244) : -1.0f,
+      static_cast<unsigned long long>(caller_va));
+}
+
+void HookedSetBattlePaused(void* clock, uint8_t paused) {
+  char detail[32];
+  std::snprintf(detail, sizeof(detail), "(%u)", static_cast<unsigned>(paused));
+  LogBattleClockDiag("SetPaused", GameCallerVa(__builtin_return_address(0)), detail);
+  g_orig_set_battle_paused(clock, paused);
+}
+
+void HookedPauseBtnSetToggled(void* button, uint8_t toggled) {
+  const uint8_t current = button ? static_cast<const uint8_t*>(button)[0x114] : toggled;
+  if (current != toggled) {
+    char detail[32];
+    std::snprintf(detail, sizeof(detail), "%u->%u", static_cast<unsigned>(current),
+                  static_cast<unsigned>(toggled));
+    LogBattleClockDiag("PauseBtn", GameCallerVa(__builtin_return_address(0)), detail);
+  }
+  g_orig_pause_btn_set_toggled(button, toggled);
 }
 
 bool StepBattleSpeedM2ex(bool accel, bool fine_step) {
@@ -231,9 +292,9 @@ bool StepBattleSpeedM2ex(bool accel, bool fine_step) {
   } else {
     GameFn<SetBattleSpeedFn>(addr::kFnSetBattleSpeed)(clock, next);
   }
-  mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (%s%s)",
+  mfmtw::qol::DiagLog("battle", "battle speed %.1fx -> %.1fx (%s%s, was_paused=%d)",
                       current, next, accel ? "accel" : "decel",
-                      fine_step ? " fine" : "");
+                      fine_step ? " fine" : "", paused ? 1 : 0);
   return true;
 }
 
@@ -528,6 +589,28 @@ HookStats InstallCameraSpeedHooks() {
 
   if (cfg.m2ex_mode && cfg.improved_camera) {
     InstallImprovedCameraPatches(&stats);
+  }
+
+  static constexpr uint8_t kExpSetPlayerPausedCall[5] = {0xe8, 0xda, 0x46, 0xc3, 0xff};
+  uint8_t set_player_paused_stub[12] = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
+  const uintptr_t set_player_paused = reinterpret_cast<uintptr_t>(&HookedSetPlayerPaused);
+  std::memcpy(set_player_paused_stub + 2, &set_player_paused, sizeof(set_player_paused));
+  record(InstallCallPatch(addr::kCallSetPlayerPaused, sizeof(kExpSetPlayerPausedCall),
+                          kExpSetPlayerPausedCall, set_player_paused_stub,
+                          sizeof(set_player_paused_stub), "Battle::SetPlayerPaused_fix_toggle"));
+
+  if (cfg.diagnostic_log) {
+    static constexpr uint8_t kPreSetBattlePaused[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53,
+        0x48, 0x83, 0xec, 0x48, 0x48, 0x83, 0x3f, 0x00};
+    record(InstallDetour(addr::kFnSetBattlePaused, 17, kPreSetBattlePaused,
+                         sizeof(kPreSetBattlePaused),
+                         reinterpret_cast<void*>(&HookedSetBattlePaused),
+                         reinterpret_cast<void**>(&g_orig_set_battle_paused), "SetBattlePaused"));
+    record(PatchVtableSlot(addr::kVtPauseBtnSetToggledSlot, addr::kFnPauseBtnSetToggledExpected,
+                           reinterpret_cast<void*>(&HookedPauseBtnSetToggled),
+                           reinterpret_cast<void**>(&g_orig_pause_btn_set_toggled),
+                           "PauseBtnSetToggled"));
   }
 
   if (cfg.m2ex_mode && (cfg.improved_camera || cfg.campaign_rotate_camera)) {
