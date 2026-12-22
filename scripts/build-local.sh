@@ -59,6 +59,7 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/feral_extender_entry.cpp" \
   "$REPO_ROOT/feral-extender/src/hook_engine.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_input_battle.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_viewport.cpp" \
   "$REPO_ROOT/feral-extender/src/granny_anim_convert.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_granny_anim.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_camera_speed.cpp" \
@@ -90,6 +91,7 @@ swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
   -o "$STAGE_APP/Contents/MacOS/Ironcrown"
 chmod 755 "$STAGE_APP/Contents/MacOS/Ironcrown"
 
+"$REPO_ROOT/scripts/fetch-runtime-data.sh"
 echo "Bundling improved AI data overrides..."
 cp "$REPO_ROOT/data/descr_campaign_ai_db_ex.xml" "$STAGE_APP/Contents/Resources/data/"
 cp "$REPO_ROOT/data/descr_campaign_ai_db_improved.xml" "$STAGE_APP/Contents/Resources/data/"
@@ -145,7 +147,7 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${VERSION%%-*}</string>
   <key>LSArchitecturePriority</key>
   <array><string>arm64</string></array>
   <key>LSMinimumSystemVersion</key>

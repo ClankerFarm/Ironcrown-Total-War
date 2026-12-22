@@ -57,6 +57,16 @@ echo "== x86_64 hook engine unit test (Rosetta 2)"
   -o "$out/hook_engine_test"
 "$out/hook_engine_test"
 
+echo "== Viewport shrink fix unit test (Rosetta 2)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/hook_engine.cpp \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/hooks_viewport.cpp \
+  feral-extender/tests/viewport_fix_test.cpp \
+  -o "$out/viewport_fix_test"
+"$out/viewport_fix_test"
+
 echo "== Campaign loading, movie input and end-turn regression tests (Rosetta 2)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
@@ -82,6 +92,7 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/feral_extender_entry.cpp \
   feral-extender/src/hook_engine.cpp \
   feral-extender/src/hooks_input_battle.cpp \
+  feral-extender/src/hooks_viewport.cpp \
   feral-extender/src/granny_anim_convert.cpp \
   feral-extender/src/hooks_granny_anim.cpp \
   feral-extender/src/hooks_camera_speed.cpp \
@@ -131,6 +142,7 @@ if command -v swiftc >/dev/null 2>&1; then
     app/ESTWAddOns.swift \
     app/EffectiveLaunchPlan.swift \
     app/FeralPreferencesStore.swift \
+    app/ViewportFixReport.swift \
     tests/feralex_mode_test.swift \
     -framework Foundation \
     -o "$out/feralex_mode_test"
