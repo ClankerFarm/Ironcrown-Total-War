@@ -25,9 +25,10 @@ bool IsBattleFpsKeysetActive();
 // Implemented in hooks_input_battle.cpp to gate formation drag start cleanly.
 bool IsBattleMenuReadyForDrag();
 
-// Click rescue (hooks_input_battle.cpp): queue a mouse button edge Cocoa passed to the game,
-// and drop the queue when the game window loses focus.
+// Click & key rescue (hooks_input_battle.cpp): queue mouse/keyboard edges Cocoa passed to the
+// game, and drop the queues when the game window loses focus.
 void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge);
+void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down);
 void ResetClickRescue();
 float GetGameWindowBackingScale();
 

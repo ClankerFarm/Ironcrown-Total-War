@@ -199,6 +199,25 @@ void DrawHealthBar(void* card) {
   if (fill > 0) {
     emit(bx, by, fill, bh, colour);
   }
+
+  // Missile units in battle: draw a half-thickness (2px) blue ammo bar flush above the health bar.
+  if (in_battle) {
+    const int32_t max_ammo =
+        *reinterpret_cast<const int32_t*>(static_cast<const char*>(unit) + 0x3B38);
+    int32_t cur_ammo =
+        *reinterpret_cast<const int32_t*>(static_cast<const char*>(unit) + 0x3B3C);
+    if (max_ammo > 0 && max_ammo < 1000000 && cur_ammo >= 0) {
+      if (cur_ammo > max_ammo) cur_ammo = max_ammo;
+      constexpr int32_t ah = 2;
+      const int32_t ay = by - ah - 2;
+      emit(bx - 1, ay - 1, bw + 2, ah + 2, 0xC0000000u);
+      const int32_t afill =
+          static_cast<int32_t>((int64_t(cur_ammo) * bw + max_ammo / 2) / max_ammo);
+      if (afill > 0) {
+        emit(bx, ay, afill, ah, 0xFF3898FFu);
+      }
+    }
+  }
   *diffuse_ptr = prev_color;
 
   flush_quads();

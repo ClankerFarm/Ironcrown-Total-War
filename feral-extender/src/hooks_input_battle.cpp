@@ -897,19 +897,84 @@ void TickClickRescue() {
   if (!due.empty()) DeliverRescued(g_last_wndproc_hwnd.load(), due, "never reached the game");
 }
 
+// ---- Universal keyboard rescue: mirrors ClickRescue for dropped keys (Esc, Space, Shift, etc.). ----
+struct PendingKeyEdge {
+  uint16_t vk = 0;
+  int64_t lparam = 0;
+  bool down = false;
+  bool active = false;
+  uint64_t t_ms = 0;
+};
+
+constexpr size_t kKeyRescueCap = 64;
+constexpr uint64_t kKeyRescueDelayMs = 60;
+constexpr uint64_t kKeyRescueMaxAgeMs = 1000;
+
+std::mutex g_key_rescue_mu;
+PendingKeyEdge g_key_rescue[kKeyRescueCap]{};
+
+void CancelKeyRescueEdge(uint16_t vk, bool down) {
+  std::lock_guard<std::mutex> lock(g_key_rescue_mu);
+  for (auto& e : g_key_rescue) {
+    if (e.active && e.vk == vk && e.down == down) {
+      e.active = false;
+      break;
+    }
+  }
+}
+
+void TickKeyRescue() {
+  void* hwnd = g_last_wndproc_hwnd.load();
+  if (!hwnd || !g_orig_wndproc || g_rescue_depth.load() > 0) return;
+  PendingKeyEdge due[16]{};
+  size_t due_count = 0;
+  const uint64_t now = RescueNowMs();
+  {
+    std::lock_guard<std::mutex> lock(g_key_rescue_mu);
+    for (auto& e : g_key_rescue) {
+      if (!e.active) continue;
+      const uint64_t age = (now >= e.t_ms) ? (now - e.t_ms) : 0;
+      if (age > kKeyRescueMaxAgeMs) {
+        e.active = false;
+      } else if (age >= kKeyRescueDelayMs && due_count < 16) {
+        due[due_count++] = e;
+        e.active = false;
+      }
+    }
+  }
+  if (due_count > 0) {
+    g_rescue_depth.fetch_add(1);
+    for (size_t i = 0; i < due_count; ++i) {
+      const uint32_t msg = due[i].down ? kWmKeyDown : kWmKeyUp;
+      g_orig_wndproc(hwnd, msg, static_cast<uint64_t>(due[i].vk), due[i].lparam);
+    }
+    g_rescue_depth.fetch_sub(1);
+  }
+}
+
 uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   TouchWatchdogHeartbeat();
   TickClickRescue();
+  TickKeyRescue();
   const uint32_t res = g_orig_get_keyboard_state(ks);
   RefreshCameraAndCutsceneFlags();
   TickFrameLimiter();
   TickFpsOverlay();
   if (!ks) return res;
 
-  UpdatePolledSpaceState((ks[kVkSpace] & 0x80u) != 0);
-
   const auto& cfg = mfmtw::qol::GetConfig();
   const auto raw = GetRawInputSnapshot();
+
+  // Keep held Shift / Space live in Doze keyboard state even if CoreInput stalls.
+  if (raw.shift) {
+    ks[kVkShift] |= 0x80u;
+    ks[kVkLShift] |= 0x80u;
+  }
+  if (raw.space) {
+    ks[kVkSpace] |= 0x80u;
+  }
+
+  UpdatePolledSpaceState((ks[kVkSpace] & 0x80u) != 0);
 
   // Bypass Feral's RemapCommandToControl=1 when Cmd-Drag is enabled so physical modifiers
   // do not fire unintended Control actions (or walk orders).
@@ -1018,6 +1083,13 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
   // Cocoa owns and consumes the complete Cmd/rotate drag gesture. The
   // previous frame's battle-menu state cannot identify a queued click.
   if (hWnd) g_last_wndproc_hwnd.store(hWnd);
+  if (g_rescue_depth.load() == 0) {
+    if (msg == kWmKeyDown || msg == kWmSysKeyDown) {
+      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), true);
+    } else if (msg == kWmKeyUp || msg == kWmSysKeyUp) {
+      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false);
+    }
+  }
   if ((cfg.m2ex_mode || cfg.diagnostic_log) &&
       (msg == kWmLButtonDown || msg == kWmLButtonUp || msg == kWmLButtonDblClk ||
        msg == kWmRButtonDown || msg == kWmRButtonUp || msg == kWmRButtonDblClk)) {
@@ -1194,9 +1266,34 @@ void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge) {
   g_rescue.NoteCocoa(edge);
 }
 
+void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down) {
+  int64_t lparam = 1LL | (static_cast<int64_t>(sc) << 16) | (ext ? (1LL << 24) : 0LL);
+  if (!down) {
+    lparam |= (1LL << 30) | (1LL << 31);
+  }
+  const uint64_t now = RescueNowMs();
+  std::lock_guard<std::mutex> lock(g_key_rescue_mu);
+  for (auto& e : g_key_rescue) {
+    if (!e.active) {
+      e.vk = vk;
+      e.lparam = lparam;
+      e.down = down;
+      e.active = true;
+      e.t_ms = now;
+      break;
+    }
+  }
+}
+
 void ResetClickRescue() {
-  std::lock_guard<std::mutex> lock(g_rescue_mu);
-  g_rescue.Reset();
+  {
+    std::lock_guard<std::mutex> lock(g_rescue_mu);
+    g_rescue.Reset();
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_key_rescue_mu);
+    for (auto& e : g_key_rescue) e.active = false;
+  }
 }
 
 bool IsBattleMenuReadyForDrag() {

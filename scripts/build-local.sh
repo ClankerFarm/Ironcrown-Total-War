@@ -78,6 +78,7 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/qol_features.cpp" \
   "$REPO_ROOT/feral-extender/src/garrison.cpp" \
   -framework AppKit -framework Foundation \
+  -install_name @loader_path/libironcrown_feral.dylib \
   -o "$STAGE_APP/Contents/Resources/extender/libironcrown_feral.dylib"
 chmod 755 "$STAGE_APP/Contents/Resources/extender/libironcrown_feral.dylib"
 

@@ -37,12 +37,19 @@ struct M2exModeTests {
         expect(s.showFpsOverlay == false, "fresh showFpsOverlay must default to false")
         expect(s.fpsLimit == .off, "fresh fpsLimit must default to .off")
         expect(s.hasSeenFeralMigrationNotice == false, "fresh hasSeenFeralMigrationNotice must default to false")
+        expect(s.enableBetaUpdates == false, "fresh enableBetaUpdates must default to false")
         if let encoded = try? JSONEncoder().encode(s),
            let decoded = try? JSONDecoder().decode(LauncherSettings.self, from: encoded) {
             expect(decoded.hasSeenFeralMigrationNotice == false, "hasSeenFeralMigrationNotice must round-trip as false")
+            expect(decoded.enableBetaUpdates == false, "enableBetaUpdates must round-trip as false")
         } else {
             fail("LauncherSettings round-trip JSON coding failed")
         }
+        var windowedSettings = LauncherSettings()
+        windowedSettings.displayMode = .windowed
+        let windowedPlan = EffectiveLaunchPlan.resolve(windowedSettings.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(windowedPlan.needsExtender, "windowed mode must load extender so free mouse exit hooks activate")
+        expect(windowedPlan.extenderEnvironment["MFMTW_WINDOWED"] == "1", "windowed mode must set MFMTW_WINDOWED=1")
         let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(plan.isStockBaseGame, "fresh settings must resolve to stock base game")
         expect(!plan.needsExtender, "fresh stock base game must not need extender")

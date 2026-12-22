@@ -310,6 +310,112 @@ bool ProcessCocoaEvent(NSEvent* event) {
                         static_cast<int>(type), static_cast<int>(g_filter.battle_drag_mode),
                         ev.battle_camera_active ? 1 : 0);
   }
+  if (!swallow &&
+      (type == NSEventTypeKeyDown || type == NSEventTypeKeyUp || type == NSEventTypeFlagsChanged)) {
+    uint16_t vk = 0;
+    uint8_t sc = 0;
+    bool ext = false;
+    switch (keycode) {
+      case 0x35: vk = 0x1B; sc = 0x01; break;             // Escape
+      case 0x31: vk = 0x20; sc = 0x39; break;             // Space
+      case 0x24: vk = 0x0D; sc = 0x1C; break;             // Return
+      case 0x4C: vk = 0x0D; sc = 0x1C; ext = true; break; // Numpad Enter
+      case 0x30: vk = 0x09; sc = 0x0F; break;             // Tab
+      case 0x33: vk = 0x08; sc = 0x0E; break;             // Backspace
+      case 0x75: vk = 0x2E; sc = 0x53; ext = true; break; // Delete
+      case 0x73: vk = 0x24; sc = 0x47; ext = true; break; // Home
+      case 0x77: vk = 0x23; sc = 0x4F; ext = true; break; // End
+      case 0x74: vk = 0x21; sc = 0x49; ext = true; break; // PageUp
+      case 0x79: vk = 0x22; sc = 0x51; ext = true; break; // PageDown
+      case 0x7B: vk = 0x25; sc = 0x4B; ext = true; break; // Left
+      case 0x7C: vk = 0x27; sc = 0x4D; ext = true; break; // Right
+      case 0x7D: vk = 0x28; sc = 0x50; ext = true; break; // Down
+      case 0x7E: vk = 0x26; sc = 0x48; ext = true; break; // Up
+      case 0x38: vk = 0x10; sc = 0x2A; break;             // LShift
+      case 0x3C: vk = 0x10; sc = 0x36; break;             // RShift
+      case 0x3B: vk = 0x11; sc = 0x1D; break;             // LControl
+      case 0x3E: vk = 0x11; sc = 0x1D; ext = true; break; // RControl
+      case 0x3A: vk = 0x12; sc = 0x38; break;             // LOption
+      case 0x3D: vk = 0x12; sc = 0x38; ext = true; break; // ROption
+      case 0x00: vk = 'A'; sc = 0x1E; break;
+      case 0x0B: vk = 'B'; sc = 0x30; break;
+      case 0x08: vk = 'C'; sc = 0x2E; break;
+      case 0x02: vk = 'D'; sc = 0x20; break;
+      case 0x0E: vk = 'E'; sc = 0x12; break;
+      case 0x03: vk = 'F'; sc = 0x21; break;
+      case 0x05: vk = 'G'; sc = 0x22; break;
+      case 0x04: vk = 'H'; sc = 0x23; break;
+      case 0x22: vk = 'I'; sc = 0x17; break;
+      case 0x26: vk = 'J'; sc = 0x24; break;
+      case 0x28: vk = 'K'; sc = 0x25; break;
+      case 0x25: vk = 'L'; sc = 0x26; break;
+      case 0x2E: vk = 'M'; sc = 0x32; break;
+      case 0x2D: vk = 'N'; sc = 0x31; break;
+      case 0x1F: vk = 'O'; sc = 0x18; break;
+      case 0x23: vk = 'P'; sc = 0x19; break;
+      case 0x0C: vk = 'Q'; sc = 0x10; break;
+      case 0x0F: vk = 'R'; sc = 0x13; break;
+      case 0x01: vk = 'S'; sc = 0x1F; break;
+      case 0x11: vk = 'T'; sc = 0x14; break;
+      case 0x20: vk = 'U'; sc = 0x16; break;
+      case 0x09: vk = 'V'; sc = 0x2F; break;
+      case 0x0D: vk = 'W'; sc = 0x11; break;
+      case 0x07: vk = 'X'; sc = 0x2D; break;
+      case 0x10: vk = 'Y'; sc = 0x15; break;
+      case 0x06: vk = 'Z'; sc = 0x2C; break;
+      case 0x1D: vk = '0'; sc = 0x0B; break;
+      case 0x12: vk = '1'; sc = 0x02; break;
+      case 0x13: vk = '2'; sc = 0x03; break;
+      case 0x14: vk = '3'; sc = 0x04; break;
+      case 0x15: vk = '4'; sc = 0x05; break;
+      case 0x17: vk = '5'; sc = 0x06; break;
+      case 0x16: vk = '6'; sc = 0x07; break;
+      case 0x1A: vk = '7'; sc = 0x08; break;
+      case 0x1C: vk = '8'; sc = 0x09; break;
+      case 0x19: vk = '9'; sc = 0x0A; break;
+      case 0x7A: vk = 0x70; sc = 0x3B; break;             // F1
+      case 0x78: vk = 0x71; sc = 0x3C; break;             // F2
+      case 0x63: vk = 0x72; sc = 0x3D; break;             // F3
+      case 0x76: vk = 0x73; sc = 0x3E; break;             // F4
+      case 0x60: vk = 0x74; sc = 0x3F; break;             // F5
+      case 0x61: vk = 0x75; sc = 0x40; break;             // F6
+      case 0x62: vk = 0x76; sc = 0x41; break;             // F7
+      case 0x64: vk = 0x77; sc = 0x42; break;             // F8
+      case 0x65: vk = 0x78; sc = 0x43; break;             // F9
+      case 0x6D: vk = 0x79; sc = 0x44; break;             // F10
+      case 0x67: vk = 0x7A; sc = 0x57; break;             // F11
+      case 0x6F: vk = 0x7B; sc = 0x58; break;             // F12
+      case 0x32: vk = 0xC0; sc = 0x29; break;             // ` ~
+      case 0x1B: vk = 0xBD; sc = 0x0C; break;             // - _
+      case 0x18: vk = 0xBB; sc = 0x0D; break;             // = +
+      case 0x21: vk = 0xDB; sc = 0x1A; break;             // [ {
+      case 0x1E: vk = 0xDD; sc = 0x1B; break;             // ] }
+      case 0x2A: vk = 0xDC; sc = 0x2B; break;             // \ |
+      case 0x29: vk = 0xBA; sc = 0x27; break;             // ; :
+      case 0x27: vk = 0xDE; sc = 0x28; break;             // ' "
+      case 0x2B: vk = 0xBC; sc = 0x33; break;             // , <
+      case 0x2F: vk = 0xBE; sc = 0x34; break;             // . >
+      case 0x2C: vk = 0xBF; sc = 0x35; break;             // / ?
+      default: break;
+    }
+    if (vk != 0) {
+      if (type == NSEventTypeKeyDown) {
+        if (!ev.mod_cmd && ![event isARepeat]) {
+          NoteCocoaKeyEdge(vk, sc, ext, true);
+        }
+      } else if (type == NSEventTypeKeyUp) {
+        if (!ev.mod_cmd) {
+          NoteCocoaKeyEdge(vk, sc, ext, false);
+        }
+      } else if (type == NSEventTypeFlagsChanged) {
+        bool mod_down = false;
+        if (vk == 0x10) mod_down = ev.mod_shift;
+        else if (vk == 0x11) mod_down = ev.mod_ctrl;
+        else if (vk == 0x12) mod_down = (([event modifierFlags] & NSEventModifierFlagOption) != 0);
+        NoteCocoaKeyEdge(vk, sc, ext, mod_down);
+      }
+    }
+  }
   return swallow;
 }
 
