@@ -4,6 +4,8 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case autoGarrisons
     case replenish
     case ownedTerritoryVision
+    case groupArmyCards
+    case reshapeGroups
     case unitHealthBars
     case runByDefault
     case clearFormationMarkers
@@ -46,6 +48,8 @@ struct EffectiveLaunchInput: Equatable {
     var replenish: ReplenishOption
     var replenishScope: GarrisonScopeOption
     var ownedTerritoryVision: Bool
+    var groupArmyCards: Bool
+    var reshapeGroups: Bool
     var unitHealthBars: Bool
     var runByDefault: Bool
     var dragRotateWithOption: Bool
@@ -74,6 +78,8 @@ struct EffectiveLaunchInput: Equatable {
         replenish: ReplenishOption = .normal,
         replenishScope: GarrisonScopeOption = .player,
         ownedTerritoryVision: Bool = false,
+        groupArmyCards: Bool = false,
+        reshapeGroups: Bool = false,
         unitHealthBars: Bool = false,
         runByDefault: Bool = false,
         dragRotateWithOption: Bool = false,
@@ -101,6 +107,8 @@ struct EffectiveLaunchInput: Equatable {
         self.replenish = replenish
         self.replenishScope = replenishScope
         self.ownedTerritoryVision = ownedTerritoryVision
+        self.groupArmyCards = groupArmyCards
+        self.reshapeGroups = reshapeGroups
         self.unitHealthBars = unitHealthBars
         self.runByDefault = runByDefault
         self.dragRotateWithOption = dragRotateWithOption
@@ -146,11 +154,15 @@ struct EffectiveLaunchPlan: Equatable {
     /// The extender library is injected, in full or viewport-only mode.
     var loadsExtenderLibrary: Bool { needsExtender || viewportFix }
 
-    static func resolve(_ input: EffectiveLaunchInput) -> EffectiveLaunchPlan {
+    /// `savedFullscreen` is the window mode the game itself has stored. It only matters while the
+    /// launcher leaves the window mode alone, so the cursor hooks still match what the game will use.
+    static func resolve(_ input: EffectiveLaunchInput, savedFullscreen: Bool? = nil) -> EffectiveLaunchPlan {
         var extras: [IroncrownExtra] = []
         if input.autoGarrisons { extras.append(.autoGarrisons) }
         if input.replenishEnabled { extras.append(.replenish) }
         if input.ownedTerritoryVision { extras.append(.ownedTerritoryVision) }
+        if input.groupArmyCards { extras.append(.groupArmyCards) }
+        if input.reshapeGroups { extras.append(.reshapeGroups) }
         if input.unitHealthBars { extras.append(.unitHealthBars) }
         if input.runByDefault { extras.append(.runByDefault) }
         if input.clearFormationMarkers { extras.append(.clearFormationMarkers) }
@@ -231,6 +243,8 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_REPLENISH"] = input.replenishEnabled ? String(input.replenish.rawValue) : "0"
             env["MFMTW_REPLENISH_SCOPE"] = input.replenishScope.rawValue
             env["MFMTW_OWNED_TERRITORY_VISION"] = input.ownedTerritoryVision ? "1" : "0"
+            env["MFMTW_GROUP_ARMY_CARDS"] = input.groupArmyCards ? "1" : "0"
+            env["MFMTW_RESHAPE_GROUPS"] = input.reshapeGroups ? "1" : "0"
             env["MFMTW_HEALTH_BARS"] = input.unitHealthBars ? "1" : "0"
             env["MFMTW_RUN_DEFAULT"] = input.runByDefault ? "1" : "0"
             env["MFMTW_CLEAR_FORMATION_MARKERS"] = input.clearFormationMarkers ? "1" : "0"
@@ -243,7 +257,7 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
 
             env["MFMTW_VIEWPORT_FIX"] = input.viewportFix ? "1" : "0"
-            env["MFMTW_WINDOWED"] = input.overrideDisplayFullscreen == false ? "1" : "0"
+            env["MFMTW_WINDOWED"] = (input.overrideDisplayFullscreen ?? savedFullscreen) == false ? "1" : "0"
 
             if input.diagnosticLogging {
                 env["MFMTW_DIAGNOSTIC_LOG"] = "1"

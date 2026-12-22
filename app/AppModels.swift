@@ -698,6 +698,8 @@ struct LauncherSettings: Codable, Equatable {
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = false
     var ownedTerritoryVision: Bool = false
+    var groupArmyCards: Bool = false
+    var reshapeGroups: Bool = false
     var autoGarrisons: Bool = false
     var garrisonScope: GarrisonScopeOption = .player
     var replenishEnabled: Bool = false
@@ -744,6 +746,8 @@ struct LauncherSettings: Codable, Equatable {
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? false
         ownedTerritoryVision = try c.decodeIfPresent(Bool.self, forKey: .ownedTerritoryVision) ?? false
+        groupArmyCards = try c.decodeIfPresent(Bool.self, forKey: .groupArmyCards) ?? false
+        reshapeGroups = try c.decodeIfPresent(Bool.self, forKey: .reshapeGroups) ?? false
         autoGarrisons = try c.decodeIfPresent(Bool.self, forKey: .autoGarrisons) ?? false
         garrisonScope = try c.decodeIfPresent(GarrisonScopeOption.self, forKey: .garrisonScope) ?? .player
         replenishEnabled = try c.decodeIfPresent(Bool.self, forKey: .replenishEnabled) ?? false
@@ -780,6 +784,8 @@ struct LauncherSettings: Codable, Equatable {
                 autoGarrisons = false
                 replenishEnabled = false
                 ownedTerritoryVision = false
+                groupArmyCards = false
+                reshapeGroups = false
                 unitHealthBars = false
                 runByDefault = false
                 dragRotateWithOption = false
@@ -824,6 +830,8 @@ struct LauncherSettings: Codable, Equatable {
             replenish: replenish,
             replenishScope: replenishScope,
             ownedTerritoryVision: ownedTerritoryVision,
+            groupArmyCards: groupArmyCards,
+            reshapeGroups: reshapeGroups,
             unitHealthBars: unitHealthBars,
             runByDefault: runByDefault,
             dragRotateWithOption: dragRotateWithOption,

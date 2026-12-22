@@ -30,6 +30,7 @@ struct Phase2TranslatorTests {
         defer { try? fm.removeItem(at: tmp) }
 
         try testPreferencesStore(in: tmp)
+        try testSavedDisplayMode(in: tmp)
         testLaunchArgumentsBuilder()
         try testVFSConfigOverride(in: tmp)
         testCfgTranslator()
@@ -218,6 +219,56 @@ struct Phase2TranslatorTests {
         expect(rewrittenPref.contains("movies = 1"), "movies=0 must be restored to 1")
         expect(rewrittenPref.contains("event_movies = 1"), "event_movies=0 must be restored to 1")
         expect(rewrittenPref.contains("keyset = 0"), "keyset=1 must be reset to 0 even with wasdCamera=true")
+    }
+
+    private static func testSavedDisplayMode(in tmp: URL) throws {
+        let url = tmp.appendingPathComponent("Display Prefs", isDirectory: false)
+        func write(_ setup: String) throws {
+            try """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <registry><key name="HKEY_CURRENT_USER"><key name="Software"><key name="Original Developer">
+            <key name="Medieval II Total War"><key name="Setup">\(setup)</key></key></key></key></key></registry>
+            """.write(to: url, atomically: true, encoding: .utf8)
+        }
+        func card(_ name: String, _ fullscreen: String) -> String {
+            "<key name=\"\(name)\"><value name=\"FullScreen\" type=\"integer\"> \(fullscreen) </value></key>"
+        }
+        func saved() -> Bool? { FeralPreferencesStore.savedFullscreen(at: url) }
+        let root = "<value name=\"FullScreen\" type=\"integer\">1</value>"
+        func renderer(_ name: String) -> String { "<value name=\"CardRenderer\" type=\"string\">\(name)</value>" }
+
+        expect(saved() == nil, "no file: unknown")
+        try "<other/>".write(to: url, atomically: true, encoding: .utf8)
+        expect(saved() == nil, "not a registry: unknown")
+        try write("")
+        expect(saved() == nil, "nothing stored: unknown")
+        try write(root)
+        expect(saved() == true, "stored under Setup")
+        try write(root + card("Apple M2", "0"))
+        expect(saved() == false, "the only graphics card wins over Setup")
+        try write(root + card("Apple M2", "0") + card("Apple M4", "0"))
+        expect(saved() == true, "several cards and none named: use Setup")
+        try write(root + renderer("Apple M2 Max (Metal)") + card("Apple M2", "1") + card("Apple M2 Max", "0"))
+        expect(saved() == false, "the longest matching card name wins")
+        try write(root + renderer("Apple M22") + card("Apple M2", "0"))
+        expect(saved() == true, "a card name must match whole words")
+        try write(root + "<key name=\"VideoSettings\"><value name=\"ShaderVersion\" type=\"integer\">2</value></key>")
+        expect(saved() == true, "other subkeys are not graphics cards")
+
+        // Choosing a window mode has to reach the card's own setting, or the game ignores it.
+        try write(root + renderer("Apple M2") + card("Apple M2", "1") + card("Apple M4", "1"))
+        try FeralPreferencesStore.applyLaunchPreferences(
+            FeralLaunchPreferences(skipFeralLauncher: true, fullscreen: false), at: url)
+        let doc = try XMLDocument(contentsOf: url, options: [])
+        let setup = FeralPreferencesStore.setupKeyPath
+        func stored(_ path: [String]) -> String? {
+            findValueNode(named: "FullScreen", in: doc, keyPath: path)?
+                .stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        expect(stored(setup) == "0", "Setup must be updated")
+        expect(stored(setup + ["Apple M2"]) == "0", "the card in use must be updated")
+        expect(stored(setup + ["Apple M4"]) == "1", "other cards must be left alone")
+        expect(saved() == false, "the choice must read back")
     }
 
     private static func testLaunchArgumentsBuilder() {

@@ -22,6 +22,8 @@ struct M2exModeTests {
         testRemovedOverlapsCannotVetoM2ex()
         testExtraToggleRoundTrip()
         try testStaleVFSOverrideCleanup()
+        testRestoredFeatures()
+        testSavedWindowMode()
         testViewportFixInEveryMode()
         try testViewportFixReport()
         testBetaVersionOrdering()
@@ -250,6 +252,51 @@ struct M2exModeTests {
         s.wasdCamera = false
         let restored = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(restored == baseline, "turning extras back off must restore exact M2EX baseline")
+    }
+
+    private static func testRestoredFeatures() {
+        expect(!LauncherSettings().groupArmyCards && !LauncherSettings().reshapeGroups, "both must default to off")
+        let cases: [(WritableKeyPath<LauncherSettings, Bool>, IroncrownExtra, String, String)] = [
+            (\.groupArmyCards, .groupArmyCards, "groupArmyCards", "MFMTW_GROUP_ARMY_CARDS"),
+            (\.reshapeGroups, .reshapeGroups, "reshapeGroups", "MFMTW_RESHAPE_GROUPS"),
+        ]
+        for (path, extra, key, env) in cases {
+            // Settings file written by the 0.4.1 app.
+            var s = try! JSONDecoder().decode(
+                LauncherSettings.self, from: Data("{\"settingsSchemaVersion\": 2, \"\(key)\": true}".utf8))
+            expect(s[keyPath: path], "\(key) saved by 0.4.1 must be kept")
+            let encoded = try! JSONEncoder().encode(s)
+            expect(try! JSONDecoder().decode(LauncherSettings.self, from: encoded)[keyPath: path], "\(key) must round-trip")
+            for m2ex in [false, true] {
+                s.m2exMode = m2ex
+                let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+                expect(plan.needsExtender && plan.activeExtras == [extra], "\(key) is an extra")
+                for (_, _, _, other) in cases {
+                    expect(plan.extenderEnvironment[other] == (other == env ? "1" : "0"), "\(key) must only set \(env)")
+                }
+            }
+            let legacy = try! JSONDecoder().decode(
+                LauncherSettings.self, from: Data("{\"enableExtender\": false, \"\(key)\": true}".utf8))
+            expect(!legacy[keyPath: path], "\(key) must be off after migrating a disabled extender")
+        }
+    }
+
+    private static func testSavedWindowMode() {
+        for mode in DisplayModeOption.allCases {
+            for saved in [nil, false, true] as [Bool?] {
+                var s = LauncherSettings()
+                s.displayMode = mode
+                s.unitHealthBars = true
+                let plan = EffectiveLaunchPlan.resolve(
+                    s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil), savedFullscreen: saved)
+                let windowed = mode == .windowed || (mode == .feralDefault && saved == false)
+                expect(plan.extenderEnvironment["MFMTW_WINDOWED"] == (windowed ? "1" : "0"),
+                       "cursor hooks: \(mode.rawValue) saved=\(String(describing: saved))")
+            }
+        }
+        let plain = EffectiveLaunchPlan.resolve(
+            LauncherSettings().makeLaunchInput(hasActiveMod: false, modCompatibility: nil), savedFullscreen: false)
+        expect(!plain.needsExtender, "a saved windowed mode must not pull in the full extender")
     }
 
     private static func testViewportFixInEveryMode() {

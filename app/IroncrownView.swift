@@ -164,6 +164,35 @@ struct IroncrownView: View {
         .padding(.leading, 20)
     }
 
+    /// Drop-down for the settings. Shows the current choice even when a `Picker` would leave it blank
+    /// because the stored value is not among the options.
+    private func selectionMenu<Element, Value: Hashable>(
+        _ title: String,
+        selection: Binding<Value>,
+        options: [Element],
+        value: KeyPath<Element, Value>,
+        label: (Element) -> String
+    ) -> some View {
+        let entries = options.map { (value: $0[keyPath: value], label: label($0)) }
+        return Menu {
+            ForEach(entries, id: \.value) { entry in
+                Button {
+                    selection.wrappedValue = entry.value
+                } label: {
+                    if entry.value == selection.wrappedValue {
+                        Label(entry.label, systemImage: "checkmark")
+                    } else {
+                        Text(entry.label)
+                    }
+                }
+            }
+        } label: {
+            Text(entries.first { $0.value == selection.wrappedValue }?.label ?? "Select\u{2026}")
+                .lineLimit(1)
+        }
+        .accessibilityLabel(title)
+    }
+
     // MARK: - Play tab
 
     private var generalTab: some View {
@@ -273,14 +302,13 @@ struct IroncrownView: View {
                                 Text("Settings file")
                                     .foregroundStyle(.secondary)
                                     .frame(width: 80, alignment: .leading)
-                                Picker("Settings file", selection: Binding(
-                                    get: { vm.activeModCfg },
-                                    set: { vm.settings.customModCfg = $0 }
-                                )) {
-                                    ForEach(vm.availableConfigsForActiveMod, id: \.self) { cfg in
-                                        Text(cfg).tag(cfg)
-                                    }
-                                }
+                                selectionMenu(
+                                    "Settings file",
+                                    selection: Binding(
+                                        get: { vm.activeModCfg },
+                                        set: { vm.settings.customModCfg = $0 }
+                                    ),
+                                    options: vm.availableConfigsForActiveMod, value: \.self, label: { $0 })
                                 .labelsHidden()
                                 .frame(maxWidth: 280, alignment: .leading)
                             }
@@ -345,13 +373,15 @@ struct IroncrownView: View {
     private var estwAddOns: some View {
         VStack(alignment: .leading, spacing: 8) {
             if vm.activeModIsOriginalESTW {
-                Picker("Elder Scrolls Edition", selection: Binding(
-                    get: { vm.settings.estwEdition },
-                    set: { vm.selectESTWEdition($0) }
-                )) {
-                    ForEach([ESTWEdition.original, .unofficialPatch]) { edition in
-                        Text(edition.label).tag(edition)
-                    }
+                HStack {
+                    Text("Elder Scrolls Edition")
+                    selectionMenu(
+                        "Elder Scrolls Edition",
+                        selection: Binding(
+                            get: { vm.settings.estwEdition },
+                            set: { vm.selectESTWEdition($0) }
+                        ),
+                        options: [ESTWEdition.original, .unofficialPatch], value: \.self, label: \.label)
                 }
                 .frame(maxWidth: 400, alignment: .leading)
             }
@@ -432,9 +462,8 @@ struct IroncrownView: View {
                                 "Settlements raise defenders and replace one lost unit per turn.",
                                 isOn: $vm.settings.autoGarrisons)
                         pickerRow("Applies to:") {
-                            Picker("", selection: $vm.settings.garrisonScope) {
-                                ForEach(GarrisonScopeOption.allCases) { Text($0.label).tag($0) }
-                            }
+                            selectionMenu("Automatic garrison scope", selection: $vm.settings.garrisonScope,
+                                          options: GarrisonScopeOption.allCases, value: \.self, label: \.label)
                         }
                         .disabled(!vm.settings.autoGarrisons)
                         feature("Replenish units over time",
@@ -442,20 +471,21 @@ struct IroncrownView: View {
                                 isOn: $vm.settings.replenishEnabled)
                             .help("Overrides the mod’s replenishment settings.")
                         pickerRow("Speed:") {
-                            Picker("", selection: $vm.settings.replenish) {
-                                ForEach(ReplenishOption.allCases) { Text($0.label).tag($0) }
-                            }
+                            selectionMenu("Replenish speed", selection: $vm.settings.replenish,
+                                          options: ReplenishOption.allCases, value: \.self, label: \.label)
                         }
                         .disabled(!vm.settings.replenishEnabled)
                         pickerRow("Applies to:") {
-                            Picker("", selection: $vm.settings.replenishScope) {
-                                ForEach(GarrisonScopeOption.allCases) { Text($0.label).tag($0) }
-                            }
+                            selectionMenu("Replenish scope", selection: $vm.settings.replenishScope,
+                                          options: GarrisonScopeOption.allCases, value: \.self, label: \.label)
                         }
                         .disabled(!vm.settings.replenishEnabled)
                         feature("Keep regions you control visible",
                                 "Removes fog of war across regions whose settlements you control.",
                                 isOn: $vm.settings.ownedTerritoryVision)
+                        feature("Group army cards",
+                                "Faction leader first, then heir and other generals by unit strength. Matching troops stay together, with melee infantry before ranged infantry and cavalry.",
+                                isOn: $vm.settings.groupArmyCards)
                         feature("Unit health bars",
                                 "See how many soldiers each unit has left.",
                                 isOn: $vm.settings.unitHealthBars)
@@ -465,6 +495,9 @@ struct IroncrownView: View {
                         feature("Units run by default",
                                 "Hold Control while right-clicking to walk.",
                                 isOn: $vm.settings.runByDefault)
+                        feature("Redraw grouped formations",
+                                "Right-drag to draw a new line and change its width without ungrouping your units.",
+                                isOn: $vm.settings.reshapeGroups)
                         feature("Steady destination markers",
                                 "Hold Space to see where your units are heading.",
                                 isOn: $vm.settings.clearFormationMarkers)
@@ -541,11 +574,9 @@ struct IroncrownView: View {
                     HStack(spacing: 8) {
                         Text("Turn formations with")
                             .font(.callout)
-                        Picker("", selection: $vm.settings.dragRotateWithOption) {
-                            Text("\u{2303} Control").tag(false)
-                            Text("\u{2325} Option").tag(true)
-                        }
-                        .pickerStyle(.menu)
+                        selectionMenu("Turn formations with", selection: $vm.settings.dragRotateWithOption,
+                                      options: [false, true], value: \.self,
+                                      label: { $0 ? "\u{2325} Option" : "\u{2303} Control" })
                         .labelsHidden()
                         .controlSize(.small)
                         .frame(maxWidth: 160, alignment: .leading)
@@ -560,12 +591,9 @@ struct IroncrownView: View {
                         Text("Frame rate limit")
                             .font(.body)
                         Spacer(minLength: 12)
-                        Picker("", selection: $vm.settings.fpsLimit) {
-                            ForEach([FpsLimitOption.off, .fps120, .fps60, .fps30]) { opt in
-                                Text(opt.label).tag(opt)
-                            }
-                        }
-                        .pickerStyle(.menu)
+                        selectionMenu("Frame rate limit", selection: $vm.settings.fpsLimit,
+                                      options: [FpsLimitOption.off, .fps120, .fps60, .fps30],
+                                      value: \.self, label: \.label)
                         .labelsHidden()
                         .controlSize(.small)
                         .frame(maxWidth: 160, alignment: .trailing)
@@ -744,11 +772,8 @@ struct IroncrownView: View {
                                 HStack {
                                     Text("Settings file")
                                         .font(.subheadline)
-                                    Picker("Settings file", selection: $vm.selectedCfg) {
-                                        ForEach(vm.availableConfigs, id: \.self) { cfg in
-                                            Text(cfg).tag(cfg)
-                                        }
-                                    }
+                                    selectionMenu("Settings file", selection: $vm.selectedCfg,
+                                                  options: vm.availableConfigs, value: \.self, label: { $0 })
                                     .labelsHidden()
                                     .frame(maxWidth: 320)
                                     Spacer()
@@ -894,17 +919,18 @@ struct IroncrownView: View {
                         HStack(spacing: 10) {
                             Text("Version")
                                 .font(.callout)
-                            Picker("", selection: Binding<Int>(
-                                get: { selectedReleaseID ?? updater.availableReleases.first?.id ?? 0 },
-                                set: { selectedReleaseID = $0 }
-                            )) {
-                                ForEach(updater.availableReleases) { rel in
+                            selectionMenu(
+                                "Version",
+                                selection: Binding<Int>(
+                                    get: { selectedReleaseID ?? updater.availableReleases.first?.id ?? 0 },
+                                    set: { selectedReleaseID = $0 }
+                                ),
+                                options: updater.availableReleases, value: \.id,
+                                label: { rel in
                                     let betaSuffix = rel.prerelease ? " (Beta)" : ""
                                     let curSuffix = SemVer(updater.currentVersion) == rel.version ? " — Installed" : ""
-                                    Text("\(rel.tagName)\(betaSuffix)\(curSuffix)").tag(rel.id)
-                                }
-                            }
-                            .pickerStyle(.menu)
+                                    return "\(rel.tagName)\(betaSuffix)\(curSuffix)"
+                                })
                             .labelsHidden()
                             .controlSize(.small)
                             .frame(maxWidth: 260, alignment: .leading)

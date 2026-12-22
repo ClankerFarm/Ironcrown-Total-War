@@ -836,7 +836,8 @@ final class IroncrownViewModel: ObservableObject {
             settings.makeLaunchInput(
                 hasActiveMod: !modDir.isEmpty,
                 modCompatibility: launchCompat
-            )
+            ),
+            savedFullscreen: settings.displayMode == .feralDefault ? FeralPreferencesStore.savedFullscreen() : nil
         )
 
         let campaignAIURL = plan.shouldStageAIOverrides
@@ -1067,6 +1068,7 @@ final class IroncrownViewModel: ObservableObject {
                 "Translated Cfg: \(stagedModResult?.translatedCfgURL.path ?? "(none)")",
                 "VFS Override XML: \(vfsOverridePath ?? "(stock vfs-config.xml)")",
                 "VFS Override Key: \(vfsOverridePath != nil ? "HKCU\\Software\\Original Developer\\Medieval II Total War\\Setup\\VFSConfigPrefsOverride" : "(none)")",
+                "Display: \(settings.displayMode.rawValue) | Windowed cursor hooks: \(plan.extenderEnvironment["MFMTW_WINDOWED"] == "1" ? "on" : "off")",
                 "Feral Prefs Updated: \(appliedFeralPrefs ? AppConstants.feralPreferencesDataURL.path : "(untouched)")",
                 cacheLine,
                 "AI Overrides: campaignAI=\(aiCampaignStatus) | battleAI=\(aiBattleStatus)",
