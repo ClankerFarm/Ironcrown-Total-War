@@ -320,6 +320,17 @@ struct IroncrownView: View {
                         .labelsHidden()
                         .frame(maxWidth: 280, alignment: .trailing)
                     }
+                    settingsSwitchRow(
+                        "Keep picture at full size",
+                        "Stops the game picture from shrinking inside its window. Works in every window mode.",
+                        isOn: $vm.settings.viewportFix
+                    )
+                    if vm.settings.viewportFix, let warning = vm.lastViewportFix.warning {
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     settingsSwitchRow("Skip startup intro movies", isOn: $vm.settings.skipIntroMovies)
                         .help("Starts faster and avoids movie playback problems on macOS.")
                     settingsSwitchRow("Show frame rate", isOn: $vm.settings.showFpsOverlay)

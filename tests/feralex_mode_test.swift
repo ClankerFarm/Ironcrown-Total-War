@@ -22,6 +22,9 @@ struct M2exModeTests {
         testRemovedOverlapsCannotVetoM2ex()
         testExtraToggleRoundTrip()
         try testStaleVFSOverrideCleanup()
+        testViewportFixInEveryMode()
+        try testViewportFixReport()
+        testBetaVersionOrdering()
         try testNoGhostUIReferences()
 
         print("feralex_mode_test: all assertions passed")
@@ -53,7 +56,7 @@ struct M2exModeTests {
         let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(plan.isStockBaseGame, "fresh settings must resolve to stock base game")
         expect(!plan.needsExtender, "fresh stock base game must not need extender")
-        expect(plan.extenderEnvironment.isEmpty, "fresh stock base game must emit zero MFMTW_*/IRONCROWN_* env vars")
+        expect(plan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "fresh stock base game must request the viewport fix and nothing else")
         expect(!plan.shouldStageAIOverrides, "fresh stock base game must not stage AI overrides")
         expect(!plan.shouldApplyFeralPreferences, "fresh stock base game must not mutate Feral Preferences Data")
         expect(plan.shouldClearStaleVFSOverride, "fresh stock base game must clear stale Ironcrown VFS override")
@@ -64,7 +67,7 @@ struct M2exModeTests {
         var s = LauncherSettings()
         let p1 = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(p1.resolvedMode == .stockBaseGame, "state 1 must be stockBaseGame")
-        expect(!p1.needsExtender && p1.extenderEnvironment.isEmpty, "state 1 must not inject extender")
+        expect(!p1.needsExtender && p1.loadsExtenderLibrary, "state 1 must load the library in viewport-only mode")
 
         // 2. M2EX off + Extras on
         s.autoGarrisons = true
@@ -247,6 +250,80 @@ struct M2exModeTests {
         s.wasdCamera = false
         let restored = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(restored == baseline, "turning extras back off must restore exact M2EX baseline")
+    }
+
+    private static func testViewportFixInEveryMode() {
+        expect(LauncherSettings().viewportFix, "viewport fix must default to on")
+        let saved = try! JSONDecoder().decode(LauncherSettings.self, from: Data(#"{"settingsSchemaVersion": 2}"#.utf8))
+        expect(saved.viewportFix, "settings saved before 0.4.2 must get the viewport fix")
+
+        for mode in DisplayModeOption.allCases {
+            for hasMod in [false, true] {
+                for m2ex in [false, true] {
+                    for extra in [false, true] {
+                        var s = LauncherSettings()
+                        s.launchMode = hasMod ? .mod : .vanilla
+                        s.displayMode = mode
+                        s.m2exMode = m2ex
+                        s.unitHealthBars = extra
+                        let label = "\(mode.rawValue) mod=\(hasMod) m2ex=\(m2ex) extra=\(extra)"
+                        let on = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: hasMod, modCompatibility: nil))
+                        let full = m2ex || extra || mode == .windowed
+                        expect(on.loadsExtenderLibrary, "library must load: \(label)")
+                        expect(on.needsExtender == full, "the fix alone must not pull in the full extender: \(label)")
+                        if full {
+                            expect(on.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == "1", "full extender must apply the fix: \(label)")
+                            expect(on.extenderEnvironment["MFMTW_VIEWPORT_ONLY"] == nil, "full extender must not be viewport-only: \(label)")
+                        } else {
+                            expect(on.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "must be viewport-only: \(label)")
+                        }
+
+                        s.viewportFix = false
+                        let off = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: hasMod, modCompatibility: nil))
+                        expect(off.loadsExtenderLibrary == full, "switching the fix off must restore the stock launch: \(label)")
+                        expect(off.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == (full ? "0" : nil), "the switch must reach the extender: \(label)")
+                        expect(off.resolvedMode == on.resolvedMode && off.isStockBaseGame == on.isStockBaseGame,
+                               "the fix must not change how the game is launched: \(label)")
+                    }
+                }
+            }
+        }
+    }
+
+    private static func testViewportFixReport() throws {
+        let header = "=== Ironcrown Launch ===\n\(ViewportFixReport.requestedHeader)\n====\n"
+        let status = { (s: String) in "noise [ironcrown-feral][viewport-fix] status=\(s) root=x guard=0/2\n" }
+        expect(ViewportFixReport.parse(log: "") == .notRequested, "empty log")
+        expect(ViewportFixReport.parse(log: "Viewport Fix: off\n" + status("off")) == .notRequested, "fix switched off")
+        expect(ViewportFixReport.parse(log: header) == .notLoaded, "requested but silent")
+        expect(ViewportFixReport.parse(log: header + status("ok")) == .applied, "applied")
+        expect(ViewportFixReport.parse(log: header + status("partial")) == .backupOnly, "backup only")
+        expect(ViewportFixReport.parse(log: header + status("failed")) == .failed, "failed")
+        expect(ViewportFixReport.parse(log: header + status("unsupported")) == .failed, "unsupported build")
+        expect(ViewportFixReport.parse(log: header + status("ok") + status("unsupported")) == .applied, "helper process must not mask success")
+        expect(ViewportFixReport.applied.warning == nil && ViewportFixReport.notRequested.warning == nil, "no warning when all is well")
+        for bad in [ViewportFixReport.backupOnly, .failed, .notLoaded] {
+            expect(bad.warning != nil, "must warn: \(bad)")
+        }
+
+        let source = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("feral-extender/src/hooks_viewport.cpp")
+        expect(try String(contentsOf: source, encoding: .utf8).contains(ViewportFixReport.statusPrefix),
+               "extender and launcher must agree on the status line")
+
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("ironcrown-viewport-\(UUID().uuidString).log")
+        defer { try? FileManager.default.removeItem(at: log) }
+        expect(ViewportFixReport.load(from: log) == .notRequested, "missing log")
+        try header.write(to: log, atomically: true, encoding: .utf8)
+        expect(ViewportFixReport.load(from: log) == .notRequested, "a game that is still starting must not warn")
+        expect(ViewportFixReport.load(from: log, now: Date().addingTimeInterval(60)) == .notLoaded, "silent launch must warn")
+    }
+
+    private static func testBetaVersionOrdering() {
+        let ordered = ["0.4.1", "0.4.2-beta.1", "0.4.2-beta.2", "0.4.2-beta.10", "0.4.2"].map { SemVer($0)! }
+        for (older, newer) in zip(ordered, ordered.dropFirst()) {
+            expect(older < newer && !(newer < older), "\(older) must sort before \(newer)")
+        }
     }
 
     private static func testStaleVFSOverrideCleanup() throws {

@@ -36,6 +36,7 @@ struct EffectiveLaunchInput: Equatable {
     var m2exMode: Bool
     /// Derived from `DisplayModeOption`: `nil` for Feral default, `true` for fullscreen, `false` for windowed.
     var overrideDisplayFullscreen: Bool?
+    var viewportFix: Bool
     var skipFeralLauncher: Bool
     var diagnosticLogging: Bool
     var extraArgs: String
@@ -63,6 +64,7 @@ struct EffectiveLaunchInput: Equatable {
         hasActiveMod: Bool = false,
         m2exMode: Bool = false,
         overrideDisplayFullscreen: Bool? = nil,
+        viewportFix: Bool = true,
         skipFeralLauncher: Bool = true,
         diagnosticLogging: Bool = false,
         extraArgs: String = "",
@@ -89,6 +91,7 @@ struct EffectiveLaunchInput: Equatable {
         self.hasActiveMod = hasActiveMod
         self.m2exMode = m2exMode
         self.overrideDisplayFullscreen = overrideDisplayFullscreen
+        self.viewportFix = viewportFix
         self.skipFeralLauncher = skipFeralLauncher
         self.diagnosticLogging = diagnosticLogging
         self.extraArgs = extraArgs
@@ -117,7 +120,11 @@ struct EffectiveLaunchPlan: Equatable {
     let resolvedMode: ResolvedLaunchMode
     let m2exMode: Bool
     let activeExtras: [IroncrownExtra]
+    /// The full extender (hooks, input, crash handler) is needed.
     let needsExtender: Bool
+    /// The picture-size fix is on. Without `needsExtender` the library loads in viewport-only
+    /// mode, where it applies that fix and nothing else.
+    let viewportFix: Bool
     let shouldApplyFeralPreferences: Bool
     let shouldClearStaleVFSOverride: Bool
     let shouldStageAIOverrides: Bool
@@ -133,8 +140,11 @@ struct EffectiveLaunchPlan: Equatable {
     let warnings: [String]
 
     var isStockBaseGame: Bool {
-        resolvedMode == .stockBaseGame && extenderEnvironment.isEmpty && !needsExtender
+        resolvedMode == .stockBaseGame && !needsExtender
     }
+
+    /// The extender library is injected, in full or viewport-only mode.
+    var loadsExtenderLibrary: Bool { needsExtender || viewportFix }
 
     static func resolve(_ input: EffectiveLaunchInput) -> EffectiveLaunchPlan {
         var extras: [IroncrownExtra] = []
@@ -232,12 +242,15 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FPS_OVERLAY"] = input.showFpsOverlay ? "1" : "0"
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
 
+            env["MFMTW_VIEWPORT_FIX"] = input.viewportFix ? "1" : "0"
             env["MFMTW_WINDOWED"] = input.overrideDisplayFullscreen == false ? "1" : "0"
 
             if input.diagnosticLogging {
                 env["MFMTW_DIAGNOSTIC_LOG"] = "1"
                 env["IRONCROWN_FERAL_LOG"] = "1"
             }
+        } else if input.viewportFix {
+            env["MFMTW_VIEWPORT_ONLY"] = "1"
         }
 
         var warnings: [String] = []
@@ -251,6 +264,7 @@ struct EffectiveLaunchPlan: Equatable {
             m2exMode: input.m2exMode,
             activeExtras: extras,
             needsExtender: needsExtender,
+            viewportFix: input.viewportFix,
             shouldApplyFeralPreferences: shouldApplyFeralPreferences,
             shouldClearStaleVFSOverride: shouldClearStaleVFSOverride,
             shouldStageAIOverrides: shouldStageAIOverrides,

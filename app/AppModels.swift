@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.1"
+    static let defaultVersion = "0.4.2-beta.1"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -684,6 +684,7 @@ struct LauncherSettings: Codable, Equatable {
     var m2exMode: Bool = false
     var wasdCamera: Bool = false
     var displayMode: DisplayModeOption = .feralDefault
+    var viewportFix: Bool = true
     var skipIntroMovies: Bool = false
     var showFpsOverlay: Bool = false
     var fpsLimit: FpsLimitOption = .off
@@ -730,6 +731,7 @@ struct LauncherSettings: Codable, Equatable {
 
         wasdCamera = try c.decodeIfPresent(Bool.self, forKey: .wasdCamera) ?? false
         displayMode = (try? c.decodeIfPresent(DisplayModeOption.self, forKey: .displayMode)) ?? .feralDefault
+        viewportFix = try c.decodeIfPresent(Bool.self, forKey: .viewportFix) ?? true
         skipIntroMovies = try c.decodeIfPresent(Bool.self, forKey: .skipIntroMovies) ?? false
         showFpsOverlay = try c.decodeIfPresent(Bool.self, forKey: .showFpsOverlay) ?? false
         fpsLimit = (try? c.decodeIfPresent(FpsLimitOption.self, forKey: .fpsLimit)) ?? .off
@@ -812,6 +814,7 @@ struct LauncherSettings: Codable, Equatable {
             hasActiveMod: hasActiveMod,
             m2exMode: m2exMode,
             overrideDisplayFullscreen: overrideDisplayFullscreen,
+            viewportFix: viewportFix,
             skipFeralLauncher: skipFeralLauncher,
             diagnosticLogging: diagnosticLogging,
             extraArgs: extraArgs,
