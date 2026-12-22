@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.2-beta.1"
+    static let defaultVersion = "0.4.2-beta.2"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -271,6 +271,7 @@ struct ModCompatibilityReport: Equatable {
     let regionsCount: Int?
     var hiddenResourcesCount: Int? = nil
     var maxBuildingLevels: Int? = nil
+    var buildingChainsCount: Int? = nil
     var stratResourcesCount: Int? = nil
     var geographyDbVersion: UInt32? = nil
     let detectedEopArtifacts: [String]
@@ -285,6 +286,7 @@ struct ModCompatibilityReport: Equatable {
             || (regionsCount ?? 0) > 199
             || (hiddenResourcesCount ?? 0) > 64
             || (maxBuildingLevels ?? 0) > 9
+            || (buildingChainsCount ?? 0) > 128
             || (stratResourcesCount ?? 0) > 28
     }
 
@@ -352,9 +354,10 @@ enum ModCompatibilityAnalyzer {
         return blockCount > 0 ? blockCount : sectionCount
     }
 
-    private static func analyzeBuildings(_ lines: [String]) -> (hiddenResources: Int?, maxLevels: Int) {
+    private static func analyzeBuildings(_ lines: [String]) -> (hiddenResources: Int?, maxLevels: Int, chains: Int) {
         var hiddenResources: Int? = nil
         var maxLevels = 0
+        var chains = 0
         for raw in lines {
             let line = stripComment(raw)
             if line.isEmpty { continue }
@@ -366,9 +369,11 @@ enum ModCompatibilityAnalyzer {
             } else if lower.hasPrefix("levels ") || lower.hasPrefix("levels\t") {
                 let toks = line.split(whereSeparator: { $0.isWhitespace })
                 maxLevels = max(maxLevels, max(0, toks.count - 1))
+            } else if lower.hasPrefix("building ") || lower.hasPrefix("building\t") {
+                chains += 1
             }
         }
-        return (hiddenResources, maxLevels)
+        return (hiddenResources, maxLevels, chains)
     }
 
     private static func readGeographyDbVersion(_ url: URL) -> UInt32? {
@@ -445,6 +450,7 @@ enum ModCompatibilityAnalyzer {
         let buildingsInfo = readLines(resolveDataFile("export_descr_buildings.txt")).map { analyzeBuildings($0) }
         let hiddenResources = buildingsInfo?.hiddenResources
         let maxBuildingLevels = (buildingsInfo?.maxLevels ?? 0) > 0 ? buildingsInfo?.maxLevels : nil
+        let buildingChains = (buildingsInfo?.chains ?? 0) > 0 ? buildingsInfo?.chains : nil
         let geographyDbVer = readGeographyDbVersion(resolveDataFile("descr_geography_new.db"))
         let baseRegions = countRegions(in: dataDir)
         let overlayRegions = overlayDataDir.flatMap { countRegions(in: $0) }
@@ -507,6 +513,10 @@ enum ModCompatibilityAnalyzer {
             exceedsCap = true
             reasons.append("Up to \(lvl) levels per building (the original game allows 9; Ironcrown allows up to 256)")
         }
+        if let chains = buildingChains, chains > 128 {
+            exceedsCap = true
+            reasons.append("\(chains) building types (the original game allows 128; Ironcrown allows more)")
+        }
         if geographyDbVer == 0x22 {
             reasons.append("Made for the M2EX engine; its map data is converted automatically")
         }
@@ -533,6 +543,7 @@ enum ModCompatibilityAnalyzer {
             regionsCount: regions,
             hiddenResourcesCount: hiddenResources,
             maxBuildingLevels: maxBuildingLevels,
+            buildingChainsCount: buildingChains,
             stratResourcesCount: stratResources,
             geographyDbVersion: geographyDbVer,
             detectedEopArtifacts: eopHits,
@@ -692,6 +703,11 @@ struct LauncherSettings: Codable, Equatable {
     // Extra (Battle, Camera, Campaign, Garrisons, Replenishment, Console)
     var dragRotateWithOption: Bool = false
     var disableBattleCutscenes: Bool = false
+    var alwaysAllowDeployment: Bool = false
+    var tacticalZoom: Bool = false
+    var freeBattleCamera: Bool = false
+    var hideBattleHud: Bool = false
+    var battleAiControl: Bool = false
     var unlimitedReinforcements: Bool = false
     var clearFormationMarkers: Bool = false
     var runByDefault: Bool = false
@@ -740,6 +756,11 @@ struct LauncherSettings: Codable, Equatable {
 
         dragRotateWithOption = try c.decodeIfPresent(Bool.self, forKey: .dragRotateWithOption) ?? false
         disableBattleCutscenes = try c.decodeIfPresent(Bool.self, forKey: .disableBattleCutscenes) ?? false
+        alwaysAllowDeployment = try c.decodeIfPresent(Bool.self, forKey: .alwaysAllowDeployment) ?? false
+        tacticalZoom = try c.decodeIfPresent(Bool.self, forKey: .tacticalZoom) ?? false
+        freeBattleCamera = try c.decodeIfPresent(Bool.self, forKey: .freeBattleCamera) ?? false
+        hideBattleHud = try c.decodeIfPresent(Bool.self, forKey: .hideBattleHud) ?? false
+        battleAiControl = try c.decodeIfPresent(Bool.self, forKey: .battleAiControl) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
         clearFormationMarkers = try c.decodeIfPresent(Bool.self, forKey: .clearFormationMarkers) ?? false
         runByDefault = try c.decodeIfPresent(Bool.self, forKey: .runByDefault) ?? false
@@ -791,6 +812,11 @@ struct LauncherSettings: Codable, Equatable {
                 dragRotateWithOption = false
                 clearFormationMarkers = false
                 disableBattleCutscenes = false
+                alwaysAllowDeployment = false
+                tacticalZoom = false
+                freeBattleCamera = false
+                hideBattleHud = false
+                battleAiControl = false
                 unlimitedReinforcements = false
                 wasdCamera = false
                 expandedConsole = false
@@ -837,6 +863,11 @@ struct LauncherSettings: Codable, Equatable {
             dragRotateWithOption: dragRotateWithOption,
             clearFormationMarkers: clearFormationMarkers,
             disableBattleCutscenes: disableBattleCutscenes,
+            alwaysAllowDeployment: alwaysAllowDeployment,
+            tacticalZoom: tacticalZoom,
+            freeBattleCamera: freeBattleCamera,
+            hideBattleHud: hideBattleHud,
+            battleAiControl: battleAiControl,
             unlimitedReinforcements: unlimitedReinforcements,
             wasdCamera: wasdCamera,
             expandedConsole: expandedConsole,

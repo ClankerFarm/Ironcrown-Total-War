@@ -553,10 +553,162 @@ void TriggerBattleSpeedStep(bool accel, bool fine_step) {
   StepBattleSpeedM2ex(accel, fine_step);
 }
 
+using BattleStartBattleFn = void (*)(uint8_t*);
+BattleStartBattleFn g_orig_battle_start_battle = nullptr;
+
+using SpatialRepGetTileHeightFn = uint8_t (*)(void*, int32_t, int32_t, float*);
+SpatialRepGetTileHeightFn g_orig_spatial_rep_get_tile_height = nullptr;
+
+using CamRaySegmentFn = uint8_t (*)(const float*, const float*, float*);
+CamRaySegmentFn g_orig_cam_ray_segment = nullptr;
+
+using CamRayVerticalFn = uint8_t (*)(const float*, float*);
+CamRayVerticalFn g_orig_cam_ray_vertical = nullptr;
+
+using CamRtsGetWallHeightAtFn = uint8_t (*)(const float*, float*);
+CamRtsGetWallHeightAtFn g_orig_cam_rts_get_wall_height = nullptr;
+
+using HeightMapGetHeightFn = float (*)(void*, uint8_t, float, float);
+HeightMapGetHeightFn g_orig_heightmap_get_height = nullptr;
+
+using CamMgrUpdateFn = void (*)(void*, float);
+CamMgrUpdateFn g_orig_cam_mgr_update = nullptr;
+
+uint8_t HookedSpatialRepGetTileHeight(void* self, int32_t tx, int32_t tz, float* out_y) {
+  void* inst = *GamePtr<void*>(addr::kSpatialRepSingletonPtr);
+  const uint8_t guard = *GamePtr<uint8_t>(addr::kSpatialRepGuardByte);
+  // Guard against shutdown race where exit() destroyed SpatialRepresentation while WinMain ticks.
+  if (!inst && guard != 0u) return 0u;
+  return g_orig_spatial_rep_get_tile_height(self, tx, tz, out_y);
+}
+
+uint8_t HookedCamRaySegment(const float* start_xyz, const float* dir_xyz, float* out_hit_xyz) {
+  if (mfmtw::qol::GetConfig().free_battle_camera) return 0u;
+  return g_orig_cam_ray_segment(start_xyz, dir_xyz, out_hit_xyz);
+}
+
+uint8_t HookedCamRayVertical(const float* xz, float* out_y) {
+  if (mfmtw::qol::GetConfig().free_battle_camera) return 0u;
+  return g_orig_cam_ray_vertical(xz, out_y);
+}
+
+uint8_t HookedCamRtsGetWallHeightAt(const float* xz, float* out_y) {
+  if (mfmtw::qol::GetConfig().free_battle_camera) return 0u;
+  return g_orig_cam_rts_get_wall_height(xz, out_y);
+}
+
+float HookedHeightMapGetHeight(void* hm, uint8_t include_buildings, float x, float z) {
+  if (mfmtw::qol::GetConfig().free_battle_camera && include_buildings != 0u) {
+    const uint64_t ret_va = static_cast<uint64_t>(
+        reinterpret_cast<uintptr_t>(__builtin_return_address(0)) - MainSlide());
+    // Only strip building height for battle camera obstacle checks; leave formation markers intact.
+    if (ret_va == 0x100505f44ULL || ret_va == 0x100504eabULL) {
+      include_buildings = 0u;
+    }
+  }
+  return g_orig_heightmap_get_height(hm, include_buildings, x, z);
+}
+
+struct TacticalZoomState {
+  bool zoomed = false;
+  bool interp_active = false;
+  float base_fov = 0.0f;
+  float cur_fov = 0.0f;
+};
+TacticalZoomState g_tactical_zoom{};
+
+void HookedCamMgrUpdate(void* cam_mgr, float dt) {
+  g_orig_cam_mgr_update(cam_mgr, dt);
+  if (!cam_mgr || !mfmtw::qol::GetConfig().tactical_zoom) return;
+
+  const bool in_battle = IsBattleCameraActive() && !IsStratCameraActive();
+  auto set_fov = GameFn<void (*)(void*, float)>(addr::kFnCamMgrSetFov);
+  auto* fov_ptr = reinterpret_cast<float*>(static_cast<uint8_t*>(cam_mgr) + 0x10cu);
+
+  if (!in_battle) {
+    (void)ConsumeTacticalZoomToggle();
+    (void)ConsumeTacticalZoomMoveCancel();
+    SetTacticalZoomHidesHud(false);
+    if (g_tactical_zoom.zoomed || g_tactical_zoom.interp_active) {
+      if (g_tactical_zoom.base_fov >= 0.4f && g_tactical_zoom.base_fov <= 2.0f) {
+        set_fov(cam_mgr, g_tactical_zoom.base_fov);
+      }
+      g_tactical_zoom = {};
+    }
+    return;
+  }
+
+  if (ConsumeTacticalZoomToggle()) {
+    if (!g_tactical_zoom.zoomed) {
+      if (!g_tactical_zoom.interp_active) {
+        float cur = *fov_ptr;
+        if (!(cur >= 0.4f && cur <= 2.0f)) cur = 1.3089969f;
+        g_tactical_zoom.base_fov = cur;
+        g_tactical_zoom.cur_fov = cur;
+      }
+      g_tactical_zoom.zoomed = true;
+      g_tactical_zoom.interp_active = true;
+      SetTacticalZoomHidesHud(true);
+      mfmtw::qol::DiagLog("camera", "tactical zoom ON (base_fov=%.3f)", g_tactical_zoom.base_fov);
+    } else {
+      g_tactical_zoom.zoomed = false;
+      g_tactical_zoom.interp_active = true;
+      SetTacticalZoomHidesHud(false);
+      mfmtw::qol::DiagLog("camera", "tactical zoom OFF (N)");
+    }
+  }
+
+  if (ConsumeTacticalZoomMoveCancel() && g_tactical_zoom.zoomed) {
+    g_tactical_zoom.zoomed = false;
+    g_tactical_zoom.interp_active = true;
+    SetTacticalZoomHidesHud(false);
+    mfmtw::qol::DiagLog("camera", "tactical zoom OFF (movement)");
+  }
+
+  if (g_tactical_zoom.interp_active) {
+    float target = g_tactical_zoom.base_fov;
+    if (g_tactical_zoom.zoomed) {
+      target = g_tactical_zoom.base_fov * 0.38f;
+      if (target < 0.28f) target = 0.28f;
+      if (target > 0.50f) target = 0.50f;
+    }
+    const float clamped_dt = (dt > 0.0f && dt < 0.1f) ? dt : 0.016f;
+    const float alpha = 1.0f - std::exp(-14.0f * clamped_dt);
+    g_tactical_zoom.cur_fov += (target - g_tactical_zoom.cur_fov) * alpha;
+    if (std::fabs(g_tactical_zoom.cur_fov - target) < 0.002f) {
+      g_tactical_zoom.cur_fov = target;
+      g_tactical_zoom.interp_active = false;
+    }
+    set_fov(cam_mgr, g_tactical_zoom.cur_fov);
+  }
+}
+
+void HookedBattleStartBattle(uint8_t* battle) {
+  if (battle && mfmtw::qol::GetConfig().always_allow_deployment) {
+    const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(battle + 0x1101cu);
+    const uint32_t count = num_alliances < 8u ? num_alliances : 8u;
+    for (uint32_t a = 0u; a < count; ++a) {
+      uint8_t* alliance = battle + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+      if (alliance[0x79u] == 0u) {
+        alliance[0x79u] = 1u;
+        auto* deploy_phase = reinterpret_cast<uint32_t*>(alliance + 0x7cu);
+        if (*deploy_phase != 3u && *deploy_phase != 4u) {
+          *deploy_phase = 3u;
+        }
+        mfmtw::qol::DiagLog("battle", "always_allow_deployment: enabled deployment for alliance %u (phase=%u)",
+                            a, *deploy_phase);
+      }
+    }
+  }
+  g_orig_battle_start_battle(battle);
+}
+
 void RefreshCameraAndCutsceneFlags() {
   const auto& cfg = mfmtw::qol::GetConfig();
-  if (cfg.m2ex_mode && cfg.improved_camera) {
-    SyncBattleCameraHeightLimits();
+  if ((cfg.m2ex_mode && cfg.improved_camera) || cfg.free_battle_camera) {
+    if (cfg.m2ex_mode && cfg.improved_camera) {
+      SyncBattleCameraHeightLimits();
+    }
     *GamePtr<uint8_t>(addr::kCameraRestrictCfg) = 0;
     *GamePtr<uint8_t>(addr::kLiveRestrictCam) = 0;
     *GamePtr<int32_t>(addr::kLiveRestrictCamMode) = 0;
@@ -713,6 +865,86 @@ HookStats InstallCameraSpeedHooks() {
                          reinterpret_cast<void*>(&HookedMovieQueuePush),
                          reinterpret_cast<void**>(&g_orig_movie_queue_push),
                          "MovieQueue_Push"));
+  }
+
+  if (cfg.always_allow_deployment) {
+    static constexpr uint8_t kPreBattleStartBattle[14] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnBattleStartBattle, 14, kPreBattleStartBattle,
+                         sizeof(kPreBattleStartBattle),
+                         reinterpret_cast<void*>(&HookedBattleStartBattle),
+                         reinterpret_cast<void**>(&g_orig_battle_start_battle),
+                         "BATTLE::StartBattle_always_deploy"));
+  }
+
+  // Always guard SpatialRepresentation::GetTileOverrideHeight against exit() teardown races.
+  {
+    static constexpr uint8_t kPreSpatialRepTileHeight[19] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x50,
+        0x48, 0x89, 0xcb, 0x41, 0x89, 0xd6, 0x41, 0x89, 0xf7};
+    record(InstallDetour(addr::kFnSpatialRepGetTileHeight, 19, kPreSpatialRepTileHeight,
+                         sizeof(kPreSpatialRepTileHeight),
+                         reinterpret_cast<void*>(&HookedSpatialRepGetTileHeight),
+                         reinterpret_cast<void**>(&g_orig_spatial_rep_get_tile_height),
+                         "SpatialRep::GetTileOverrideHeight_shutdown_guard"));
+  }
+
+  if (cfg.free_battle_camera) {
+    static constexpr uint8_t kPreCamRaySegment[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+        0x83, 0xec, 0x70, 0x48, 0x89, 0xd3, 0x49, 0x89, 0xfe};
+    record(InstallDetour(addr::kFnCamRaySegment, 17, kPreCamRaySegment,
+                         sizeof(kPreCamRaySegment),
+                         reinterpret_cast<void*>(&HookedCamRaySegment),
+                         reinterpret_cast<void**>(&g_orig_cam_ray_segment),
+                         "CAM::RaySegment_free_cam"));
+
+    static constexpr uint8_t kPreCamRayVertical[19] = {
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x83, 0xec, 0x68,
+        0x48, 0x89, 0xf3, 0xc7, 0x45, 0xb4, 0xff, 0xff, 0xff, 0xff};
+    record(InstallDetour(addr::kFnCamRayVertical, 19, kPreCamRayVertical,
+                         sizeof(kPreCamRayVertical),
+                         reinterpret_cast<void*>(&HookedCamRayVertical),
+                         reinterpret_cast<void**>(&g_orig_cam_ray_vertical),
+                         "CAM::RayVertical_free_cam"));
+
+    static constexpr uint8_t kPreCamRtsWallHeight[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
+    record(InstallDetour(addr::kFnCamRtsGetWallHeightAt, 17, kPreCamRtsWallHeight,
+                         sizeof(kPreCamRtsWallHeight),
+                         reinterpret_cast<void*>(&HookedCamRtsGetWallHeightAt),
+                         reinterpret_cast<void**>(&g_orig_cam_rts_get_wall_height),
+                         "CAM_RTS::GetWallHeightAt_free_cam"));
+
+    static constexpr uint8_t kPreHeightMapGetHeight[15] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x20};
+    record(InstallDetour(addr::kFnHeightMapGetHeight, 15, kPreHeightMapGetHeight,
+                         sizeof(kPreHeightMapGetHeight),
+                         reinterpret_cast<void*>(&HookedHeightMapGetHeight),
+                         reinterpret_cast<void**>(&g_orig_heightmap_get_height),
+                         "HeightMap::GetHeight_free_cam"));
+
+    static constexpr uint8_t kExpPushAboveType16[9] = {
+        0x4d, 0x85, 0xed, 0x0f, 0x84, 0x9b, 0x02, 0x00, 0x00};
+    static constexpr uint8_t kRepPushAboveType16[9] = {
+        0xe9, 0x9f, 0x02, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90};
+    record(PatchBytes(addr::kPatchCamPushAboveType16, kExpPushAboveType16,
+                      kRepPushAboveType16, sizeof(kExpPushAboveType16),
+                      "CAM_MGR::PushAboveObstacles_skip_buildings"));
+  }
+
+  if (cfg.tactical_zoom) {
+    static constexpr uint8_t kPreCamMgrUpdate[20] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+        0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnCamMgrUpdate, 20, kPreCamMgrUpdate,
+                         sizeof(kPreCamMgrUpdate),
+                         reinterpret_cast<void*>(&HookedCamMgrUpdate),
+                         reinterpret_cast<void**>(&g_orig_cam_mgr_update),
+                         "CAM_MGR::Update_tactical_zoom"));
   }
 
   return stats;

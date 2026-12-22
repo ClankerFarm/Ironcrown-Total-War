@@ -10,6 +10,11 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case runByDefault
     case clearFormationMarkers
     case disableBattleCutscenes
+    case alwaysAllowDeployment
+    case tacticalZoom
+    case freeBattleCamera
+    case hideBattleHud
+    case battleAiControl
     case unlimitedReinforcements
     case wasdCamera
     case expandedConsole
@@ -55,6 +60,11 @@ struct EffectiveLaunchInput: Equatable {
     var dragRotateWithOption: Bool
     var clearFormationMarkers: Bool
     var disableBattleCutscenes: Bool
+    var alwaysAllowDeployment: Bool
+    var tacticalZoom: Bool
+    var freeBattleCamera: Bool
+    var hideBattleHud: Bool
+    var battleAiControl: Bool
     var unlimitedReinforcements: Bool
     var wasdCamera: Bool
     var expandedConsole: Bool
@@ -85,6 +95,11 @@ struct EffectiveLaunchInput: Equatable {
         dragRotateWithOption: Bool = false,
         clearFormationMarkers: Bool = false,
         disableBattleCutscenes: Bool = false,
+        alwaysAllowDeployment: Bool = false,
+        tacticalZoom: Bool = false,
+        freeBattleCamera: Bool = false,
+        hideBattleHud: Bool = false,
+        battleAiControl: Bool = false,
         unlimitedReinforcements: Bool = false,
         wasdCamera: Bool = false,
         expandedConsole: Bool = false,
@@ -114,6 +129,11 @@ struct EffectiveLaunchInput: Equatable {
         self.dragRotateWithOption = dragRotateWithOption
         self.clearFormationMarkers = clearFormationMarkers
         self.disableBattleCutscenes = disableBattleCutscenes
+        self.alwaysAllowDeployment = alwaysAllowDeployment
+        self.tacticalZoom = tacticalZoom
+        self.freeBattleCamera = freeBattleCamera
+        self.hideBattleHud = hideBattleHud
+        self.battleAiControl = battleAiControl
         self.unlimitedReinforcements = unlimitedReinforcements
         self.wasdCamera = wasdCamera
         self.expandedConsole = expandedConsole
@@ -167,6 +187,11 @@ struct EffectiveLaunchPlan: Equatable {
         if input.runByDefault { extras.append(.runByDefault) }
         if input.clearFormationMarkers { extras.append(.clearFormationMarkers) }
         if input.disableBattleCutscenes { extras.append(.disableBattleCutscenes) }
+        if input.alwaysAllowDeployment { extras.append(.alwaysAllowDeployment) }
+        if input.tacticalZoom { extras.append(.tacticalZoom) }
+        if input.freeBattleCamera { extras.append(.freeBattleCamera) }
+        if input.hideBattleHud { extras.append(.hideBattleHud) }
+        if input.battleAiControl { extras.append(.battleAiControl) }
         if input.unlimitedReinforcements { extras.append(.unlimitedReinforcements) }
         if input.wasdCamera { extras.append(.wasdCamera) }
         if input.expandedConsole { extras.append(.expandedConsole) }
@@ -249,6 +274,11 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_RUN_DEFAULT"] = input.runByDefault ? "1" : "0"
             env["MFMTW_CLEAR_FORMATION_MARKERS"] = input.clearFormationMarkers ? "1" : "0"
             env["MFMTW_NO_EVENT_CUTSCENES"] = input.disableBattleCutscenes ? "1" : "0"
+            env["MFMTW_ALWAYS_ALLOW_DEPLOYMENT"] = input.alwaysAllowDeployment ? "1" : "0"
+            env["MFMTW_TACTICAL_ZOOM"] = input.tacticalZoom ? "1" : "0"
+            env["MFMTW_FREE_BATTLE_CAMERA"] = input.freeBattleCamera ? "1" : "0"
+            env["MFMTW_HIDE_BATTLE_HUD"] = input.hideBattleHud ? "1" : "0"
+            env["MFMTW_BATTLE_AI_CONTROL"] = input.battleAiControl ? "1" : "0"
             env["MFMTW_UNLIMITED_MEN"] = input.unlimitedReinforcements ? "1" : "0"
             env["MFMTW_WASD"] = input.wasdCamera ? "1" : "0"
             env["MFMTW_EXPANDED_CONSOLE"] = input.expandedConsole ? "1" : "0"

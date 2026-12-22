@@ -202,10 +202,12 @@ void DrawHealthBar(void* card) {
 
   // Missile units in battle: draw a half-thickness (2px) blue ammo bar flush above the health bar.
   if (in_battle) {
-    const int32_t max_ammo =
-        *reinterpret_cast<const int32_t*>(static_cast<const char*>(unit) + 0x3B38);
-    int32_t cur_ammo =
-        *reinterpret_cast<const int32_t*>(static_cast<const char*>(unit) + 0x3B3C);
+    // Use the unit virtuals, not the raw +0x3B38/+0x3B3C fields: artillery keeps its ammo on the
+    // siege engine (+0x7A0/+0x79C). These return that, or the troop fields when there is no engine.
+    using UnitAmmoFn = int32_t (*)(void*);
+    void** unit_vt = *reinterpret_cast<void***>(unit);
+    const int32_t max_ammo = reinterpret_cast<UnitAmmoFn>(unit_vt[0x598 / 8])(unit);
+    int32_t cur_ammo = reinterpret_cast<UnitAmmoFn>(unit_vt[0x590 / 8])(unit);
     if (max_ammo > 0 && max_ammo < 1000000 && cur_ammo >= 0) {
       if (cur_ammo > max_ammo) cur_ammo = max_ammo;
       constexpr int32_t ah = 2;

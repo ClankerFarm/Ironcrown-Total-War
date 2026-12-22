@@ -26,7 +26,10 @@ constexpr unsigned short kVK_ANSI_D = 0x02;
 constexpr unsigned short kVK_ANSI_Q = 0x0C;
 constexpr unsigned short kVK_ANSI_W = 0x0D;
 constexpr unsigned short kVK_ANSI_E = 0x0E;
+constexpr unsigned short kVK_ANSI_U = 0x20;
 constexpr unsigned short kVK_ANSI_P = 0x23;
+constexpr unsigned short kVK_ANSI_K = 0x28;
+constexpr unsigned short kVK_ANSI_N = 0x2D;
 constexpr unsigned short kVK_Space = 0x31;
 constexpr unsigned short kVK_Escape = 0x35;
 constexpr unsigned short kVK_RightCommand = 0x36;
@@ -49,6 +52,15 @@ bool g_polled_space = false;
 mfmtw::qol::InputFilterState g_filter{};
 std::atomic<float> g_backing_scale{1.0f};
 bool g_swizzled = false;
+
+std::atomic<bool> g_tactical_zoom_toggle{false};
+std::atomic<bool> g_tactical_zoom_move_cancel{false};
+std::atomic<bool> g_tactical_zoom_hides_hud{false};
+std::atomic<bool> g_battle_hud_hidden{false};
+std::atomic<bool> g_battle_ai_toggle{false};
+bool g_swallow_n_up = false;
+bool g_swallow_k_up = false;
+bool g_swallow_u_up = false;
 
 void* TopCameraController() {
   auto* depth_ptr = GamePtr<uint32_t>(addr::kCamStackDepth);
@@ -358,6 +370,59 @@ bool ProcessCocoaEvent(NSEvent* event) {
         static_cast<long>(event.clickCount));
   }
   const bool text_active = IsTextInputActive();
+  if ((type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) && !text_active) {
+    const bool no_mods = !ev.mod_cmd && !ev.mod_ctrl && !ev.mod_alt;
+    const bool in_battle = IsBattleCameraActive() && !IsStratCameraActive();
+    if (type == NSEventTypeKeyDown) {
+      if (in_battle && no_mods && !ev.mod_shift && ![event isARepeat]) {
+        if (cfg.tactical_zoom && keycode == kVK_ANSI_N) {
+          g_tactical_zoom_toggle.store(true, std::memory_order_relaxed);
+          g_swallow_n_up = true;
+          return true;
+        }
+        if (cfg.hide_battle_hud && keycode == kVK_ANSI_K) {
+          const bool next = !g_battle_hud_hidden.load(std::memory_order_relaxed);
+          g_battle_hud_hidden.store(next, std::memory_order_relaxed);
+          mfmtw::qol::DiagLog("ui", "battle HUD %s (K key)", next ? "hidden" : "shown");
+          g_swallow_k_up = true;
+          return true;
+        }
+        if (cfg.battle_ai_control && keycode == kVK_ANSI_U) {
+          g_battle_ai_toggle.store(true, std::memory_order_relaxed);
+          g_swallow_u_up = true;
+          return true;
+        }
+      }
+      if (in_battle && keycode == kVK_Escape) {
+        if (g_battle_hud_hidden.load(std::memory_order_relaxed)) {
+          g_battle_hud_hidden.store(false, std::memory_order_relaxed);
+        }
+        if (g_tactical_zoom_hides_hud.load(std::memory_order_relaxed)) {
+          g_tactical_zoom_move_cancel.store(true, std::memory_order_relaxed);
+        }
+      }
+      if (cfg.tactical_zoom && in_battle && no_mods &&
+          (keycode == kVK_ANSI_W || keycode == kVK_ANSI_A ||
+           keycode == kVK_ANSI_S || keycode == kVK_ANSI_D ||
+           keycode == kVK_UpArrow || keycode == kVK_DownArrow ||
+           keycode == kVK_LeftArrow || keycode == kVK_RightArrow)) {
+        g_tactical_zoom_move_cancel.store(true, std::memory_order_relaxed);
+      }
+    } else {
+      if (keycode == kVK_ANSI_N && g_swallow_n_up) {
+        g_swallow_n_up = false;
+        return true;
+      }
+      if (keycode == kVK_ANSI_K && g_swallow_k_up) {
+        g_swallow_k_up = false;
+        return true;
+      }
+      if (keycode == kVK_ANSI_U && g_swallow_u_up) {
+        g_swallow_u_up = false;
+        return true;
+      }
+    }
+  }
   if (track_in_filter) {
     ev.can_start_battle_drag = IsBattleMenuReadyForDrag();
     ev.strat_camera_active = IsStratCameraActive();
@@ -734,6 +799,31 @@ void ConsumeStratCameraInput(bool* out_q_down,
     *out_reset_yaw = g_filter.strat_reset_yaw;
     g_filter.strat_reset_yaw = false;
   }
+}
+
+bool ConsumeTacticalZoomToggle() {
+  return g_tactical_zoom_toggle.exchange(false, std::memory_order_relaxed);
+}
+
+bool ConsumeTacticalZoomMoveCancel() {
+  return g_tactical_zoom_move_cancel.exchange(false, std::memory_order_relaxed);
+}
+
+void SetTacticalZoomHidesHud(bool hidden) {
+  g_tactical_zoom_hides_hud.store(hidden, std::memory_order_relaxed);
+}
+
+bool IsBattleHudHidden() {
+  return g_battle_hud_hidden.load(std::memory_order_relaxed) ||
+         g_tactical_zoom_hides_hud.load(std::memory_order_relaxed);
+}
+
+void SetBattleHudHidden(bool hidden) {
+  g_battle_hud_hidden.store(hidden, std::memory_order_relaxed);
+}
+
+bool ConsumeBattleAiControlToggle() {
+  return g_battle_ai_toggle.exchange(false, std::memory_order_relaxed);
 }
 
 }  // namespace mfmtw::feral

@@ -1281,6 +1281,18 @@ struct Phase2TranslatorTests {
         try? fm.createDirectory(at: stdDir.appendingPathComponent("data", isDirectory: true), withIntermediateDirectories: true)
         let stdReport = ModCompatibilityAnalyzer.analyze(modDir: stdDir.path)
         expect(!stdReport.exceedsStockCaps, "expected exceedsStockCaps == false for StandardMod")
+
+        // More than 128 building types overflow stock tables even when nothing else exceeds a cap.
+        for (count, exceeds) in [(128, false), (129, true)] {
+            let dir = tmp.appendingPathComponent("Chains\(count)", isDirectory: true)
+            let data = dir.appendingPathComponent("data", isDirectory: true)
+            try? fm.createDirectory(at: data, withIntermediateDirectories: true)
+            let edb = (1...count).map { "building b_\($0)\n{\n  levels one two\n}\n" }.joined()
+            try? edb.write(to: data.appendingPathComponent("export_descr_buildings.txt"), atomically: true, encoding: .utf8)
+            let report = ModCompatibilityAnalyzer.analyze(modDir: dir.path)
+            expect(report.buildingChainsCount == count, "expected \(count) building types, got \(report.buildingChainsCount ?? -1)")
+            expect(report.exceedsStockCaps == exceeds, "exceedsStockCaps must be \(exceeds) for \(count) building types")
+        }
     }
 
     static func testPostStageDataIntegritySanitization(in rootTmp: URL) throws {

@@ -432,10 +432,215 @@ void CommitBattleFormationOrder(bool shift_down) {
   }
 }
 
+using BattleHudRenderFn = void (*)(void*);
+BattleHudRenderFn g_orig_battle_hud_render = nullptr;
+BattleHudRenderFn g_orig_minimal_hud_render = nullptr;
+BattleHudRenderFn g_orig_ui_mgr_render = nullptr;
+
+using BattleMenuGetBottomHudCropFn = int32_t (*)(void*);
+BattleMenuGetBottomHudCropFn g_orig_get_bottom_hud_crop = nullptr;
+
+using GtaUpdatePlansFn = void (*)(uint8_t*);
+GtaUpdatePlansFn g_orig_gta_update_plans = nullptr;
+
+bool g_player_ai_control_active = false;
+std::vector<void*> g_ai_toggled_armies;
+std::vector<void*> g_ai_toggled_gtas;
+
+void HookedBattleHudRender(void* hud) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return;
+  g_orig_battle_hud_render(hud);
+}
+
+void HookedMinimalHudRender(void* hud) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return;
+  g_orig_minimal_hud_render(hud);
+}
+
+int32_t HookedBattleMenuGetBottomHudCrop(void* menu) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return 0;
+  return g_orig_get_bottom_hud_crop(menu);
+}
+
+// The drag-select box is one of the panels a hidden HUD skips, so draw that single widget here.
+void DrawSelectionBoxWhileHudHidden() {
+  auto* menu = static_cast<uint8_t*>(g_active_battle_menu.load(std::memory_order_relaxed));
+  if (!menu) return;
+  uint8_t* box = menu + addr::kBattleMenuSelectionBoxOffset;
+  if (*reinterpret_cast<const uint64_t*>(box) != GameAddr(addr::kVtSelectionBox)) return;
+  if ((box[0x3bu] & 0x08u) == 0u || (box[0x3cu] & 0x01u) == 0u) return;  // No drag running.
+
+  GameFn<void (*)(uint32_t)>(addr::kFnUiSetSrgbWrite)(0u);
+  if (GameFn<uint8_t (*)()>(addr::kFnUiBatchBegin)() == 0u) return;
+  GameFn<void (*)(void*)>(addr::kFnSelectionBoxRender)(box);
+  GameFn<void (*)()>(addr::kFnUiBatchFlush)();
+  GameFn<void (*)()>(addr::kFnUiBatchEnd)();
+}
+
+void HookedUiManagerRender(void* ui_mgr) {
+  if (ui_mgr && IsBattleHudHidden() && IsBattleCameraActive()) {
+    auto* b = static_cast<uint8_t*>(ui_mgr);
+    auto* mode = reinterpret_cast<int32_t*>(b + 0x74u);
+    const int32_t saved_mode = *mode;
+    const uint8_t saved_c8 = b[0xc8u];
+    const uint8_t saved_c9 = b[0xc9u];
+    if (saved_mode == 2) DrawSelectionBoxWhileHudHidden();
+    if (saved_mode == 2) *mode = 1;  // Skip all HUD/top-bar/tooltip panels while keeping cleanup epilogue.
+    b[0xc8u] = 0u;                   // Suppress cinema black letterbox bars.
+    b[0xc9u] = 0u;
+    g_orig_ui_mgr_render(ui_mgr);
+    *mode = saved_mode;
+    b[0xc8u] = saved_c8;
+    b[0xc9u] = saved_c9;
+    return;
+  }
+  g_orig_ui_mgr_render(ui_mgr);
+}
+
+void HookedGtaUpdatePlans(uint8_t* gta) {
+  if (gta && g_player_ai_control_active &&
+      std::find(g_ai_toggled_gtas.begin(), g_ai_toggled_gtas.end(), static_cast<void*>(gta)) !=
+          g_ai_toggled_gtas.end()) {
+    auto* obj = reinterpret_cast<uint32_t*>(gta + 0x0cu);
+    const bool is_attacker = (gta[0x860u] != 0u);
+    if (is_attacker) {
+      if (*obj == 7u || *obj == 1u || *obj == 4u || *obj == 6u) {
+        void* battlefield = *GamePtr<void*>(addr::kBattlefieldObjectPtr);
+        const bool is_siege =
+            battlefield != nullptr &&
+            GameFn<void* (*)(void*)>(addr::kFnBattleGetSettlement)(battlefield) != nullptr;
+        const uint32_t forced = is_siege ? 8u : 2u;
+        mfmtw::qol::DiagLog("battle", "AI control attacker objective %u -> %u", *obj, forced);
+        *obj = forced;
+      }
+    } else {
+      if (*obj == 7u || *obj == 4u || *obj == 6u) {
+        mfmtw::qol::DiagLog("battle", "AI control defender objective %u -> 1", *obj);
+        *obj = 1u;
+      }
+    }
+  }
+  g_orig_gta_update_plans(gta);
+}
+
+void ResetBattleAiControlState() {
+  g_player_ai_control_active = false;
+  g_ai_toggled_armies.clear();
+  g_ai_toggled_gtas.clear();
+  (void)ConsumeBattleAiControlToggle();
+}
+
+void TickBattleAiControlToggle() {
+  if (!mfmtw::qol::GetConfig().battle_ai_control) return;
+  if (!ConsumeBattleAiControlToggle()) return;
+
+  uint8_t* battle = *GamePtr<uint8_t*>(addr::kBattleStatePtr);
+  if (!battle) return;
+  const uint32_t phase = *reinterpret_cast<const uint32_t*>(battle);
+  if (phase != 5u) return;  // Active battle phase only.
+
+  const bool target_on = !g_player_ai_control_active;
+  const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(battle + 0x1101cu);
+  const uint32_t a_count = num_alliances < 8u ? num_alliances : 8u;
+
+  auto is_active = GameFn<uint8_t (*)(void*)>(addr::kFnUnitIsActive);
+  auto is_routing = GameFn<uint8_t (*)(void*)>(addr::kFnUnitIsRoutingOrWithdrawing);
+  auto reset_ai_state = GameFn<void (*)(void*)>(addr::kFnUnitResetAiOrderState);
+  auto gta_update_units = GameFn<void (*)(void*)>(addr::kFnGtaUpdateUnits);
+
+  size_t flipped_units = 0;
+  if (target_on) {
+    g_ai_toggled_armies.clear();
+    g_ai_toggled_gtas.clear();
+  }
+
+  for (uint32_t a = 0u; a < a_count; ++a) {
+    uint8_t* alliance = battle + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+    void* gta = *reinterpret_cast<void**>(alliance + 0x70u);
+    if (!gta) continue;
+
+    const uint32_t n_primary = *reinterpret_cast<const uint32_t*>(alliance + 0x2080u);
+    const uint32_t n_reinf = *reinterpret_cast<const uint32_t*>(alliance + 0x21b0u);
+    const uint32_t total = (n_primary + n_reinf < 64u) ? (n_primary + n_reinf) : 64u;
+    bool touched_alliance = false;
+
+    for (uint32_t j = 0u; j < total; ++j) {
+      uint8_t* entry = alliance + 0x80u + static_cast<size_t>(j) * 0x80u;
+      void* army = *reinterpret_cast<void**>(entry + 0x08u);
+      if (!army) continue;
+      auto* army_bytes = static_cast<uint8_t*>(army);
+      void* faction = *reinterpret_cast<void**>(army_bytes + 0x70u);
+      if (!faction || *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(faction) + 0x1a0u) == 0u) {
+        continue;  // Player faction only.
+      }
+      if (target_on) {
+        if (entry[0x1du] != 0u) continue;  // Already permanently AI-controlled allied army.
+      } else {
+        if (std::find(g_ai_toggled_armies.begin(), g_ai_toggled_armies.end(), army) ==
+            g_ai_toggled_armies.end()) {
+          continue;
+        }
+      }
+
+      void** units = *reinterpret_cast<void***>(army_bytes + 0x80u);
+      const uint32_t unit_count = *reinterpret_cast<const uint32_t*>(army_bytes + 0x8cu);
+      if (!units || unit_count == 0u || unit_count > 64u) continue;
+
+      bool touched_army = false;
+      for (uint32_t u = 0u; u < unit_count; ++u) {
+        void* unit = units[u];
+        if (!unit || !is_active(unit) || is_routing(unit)) continue;
+        auto* ai_flag = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(unit) + 0x50u);
+        if (target_on && *ai_flag == 0) {
+          *ai_flag = 1;
+          reset_ai_state(unit);
+          ++flipped_units;
+          touched_army = true;
+        } else if (!target_on && *ai_flag == 1) {
+          *ai_flag = 0;
+          reset_ai_state(unit);
+          ++flipped_units;
+          touched_army = true;
+        }
+      }
+      if (touched_army) {
+        touched_alliance = true;
+        if (target_on) g_ai_toggled_armies.push_back(army);
+      }
+    }
+
+    if (touched_alliance) {
+      if (target_on) {
+        g_ai_toggled_gtas.push_back(gta);
+        static_cast<uint8_t*>(gta)[0x862u] = 1u;  // Trigger immediate replan on next GTA::Update.
+      }
+      gta_update_units(gta);
+    }
+  }
+
+  if (flipped_units > 0u || !target_on) {
+    g_player_ai_control_active = target_on;
+    if (target_on) {
+      if (void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr)) {
+        GameFn<void (*)(void*, uint32_t)>(addr::kFnSelMgrDeselect)(sel_mgr, 1u);
+      }
+      ResetBattleDragSession();
+    } else {
+      g_ai_toggled_armies.clear();
+      g_ai_toggled_gtas.clear();
+    }
+    mfmtw::qol::DiagLog("battle", "AI control %s (%zu units)",
+                        target_on ? "ON" : "OFF", flipped_units);
+  }
+}
+
 void HookedBattleMenuDtor0(void* menu) {
   g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  SetBattleHudHidden(false);
+  SetTacticalZoomHidesHud(false);
+  ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
   g_orig_battle_menu_dtor0(menu);
@@ -445,6 +650,9 @@ void HookedBattleMenuDtor1(void* menu) {
   g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  SetBattleHudHidden(false);
+  SetTacticalZoomHidesHud(false);
+  ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
   g_orig_battle_menu_dtor1(menu);
@@ -1075,6 +1283,7 @@ void TickKeyRescue() {
 
 uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   TouchWatchdogHeartbeat();
+  TickSoundWatch();
   TickClickRescue();
   TickKeyRescue();
   const uint32_t res = g_orig_get_keyboard_state(ks);
@@ -1084,6 +1293,9 @@ uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   if (!ks) return res;
 
   const auto& cfg = mfmtw::qol::GetConfig();
+  // The only place the AI-control toggle may run: once per frame on WinMain, before the engine
+  // handles input. It changes live unit state, so never call it from Cocoa or inside engine hooks.
+  TickBattleAiControlToggle();
   const auto raw = GetRawInputSnapshot();
 
   // Keep held Shift / Space live in Doze keyboard state even if CoreInput stalls.
@@ -1518,7 +1730,7 @@ HookStats InstallInputBattleHooks() {
 
   if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.fps_limit > 0 ||
       cfg.clear_formation_markers || cfg.unlimited_men || cfg.no_event_cutscenes ||
-      cfg.diagnostic_log) {
+      cfg.battle_ai_control || cfg.diagnostic_log) {
     static constexpr uint8_t kPreGetKeyboardState[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,
@@ -1591,7 +1803,7 @@ HookStats InstallInputBattleHooks() {
 
   if (cfg.reshape_groups) record(InstallGroupDragPatches());
 
-  if (cfg.cmd_drag || cfg.m2ex_mode) {
+  if (cfg.cmd_drag || cfg.m2ex_mode || cfg.hide_battle_hud || cfg.tactical_zoom || cfg.battle_ai_control) {
     record(PatchVtableSlot(addr::kVtBattleMenuDtor0Slot, addr::kFnBattleMenuDtor0Expected,
                            reinterpret_cast<void*>(&HookedBattleMenuDtor0),
                            reinterpret_cast<void**>(&g_orig_battle_menu_dtor0),
@@ -1606,6 +1818,44 @@ HookStats InstallInputBattleHooks() {
     record(InstallDetour(addr::kFnBattleMenuUpdateDrag, 17, kPreUpdateDrag, sizeof(kPreUpdateDrag),
                          reinterpret_cast<void*>(&HookedBattleMenuUpdateDrag),
                          reinterpret_cast<void**>(&g_orig_update_drag), "BATTLE_MENU::UpdateDrag"));
+  }
+
+  if (cfg.hide_battle_hud || cfg.tactical_zoom) {
+    record(PatchVtableSlot(addr::kVtBattleHudRenderSlot, addr::kFnBattleHudRenderExpected,
+                           reinterpret_cast<void*>(&HookedBattleHudRender),
+                           reinterpret_cast<void**>(&g_orig_battle_hud_render),
+                           "BATTLE_HUD::Render_hide_hud"));
+    record(PatchVtableSlot(addr::kVtMinimalHudRenderSlot, addr::kFnMinimalHudRenderExpected,
+                           reinterpret_cast<void*>(&HookedMinimalHudRender),
+                           reinterpret_cast<void**>(&g_orig_minimal_hud_render),
+                           "MINIMAL_HUD::Render_hide_hud"));
+    record(PatchVtableSlot(addr::kVtUiManagerRenderSlot, addr::kFnUiManagerRenderExpected,
+                           reinterpret_cast<void*>(&HookedUiManagerRender),
+                           reinterpret_cast<void**>(&g_orig_ui_mgr_render),
+                           "UI_MANAGER::Render_hide_hud"));
+
+    static constexpr uint8_t kPreGetBottomHudCrop[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+        0x83, 0xec, 0x10, 0x49, 0x89, 0xfe, 0x31, 0xdb};
+    record(InstallDetour(addr::kFnBattleMenuGetBottomHudCrop, 16, kPreGetBottomHudCrop,
+                         sizeof(kPreGetBottomHudCrop),
+                         reinterpret_cast<void*>(&HookedBattleMenuGetBottomHudCrop),
+                         reinterpret_cast<void**>(&g_orig_get_bottom_hud_crop),
+                         "BATTLE_MENU::GetBottomHudCrop_hide_hud"));
+  }
+
+  if (cfg.battle_ai_control) {
+    static constexpr uint8_t kPreGtaUpdatePlans[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnGtaUpdatePlans, 17, kPreGtaUpdatePlans,
+                         sizeof(kPreGtaUpdatePlans),
+                         reinterpret_cast<void*>(&HookedGtaUpdatePlans),
+                         reinterpret_cast<void**>(&g_orig_gta_update_plans),
+                         "GTA::UpdatePlans_ai_control"));
+  }
+
+  if (cfg.cmd_drag || cfg.m2ex_mode) {
 
     static constexpr uint8_t kPreOnLeftClick[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0xfb};

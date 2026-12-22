@@ -1258,12 +1258,13 @@ void TestClampBattleRtsCloseZoomLookAt() {
     ClampBattleRtsCloseZoomLookAt(eye, nullptr, 1.05f);
   }
 
-  // height = 3.0f and 10.0f: look[1] untouched even if look[1] > eye[1].
+  // height = 3.0f and 10.0f: skyward look[1] > eye[1] (e.g. walls/uphill) is also clamped
+  // so the camera never snaps upward to look at the sky.
   for (float h : {3.0f, 10.0f}) {
     const float eye[3] = {0.0f, h, 0.0f};
     float look[3] = {0.0f, h + 2.0f, 1.0f};
     ClampBattleRtsCloseZoomLookAt(eye, look, h);
-    assert(look[1] == h + 2.0f);
+    assert(near(look[1], h - 0.08f));
   }
 
   // height = 1.5f and 1.05f flat ground: clamped to eye[1] - 0.08f.

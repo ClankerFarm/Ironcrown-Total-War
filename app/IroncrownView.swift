@@ -506,6 +506,21 @@ struct IroncrownView: View {
                         feature("Skip battle cutscenes",
                                 "Keeps the camera with you during sieges and generals’ deaths.",
                                 isOn: $vm.settings.disableBattleCutscenes)
+                        feature("Always allow battle deployment",
+                                "Gives you a pre-battle deployment phase to arrange formations, even when ambushed or surprise-attacked.",
+                                isOn: $vm.settings.alwaysAllowDeployment)
+                        feature("Tactical zoom (N key)",
+                                "Press N in battle to zoom in close and hide the HUD without moving the camera. Moving with WASD or arrow keys returns to normal.",
+                                isOn: $vm.settings.tacticalZoom)
+                        feature("Free battle camera",
+                                "Removes wall, gate, and building camera collisions so your camera can move freely anywhere.",
+                                isOn: $vm.settings.freeBattleCamera)
+                        feature("Hide battle HUD (K key)",
+                                "Press K in battle to hide or show the entire battle interface.",
+                                isOn: $vm.settings.hideBattleHud)
+                        feature("AI control toggle in battle (U key)",
+                                "Press U during battle to hand control of your army to the battle AI, and press U again to take control back.",
+                                isOn: $vm.settings.battleAiControl)
                         feature("Remove reinforcement limit",
                                 "Allows all reinforcing armies to enter the battlefield at once.",
                                 isOn: $vm.settings.unlimitedReinforcements)

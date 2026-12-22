@@ -389,6 +389,43 @@ void* HookedUniAssign(void** dst, void* const* src) {
   return g_orig_uni_assign(dst, src);
 }
 
+// Append (~700 callers), concat (~320) and the two ends-with compares read both handles unchecked.
+using UniAppendFn = void* (*)(void**, void* const*);
+using UniConcatFn = void* (*)(void**, void* const*, void* const*);
+using UniEndsWithFn = uint8_t (*)(void* const*, void* const*);
+UniAppendFn g_orig_uni_append = nullptr;
+UniConcatFn g_orig_uni_concat = nullptr;
+UniEndsWithFn g_orig_uni_ends_with = nullptr;
+UniEndsWithFn g_orig_uni_ends_with_nocase = nullptr;
+
+void* HookedUniAppend(void** dst, void* const* src) {
+  // Nothing to add, or no string to add it to: the target stays as it is.
+  if (!UniHandleValid(src) || !UniHandleValid(dst)) {
+    LogNullText("append", __builtin_return_address(0));
+    return dst;
+  }
+  return g_orig_uni_append(dst, src);
+}
+
+void* HookedUniConcat(void** out, void* const* a, void* const* b) {
+  if (!UniHandleValid(a) || !UniHandleValid(b)) {
+    LogNullText("concat", __builtin_return_address(0));
+    if (!UniHandleValid(a)) a = EmptyUniHandle();
+    if (!UniHandleValid(b)) b = EmptyUniHandle();
+  }
+  return g_orig_uni_concat(out, a, b);
+}
+
+uint8_t HookedUniEndsWith(void* const* s, void* const* suffix) {
+  return g_orig_uni_ends_with(UniHandleValid(s) ? s : EmptyUniHandle(),
+                              UniHandleValid(suffix) ? suffix : EmptyUniHandle());
+}
+
+uint8_t HookedUniEndsWithNoCase(void* const* s, void* const* suffix) {
+  return g_orig_uni_ends_with_nocase(UniHandleValid(s) ? s : EmptyUniHandle(),
+                                     UniHandleValid(suffix) ? suffix : EmptyUniHandle());
+}
+
 void* HookedUniToAscii(void* out, void* const* src) {
   if (!UniHandleValid(src)) {
     LogNullText("to_ascii", __builtin_return_address(0));
@@ -751,6 +788,31 @@ HookStats InstallBattleTerrainGuardHooks() {
   record(InstallDetour(addr::kFnUniStringToAscii, 17, kPreUniAscii, sizeof(kPreUniAscii),
                        reinterpret_cast<void*>(&HookedUniToAscii),
                        reinterpret_cast<void**>(&g_orig_uni_to_ascii), "UniStringToAsciiNullSafe"));
+
+  // push rbp; mov rsp,rbp; push rbx; push rax; mov rsi,rdx; mov rdi,rbx; mov (rdi),rax
+  static constexpr uint8_t kPreUniAppend[15] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89,
+                                                0xf2, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x07};
+  record(InstallDetour(addr::kFnUniStringAppend, 15, kPreUniAppend, sizeof(kPreUniAppend),
+                       reinterpret_cast<void*>(&HookedUniAppend),
+                       reinterpret_cast<void**>(&g_orig_uni_append), "UniStringAppendNullSafe"));
+
+  // push rbp; mov rsp,rbp; push r15; push r14; push r13; push r12; push rbx; push rax; mov rdx,r14
+  static constexpr uint8_t kPreUniConcat[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+                                                0x55, 0x41, 0x54, 0x53, 0x50, 0x49, 0x89, 0xd6};
+  record(InstallDetour(addr::kFnUniStringConcat, 17, kPreUniConcat, sizeof(kPreUniConcat),
+                       reinterpret_cast<void*>(&HookedUniConcat),
+                       reinterpret_cast<void**>(&g_orig_uni_concat), "UniStringConcatNullSafe"));
+
+  // push rbp; mov rsp,rbp; mov (rdi),rax; mov (rax),rdx; movzwl 2(rdx),edi
+  static constexpr uint8_t kPreUniEndsWith[14] = {0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x07,
+                                                  0x48, 0x8b, 0x10, 0x0f, 0xb7, 0x7a, 0x02};
+  record(InstallDetour(addr::kFnUniStringEndsWith, 14, kPreUniEndsWith, sizeof(kPreUniEndsWith),
+                       reinterpret_cast<void*>(&HookedUniEndsWith),
+                       reinterpret_cast<void**>(&g_orig_uni_ends_with), "UniStringEndsWithNullSafe"));
+  record(InstallDetour(addr::kFnUniStringEndsWithNoCase, 14, kPreUniEndsWith, sizeof(kPreUniEndsWith),
+                       reinterpret_cast<void*>(&HookedUniEndsWithNoCase),
+                       reinterpret_cast<void**>(&g_orig_uni_ends_with_nocase),
+                       "UniStringEndsWithNoCaseNullSafe"));
 
   // push rbp; mov rsp,rbp; push rbx; sub $0x18,rsp; movq disp32(%rip),rax
   static constexpr uint8_t kPreFacName[12] = {0x55, 0x48, 0x89, 0xe5, 0x53, 0x48,

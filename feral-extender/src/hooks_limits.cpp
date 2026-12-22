@@ -5120,16 +5120,6 @@ HookStats InstallLimitExtenderHooks() {
                    "[ironcrown-feral][limits] settlement building table >128 chains: %d/12 sites\n",
                    bld_ok);
     }
-
-    {
-      static constexpr uint8_t kPreAtlasPush[17] = {
-          0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
-          0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
-      record(InstallDetour(addr::kFnAtlasNodeVecPushBack, 17, kPreAtlasPush,
-                           sizeof(kPreAtlasPush),
-                           reinterpret_cast<void*>(&HookedAtlasNodeVecPushBack),
-                           nullptr, "AtlasNodeVec::push_back"));
-    }
   }
 
   // 6. descr_character.txt (31 -> 64 factions, 7 -> 32 cultures)
@@ -5561,6 +5551,32 @@ HookStats InstallLimitExtenderHooks() {
                          "ParseStratMask"));
   }
 
+  std::fprintf(stderr,
+               "[ironcrown-feral][limits] Phase 5A active: installed=%d failed=%d "
+               "(religions<=64, cultures<=32, factions<=64, standing=64x64, EDU=deferred->2048, "
+               "EDB hidden_res<=256 & levels<=256, descr_character<=64, descr_names<=64, "
+               "resources+livestock)\n",
+               stats.installed, stats.failed);
+  #undef record
+  return stats;
+}
+
+// Two crash guards that need no raised cap, so they are installed for every mod.
+HookStats InstallCrossModLimitGuards() {
+  HookStats stats{};
+  auto record = [&](bool ok) {
+    if (ok) ++stats.installed;
+    else ++stats.failed;
+  };
+
+  // The stock push_back reads its source element after freeing the old buffer.
+  static constexpr uint8_t kPreAtlasPush[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+      0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
+  record(InstallDetour(addr::kFnAtlasNodeVecPushBack, 17, kPreAtlasPush, sizeof(kPreAtlasPush),
+                       reinterpret_cast<void*>(&HookedAtlasNodeVecPushBack), nullptr,
+                       "AtlasNodeVec::push_back"));
+
   // Siege engine lookup fallback for extended cultures + NULL guard in CreateSiegeEngine.
   {
     static constexpr uint8_t kPreLookupSiegeEngine[16] = {
@@ -5581,14 +5597,6 @@ HookStats InstallLimitExtenderHooks() {
                          reinterpret_cast<void**>(&g_orig_create_siege_engine),
                          "CreateSiegeEngine"));
   }
-
-  std::fprintf(stderr,
-               "[ironcrown-feral][limits] Phase 5A active: installed=%d failed=%d "
-               "(religions<=64, cultures<=32, factions<=64, standing=64x64, EDU=deferred->2048, "
-               "EDB hidden_res<=256 & levels<=256, descr_character<=64, descr_names<=64, "
-               "resources+livestock)\n",
-               stats.installed, stats.failed);
-  #undef record
   return stats;
 }
 

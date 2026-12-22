@@ -32,6 +32,11 @@ struct Config {
   bool universal_armour = false;
   bool pop_on_disband = false;
   bool no_event_cutscenes = false;
+  bool always_allow_deployment = false;  // MFMTW_ALWAYS_ALLOW_DEPLOYMENT: always allow pre-battle deployment phase
+  bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: Z key in-place FOV zoom in battle
+  bool free_battle_camera = false;       // MFMTW_FREE_BATTLE_CAMERA: disable wall/gate/building camera collision
+  bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
+  bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: U key toggles AI control of player army in battle
   bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
   bool unlimited_men = false;
   bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x

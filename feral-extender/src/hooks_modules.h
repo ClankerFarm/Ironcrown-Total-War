@@ -11,6 +11,7 @@ namespace mfmtw::feral {
 // saves load or scripts mutate game_options.
 void RefreshCameraAndCutsceneFlags();
 void TouchWatchdogHeartbeat();
+void TickSoundWatch();  // hooks_sound_watch.cpp: logs changes to the game's mute setting.
 
 // Cross-module callbacks exposed by hooks_garrison.cpp & hooks_campaign_ui.cpp.
 bool ReadGameDataText(const char* relative_filename, std::string* out_text);
@@ -55,6 +56,11 @@ HookStats InstallExtendedRegionsHooks();
 HookStats InstallExtendedFactionsHooks();
 HookStats InstallCampaignHeaderChecks();
 HookStats InstallBattleAllianceSafetyHooks();
+// Crash guards that do not depend on M2EX Mode or on a mod exceeding the stock caps.
+HookStats InstallEngineSafetyHooks();       // hooks_engine_safety.cpp
+HookStats InstallSoundWatchHooks();         // hooks_sound_watch.cpp: log only
+HookStats InstallCrossModLimitGuards();     // hooks_limits.cpp: atlas vector, siege engine lookup
+HookStats InstallTeardownGuardHook();       // hooks_garrison.cpp
 HookStats InstallMovieInputHooks();
 HookStats InstallInputBattleHooks();
 HookStats InstallGrannyAnimFixHooks();

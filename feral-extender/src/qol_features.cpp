@@ -140,6 +140,11 @@ void InitFromEnv() {
   g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
   g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
+  g_cfg.always_allow_deployment = EnvFlag("MFMTW_ALWAYS_ALLOW_DEPLOYMENT");
+  g_cfg.tactical_zoom = EnvFlag("MFMTW_TACTICAL_ZOOM");
+  g_cfg.free_battle_camera = EnvFlag("MFMTW_FREE_BATTLE_CAMERA");
+  g_cfg.hide_battle_hud = EnvFlag("MFMTW_HIDE_BATTLE_HUD");
+  g_cfg.battle_ai_control = EnvFlag("MFMTW_BATTLE_AI_CONTROL");
   g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
   g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
@@ -245,11 +250,16 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s skip_intro=%s unlimited_men=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
                g_cfg.no_event_cutscenes ? "on" : "off",
+               g_cfg.always_allow_deployment ? "on" : "off",
+               g_cfg.tactical_zoom ? "on" : "off",
+               g_cfg.free_battle_camera ? "on" : "off",
+               g_cfg.hide_battle_hud ? "on" : "off",
+               g_cfg.battle_ai_control ? "on" : "off",
                g_cfg.skip_intro_movies ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
@@ -1071,7 +1081,7 @@ void ComputeRotatedFormationFrontLeft(float anchor_x, float anchor_z,
 }
 
 void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float height) {
-  if (!eye || !look || !(height < 3.0f)) return;
+  if (!eye || !look || !(height == height)) return;
   const float dx = look[0] - eye[0];
   const float dz = look[2] - eye[2];
   const float horiz_dist = std::hypot(dx, dz);

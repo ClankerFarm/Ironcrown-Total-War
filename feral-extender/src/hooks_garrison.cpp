@@ -1299,8 +1299,56 @@ void HookedDetachPrimaryArmy(void* residence) {
   }
 }
 
+using ArmyCountMenForSideFn = uint32_t (*)(void*, int32_t);
+ArmyCountMenForSideFn g_orig_army_count_men_for_side = nullptr;
+
+uint32_t HookedArmyCountMenForSide(void* army, int32_t viewer_fid) {
+  // Return exact soldier count for land armies (eliminates fog-of-war random fuzzing
+  // and the out-of-bounds unit+0x20[viewer_fid] read when viewer_fid >= 32).
+  if (army && *reinterpret_cast<const uint8_t*>(static_cast<const uint8_t*>(army) + 0xc4u) == 0u) {
+    return GameFn<uint32_t (*)(void*)>(addr::kFnArmyCountMen)(army);
+  }
+  return g_orig_army_count_men_for_side(army, viewer_fid);
+}
+
+bool BattleAlreadyHasArmy(void* battle, void* army) {
+  if (!battle || !army) return false;
+  auto* b = static_cast<const uint8_t*>(battle);
+  const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(b + 0x1101cu);
+  const uint32_t a_count = num_alliances < 8u ? num_alliances : 8u;
+  for (uint32_t a = 0u; a < a_count; ++a) {
+    const uint8_t* alliance = b + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+    const uint32_t n_primary = *reinterpret_cast<const uint32_t*>(alliance + 0x2080u);
+    const uint32_t n_reinf = *reinterpret_cast<const uint32_t*>(alliance + 0x21b0u);
+    const uint32_t total = (n_primary + n_reinf < 64u) ? (n_primary + n_reinf) : 64u;
+    for (uint32_t j = 0u; j < total; ++j) {
+      void* existing = *reinterpret_cast<void* const*>(alliance + 0x80u + static_cast<size_t>(j) * 0x80u + 0x08u);
+      if (existing == army) return true;
+    }
+  }
+  return false;
+}
+
 void HookedBattleRegisterArmy(void* battle, void* primary) {
-  if (!battle || !primary || !mfmtw::qol::GetConfig().garrisons) {
+  if (!battle || !primary) {
+    g_orig_battle_register_army(battle, primary);
+    return;
+  }
+
+  // Prevent duplicate ARMY* registration (fixes inflated pre-battle soldier totals).
+  if (BattleAlreadyHasArmy(battle, primary)) {
+    mfmtw::qol::DiagLog("battle", "skipped duplicate Battle::RegisterArmy for army %p", primary);
+    return;
+  }
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.diagnostic_log) {
+    const uint32_t men = GameFn<uint32_t (*)(void*)>(addr::kFnArmyCountMen)(primary);
+    const uint32_t units = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(primary) + 0x8cu);
+    mfmtw::qol::DiagLog("battle", "RegisterArmy army=%p units=%u men=%u", primary, units, men);
+  }
+
+  if (!cfg.garrisons) {
     g_orig_battle_register_army(battle, primary);
     return;
   }
@@ -1311,8 +1359,11 @@ void HookedBattleRegisterArmy(void* battle, void* primary) {
     void** rvt = *reinterpret_cast<void***>(residence);
     if (rvt) sett = reinterpret_cast<void* (*)(void*)>(rvt[0x40 / 8])(residence);
   }
+  void* sett_owner = sett ? *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x270) : nullptr;
+  const bool allow_garrison = cfg.garrison_all || (sett_owner && sett_owner == LookupPlayerFaction());
   void* reserve =
-      (sett && *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) == primary)
+      (allow_garrison && sett &&
+       *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) == primary)
           ? DetachedGarrison(sett)
           : nullptr;
 
@@ -1341,7 +1392,7 @@ void HookedBattleRegisterArmy(void* battle, void* primary) {
 
   g_orig_battle_register_army(battle, primary);
 
-  if (reserve && ensure_captain(reserve)) {
+  if (reserve && !BattleAlreadyHasArmy(battle, reserve) && ensure_captain(reserve)) {
     std::fprintf(stderr,
                  "[ironcrown-feral] garrison: registering siege reserve %p alongside primary %p\n",
                  reserve, primary);
@@ -2486,6 +2537,22 @@ std::string HandleGarrisonInfo(const std::string& settlement_name) {
   return text;
 }
 
+HookStats InstallTeardownGuardHook() {
+  HookStats stats{};
+  static constexpr uint8_t kPreTeardownCleanup[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
+  if (InstallDetour(addr::kFnTeardownCleanupHelper, 17, kPreTeardownCleanup,
+                    sizeof(kPreTeardownCleanup),
+                    reinterpret_cast<void*>(&HookedTeardownCleanupHelper),
+                    reinterpret_cast<void**>(&g_orig_teardown_cleanup), "TeardownCleanupHelper")) {
+    ++stats.installed;
+  } else {
+    ++stats.failed;
+  }
+  return stats;
+}
+
 HookStats InstallGarrisonHooks() {
   HookStats stats{};
   auto record = [&](bool ok) {
@@ -2646,15 +2713,6 @@ HookStats InstallGarrisonHooks() {
   }
 
   if (cfg.m2ex_mode) {
-    static constexpr uint8_t kPreTeardownCleanup[17] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
-        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
-    record(InstallDetour(addr::kFnTeardownCleanupHelper, 17, kPreTeardownCleanup,
-                         sizeof(kPreTeardownCleanup),
-                         reinterpret_cast<void*>(&HookedTeardownCleanupHelper),
-                         reinterpret_cast<void**>(&g_orig_teardown_cleanup),
-                         "TeardownCleanupHelper"));
-
     // Bounds-safe forward basename scan for slashless .cas texture names (M2EX Mode).
     {
       static constexpr uint8_t kOldSlashScan[35] = {
@@ -2761,6 +2819,18 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedHudBuildForFort),
                          reinterpret_cast<void**>(&g_orig_hud_build_fort),
                          "CAMPAIGN_MAP_HUD::BuildForFort"));
+  }
+
+  // Exact land-army soldier counts in pre-battle & campaign UI (also fixes fid >= 32 OOB intel read).
+  {
+    static constexpr uint8_t kPreCountMenForSide[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x89, 0xf3, 0x49, 0x89, 0xfe};
+    record(InstallDetour(addr::kFnArmyCountMenForSide, 16, kPreCountMenForSide,
+                         sizeof(kPreCountMenForSide),
+                         reinterpret_cast<void*>(&HookedArmyCountMenForSide),
+                         reinterpret_cast<void**>(&g_orig_army_count_men_for_side),
+                         "ARMY::CountMenForSide_exact"));
   }
 
   if (cfg.garrisons) {

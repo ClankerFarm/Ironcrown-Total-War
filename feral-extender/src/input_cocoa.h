@@ -68,4 +68,12 @@ void ConsumeStratCameraInput(bool* out_q_down,
                              float* out_mmb_dx,
                              bool* out_reset_yaw);
 
+// Battle camera tactical zoom (Z key), battle HUD hide (N key), and AI control toggle (F8 key).
+bool ConsumeTacticalZoomToggle();
+bool ConsumeTacticalZoomMoveCancel();
+void SetTacticalZoomHidesHud(bool hidden);
+bool IsBattleHudHidden();
+void SetBattleHudHidden(bool hidden);
+bool ConsumeBattleAiControlToggle();
+
 }  // namespace mfmtw::feral

@@ -73,6 +73,8 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/hooks_combat_fixes.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_battle_terrain.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_cas_fix.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_engine_safety.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_sound_watch.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_limits.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_regions.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_factions.cpp" \

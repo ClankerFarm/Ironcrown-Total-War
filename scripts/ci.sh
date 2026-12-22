@@ -69,6 +69,13 @@ echo "== Granny legacy anim -> GR2 converter unit test"
   -o "$out/granny_anim_convert_test"
 "$out/granny_anim_convert_test"
 
+echo "== Late-faction storage unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/faction_ext_codec_test.cpp \
+  -o "$out/faction_ext_codec_test"
+"$out/faction_ext_codec_test"
+
 echo "== x86_64 hook engine unit test (Rosetta 2)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
@@ -126,6 +133,8 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/hooks_combat_fixes.cpp \
   feral-extender/src/hooks_battle_terrain.cpp \
   feral-extender/src/hooks_cas_fix.cpp \
+  feral-extender/src/hooks_engine_safety.cpp \
+  feral-extender/src/hooks_sound_watch.cpp \
   feral-extender/src/hooks_limits.cpp \
   feral-extender/src/hooks_regions.cpp \
   feral-extender/src/hooks_factions.cpp \

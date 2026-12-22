@@ -181,6 +181,49 @@ inline constexpr uint64_t kFnGetEffectiveBattleSpeed = 0x100508cb0ULL;
 inline constexpr uint64_t kInsnSetPlayerSpeedClamp10 = 0x10013c5daULL;
 
 inline constexpr uint64_t kFnCanFightAtNight = 0x1008af450ULL;        // 23B leaf + 9B pad
+inline constexpr uint64_t kFnBattleStartBattle = 0x100132990ULL;      // 14B clean
+
+// Battle camera shutdown crash guard, free camera collision, tactical zoom (FOV),
+// battle HUD hide, battle AI control, and pre-battle army count helpers.
+inline constexpr uint64_t kFnSpatialRepGetTileHeight = 0x1009a65f0ULL; // 19B clean
+inline constexpr uint64_t kSpatialRepSingletonPtr = 0x101fb07a0ULL;
+inline constexpr uint64_t kSpatialRepGuardByte = 0x101fb07b0ULL;
+
+inline constexpr uint64_t kFnCamRaySegment = 0x10093ec80ULL;           // 16B clean
+inline constexpr uint64_t kFnCamRayVertical = 0x10093ebf0ULL;          // 16B clean
+inline constexpr uint64_t kFnCamRtsGetWallHeightAt = 0x1003929b0ULL;   // 16B clean
+inline constexpr uint64_t kFnHeightMapGetHeight = 0x100506660ULL;      // 15B clean
+inline constexpr uint64_t kPatchCamPushAboveType16 = 0x1005060d9ULL;   // 9B test+je -> jmp +0x29f
+inline constexpr uint64_t kFnCamMgrSetFov = 0x100503660ULL;            // void(cam_mgr, float fov_rad)
+inline constexpr uint64_t kFnCamMgrUpdate = 0x100504630ULL;            // 20B clean
+
+inline constexpr uint64_t kVtBattleHudRenderSlot = 0x101e46188ULL;
+inline constexpr uint64_t kFnBattleHudRenderExpected = 0x100424a70ULL;
+inline constexpr uint64_t kVtMinimalHudRenderSlot = 0x101e49c88ULL;
+inline constexpr uint64_t kFnMinimalHudRenderExpected = 0x100a5bf00ULL;
+inline constexpr uint64_t kFnBattleMenuGetBottomHudCrop = 0x10004abf0ULL; // 16B clean
+inline constexpr uint64_t kVtUiManagerRenderSlot = 0x101e8c930ULL;
+inline constexpr uint64_t kFnUiManagerRenderExpected = 0x1008137a0ULL;
+// Left-drag selection box: a widget embedded in BATTLE_MENU. Its draw method returns at once unless
+// a drag is running (bit 3 of +0x3b), and its position updates separately from UI_MANAGER::Render.
+inline constexpr uint64_t kBattleMenuSelectionBoxOffset = 0x158ULL;
+inline constexpr uint64_t kVtSelectionBox = 0x101df5ea8ULL;
+inline constexpr uint64_t kFnSelectionBoxRender = 0x100a61b90ULL;       // void(box), vtable +0xd8
+// 2D batch calls, in the order UI_MANAGER::Render uses them for the cinema bars.
+inline constexpr uint64_t kFnUiSetSrgbWrite = 0x101a37590ULL;           // void(uint32_t)
+inline constexpr uint64_t kFnUiBatchBegin = 0x1019fc2f0ULL;             // uint8_t(), 0 = not ready
+inline constexpr uint64_t kFnUiBatchFlush = 0x1019fc0e0ULL;             // void()
+inline constexpr uint64_t kFnUiBatchEnd = 0x1019fc290ULL;               // void()
+
+inline constexpr uint64_t kFnGtaUpdateUnits = 0x100292c30ULL;
+inline constexpr uint64_t kFnGtaUpdatePlans = 0x100293d20ULL;            // 17B clean
+inline constexpr uint64_t kFnBattleGetSettlement = 0x1008717e0ULL;       // (battlefield) -> settlement or null
+inline constexpr uint64_t kBattlefieldObjectPtr = 0x103a111b8ULL;
+inline constexpr uint64_t kFnUnitResetAiOrderState = 0x100336950ULL;
+inline constexpr uint64_t kFnUnitIsActive = 0x1002a9cd0ULL;
+inline constexpr uint64_t kFnUnitIsRoutingOrWithdrawing = 0x1002a9cb0ULL;
+inline constexpr uint64_t kFnArmyCountMen = 0x100bbf630ULL;
+inline constexpr uint64_t kFnArmyCountMenForSide = 0x100bc68d0ULL;       // 16B clean
 
 // ============================================================================
 // Campaign UI, Health Bars, Fog, Armour, Disband, Console
@@ -607,6 +650,10 @@ inline constexpr uint64_t kFnUniStringLength = 0x101a06740ULL;     // 14B clean 
 inline constexpr uint64_t kFnUniStringAssign = 0x101a06750ULL;     // 16B clean: void (*)(UNISTRING**, UNISTRING**)
 inline constexpr uint64_t kFnUniStringCopyCtor = 0x101a06790ULL;   // 18B, call rel32 at +13
 inline constexpr uint64_t kFnUniStringToAscii = 0x101a07f00ULL;    // 17B clean: (std::string*, UNISTRING**)
+inline constexpr uint64_t kFnUniStringAppend = 0x101a07b10ULL;     // 15B clean: UNISTRING** (*)(UNISTRING**, UNISTRING**)
+inline constexpr uint64_t kFnUniStringConcat = 0x101a07bd0ULL;     // 17B clean: (UNISTRING** out, UNISTRING**, UNISTRING**)
+inline constexpr uint64_t kFnUniStringEndsWith = 0x101a06c60ULL;   // 14B clean: bool (*)(UNISTRING**, UNISTRING**)
+inline constexpr uint64_t kFnUniStringEndsWithNoCase = 0x101a06cc0ULL;  // 14B clean: same signature
 inline constexpr uint64_t kFnFactionLocalizedName = 0x1007399b0ULL; // 16B, RIP movq at +9: UNISTRING** (*)(u32 fid)
 inline constexpr uint64_t kGlobFactionDbEntries = 0x103a93810ULL;   // FACTION_DB*: entries (stride 0x170, name char* @+8), count @+0xc
 // Building chain level-index guards (hooks_battle_terrain.cpp). Chain: levels @+0xE8 (stride 0x4C8), count @+0xF8.
@@ -698,6 +745,9 @@ inline constexpr uint64_t kAudioRolloffFactor = 0x101faf34cULL;        // float
 inline constexpr uint64_t kAudioStratRolloffFactor = 0x101faf350ULL;   // float
 inline constexpr uint64_t kAudioDopplerFactor = 0x101faf354ULL;        // float
 inline constexpr uint64_t kAudioManagerPtr = 0x103db9630ULL;           // void**
+inline constexpr uint64_t kSoundEnabled = 0x101faef79ULL;              // uint8_t, 0 = "Mute" ticked
+inline constexpr uint64_t kSoundSystemDisabled = 0x103a0935dULL;       // uint8_t, 1 = no sound system
+inline constexpr uint64_t kFnSetSoundEnabled = 0x10031c040ULL;         // 17B clean, void(uint32_t on)
 inline constexpr uint64_t kFnAudioApplyRolloff = 0x1007b5330ULL;       // void (void* mgr)
 inline constexpr uint64_t kFnAudioApplyDoppler = 0x1007b5370ULL;       // void (void* mgr)
 
