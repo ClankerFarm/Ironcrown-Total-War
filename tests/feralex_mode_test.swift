@@ -308,7 +308,8 @@ struct M2exModeTests {
 
         let source = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("feral-extender/src/hooks_viewport.cpp")
-        expect(try String(contentsOf: source, encoding: .utf8).contains(ViewportFixReport.statusPrefix),
+        let extenderSource = try String(contentsOf: source, encoding: .utf8)
+        expect(extenderSource.contains(ViewportFixReport.statusPrefix),
                "extender and launcher must agree on the status line")
 
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("ironcrown-viewport-\(UUID().uuidString).log")
