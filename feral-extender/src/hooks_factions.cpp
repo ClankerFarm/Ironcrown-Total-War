@@ -2168,19 +2168,7 @@ __attribute__((visibility("hidden"), used)) uint32_t HelperBattleMaskCopy64(uint
   return low;
 }
 
-using FindBestFormationFn = void* (*)(void* db, void* army_info, uint32_t flags);
-FindBestFormationFn g_orig_find_best_formation = nullptr;
-
-void* HookedFindBestFormation(void* db, void* army_info, uint32_t flags) {
-  void* best = g_orig_find_best_formation(db, army_info, flags);
-  if (!best && db != nullptr) {
-    auto* const* node = *reinterpret_cast<void* const* const*>(db);
-    if (node != nullptr && *node != nullptr) {
-      best = *node;
-    }
-  }
-  return best;
-}
+// FindBestFormation (0x100781990) NULL fallback is installed unconditionally in hooks_engine_safety.cpp.
 
 __attribute__((visibility("hidden"), used)) uintptr_t g_mfmtw_gf_11b231_resume = 0;
 __attribute__((visibility("hidden"), used)) uintptr_t g_mfmtw_gf_23fe00_fn = 0;
@@ -4899,7 +4887,7 @@ HookStats ApplyExtendedFactionsPatches() {
                                   "AllianceLocal_a8d011"));
   }
 
-  // Group formation 64-faction supported_factions mask + FindBestFormation NULL fallback.
+  // Group formation 64-faction supported_factions mask (FindBestFormation NULL fallback lives in hooks_engine_safety.cpp).
   {
     g_mfmtw_gf_11b231_resume = GameAddr(0x10011b240ULL);
     g_mfmtw_gf_23fe00_fn = GameAddr(0x10023fe00ULL);
@@ -4934,15 +4922,6 @@ HookStats ApplyExtendedFactionsPatches() {
     record(InstallMidFunctionJump(0x1007819feULL, sizeof(kExpGf7819fe), kExpGf7819fe,
                                   reinterpret_cast<void*>(&MfmtwGroupFormTest7819feStub),
                                   "GroupFormTestMask64"));
-
-    static constexpr uint8_t kPreFindBestFormation[20] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
-        0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
-    record(InstallDetour(0x100781990ULL, 20, kPreFindBestFormation,
-                         sizeof(kPreFindBestFormation),
-                         reinterpret_cast<void*>(&HookedFindBestFormation),
-                         reinterpret_cast<void**>(&g_orig_find_best_formation),
-                         "FORMATIONS_AI::FindBestFormation"));
   }
 
   return stats;

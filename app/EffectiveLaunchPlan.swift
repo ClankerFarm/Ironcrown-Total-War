@@ -17,6 +17,8 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case hideBattleHud
     case battleAiControl
     case unlimitedReinforcements
+    case noHeavyFog
+    case unitKillCounts
     case wasdCamera
     case expandedConsole
     case skipIntroMovies
@@ -69,6 +71,8 @@ struct EffectiveLaunchInput: Equatable {
     var hideBattleHud: Bool
     var battleAiControl: Bool
     var unlimitedReinforcements: Bool
+    var noHeavyFog: Bool
+    var unitKillCounts: Bool
     var wasdCamera: Bool
     var expandedConsole: Bool
     var skipIntroMovies: Bool
@@ -106,6 +110,8 @@ struct EffectiveLaunchInput: Equatable {
         hideBattleHud: Bool = false,
         battleAiControl: Bool = false,
         unlimitedReinforcements: Bool = false,
+        noHeavyFog: Bool = false,
+        unitKillCounts: Bool = false,
         wasdCamera: Bool = false,
         expandedConsole: Bool = false,
         skipIntroMovies: Bool = false,
@@ -142,6 +148,8 @@ struct EffectiveLaunchInput: Equatable {
         self.hideBattleHud = hideBattleHud
         self.battleAiControl = battleAiControl
         self.unlimitedReinforcements = unlimitedReinforcements
+        self.noHeavyFog = noHeavyFog
+        self.unitKillCounts = unitKillCounts
         self.wasdCamera = wasdCamera
         self.expandedConsole = expandedConsole
         self.skipIntroMovies = skipIntroMovies
@@ -202,6 +210,8 @@ struct EffectiveLaunchPlan: Equatable {
         if input.hideBattleHud { extras.append(.hideBattleHud) }
         if input.battleAiControl { extras.append(.battleAiControl) }
         if input.unlimitedReinforcements { extras.append(.unlimitedReinforcements) }
+        if input.noHeavyFog { extras.append(.noHeavyFog) }
+        if input.unitKillCounts { extras.append(.unitKillCounts) }
         if input.wasdCamera { extras.append(.wasdCamera) }
         if input.expandedConsole { extras.append(.expandedConsole) }
         if input.skipIntroMovies { extras.append(.skipIntroMovies) }
@@ -261,6 +271,8 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FIX_TWO_HANDERS"] = m2exFlag
             env["MFMTW_FIX_GUNPOWDER"] = m2exFlag
             env["MFMTW_IMPROVED_CAMERA"] = m2exFlag
+            env["MFMTW_NO_CAMERA_TILT"] = m2exFlag
+            env["MFMTW_UNLOCK_ALL_FACTIONS"] = (input.m2exMode && !input.hasActiveMod) ? "1" : "0"
             env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = m2exFlag
             env["MFMTW_IMPROVED_CAMPAIGN_AI"] = m2exFlag
             env["MFMTW_IMPROVED_BATTLE_AI"] = m2exFlag
@@ -291,6 +303,8 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_HIDE_BATTLE_HUD"] = input.hideBattleHud ? "1" : "0"
             env["MFMTW_BATTLE_AI_CONTROL"] = input.battleAiControl ? "1" : "0"
             env["MFMTW_UNLIMITED_MEN"] = input.unlimitedReinforcements ? "1" : "0"
+            env["MFMTW_NO_HEAVY_FOG"] = input.noHeavyFog ? "1" : "0"
+            env["MFMTW_UNIT_KILL_COUNTS"] = input.unitKillCounts ? "1" : "0"
             env["MFMTW_WASD"] = input.wasdCamera ? "1" : "0"
             env["MFMTW_EXPANDED_CONSOLE"] = input.expandedConsole ? "1" : "0"
             env["MFMTW_SKIP_INTRO_MOVIES"] = input.skipIntroMovies ? "1" : "0"

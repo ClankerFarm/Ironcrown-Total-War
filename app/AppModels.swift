@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.3"
+    static let defaultVersion = "0.4.4"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -709,6 +709,8 @@ struct LauncherSettings: Codable, Equatable {
     var hideBattleHud: Bool = false
     var battleAiControl: Bool = false
     var unlimitedReinforcements: Bool = false
+    var noHeavyFog: Bool = false
+    var unitKillCounts: Bool = false
     var clearFormationMarkers: Bool = false
     var runByDefault: Bool = false
     var expandedConsole: Bool = false
@@ -764,6 +766,8 @@ struct LauncherSettings: Codable, Equatable {
         hideBattleHud = try c.decodeIfPresent(Bool.self, forKey: .hideBattleHud) ?? false
         battleAiControl = try c.decodeIfPresent(Bool.self, forKey: .battleAiControl) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
+        noHeavyFog = try c.decodeIfPresent(Bool.self, forKey: .noHeavyFog) ?? false
+        unitKillCounts = try c.decodeIfPresent(Bool.self, forKey: .unitKillCounts) ?? false
         clearFormationMarkers = try c.decodeIfPresent(Bool.self, forKey: .clearFormationMarkers) ?? false
         runByDefault = try c.decodeIfPresent(Bool.self, forKey: .runByDefault) ?? false
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
@@ -823,6 +827,8 @@ struct LauncherSettings: Codable, Equatable {
                 hideBattleHud = false
                 battleAiControl = false
                 unlimitedReinforcements = false
+                noHeavyFog = false
+                unitKillCounts = false
                 wasdCamera = false
                 expandedConsole = false
                 fpsLimit = .off
@@ -876,6 +882,8 @@ struct LauncherSettings: Codable, Equatable {
             hideBattleHud: hideBattleHud,
             battleAiControl: battleAiControl,
             unlimitedReinforcements: unlimitedReinforcements,
+            noHeavyFog: noHeavyFog,
+            unitKillCounts: unitKillCounts,
             wasdCamera: wasdCamera,
             expandedConsole: expandedConsole,
             skipIntroMovies: skipIntroMovies,

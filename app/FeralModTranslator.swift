@@ -349,8 +349,9 @@ enum FeralModStager {
     // 14–15: extended roster art, campaign monitors, legion lines, city cards and optional sprites.
     // 19: preserve ¬/# comment lines after {key} in data/text/*.txt so single-space *_desc_short keys are not dropped.
     // 20: stage compatible v0x7c source map.rwm as regular copies; drop dimension-mismatched base map_<faction>.tga when overlay supplies map_FE.tga.
-    private static let schemaVersion = 20
-    private static let tsardomsStageSchemaVersion = 20
+    // 21: merge mod-unique formations into descr_formations_ai.txt override, mod-unique <faction_ai_label> blocks into descr_campaign_ai_db.xml override, and repair missing </root> in descr_movies_tracks.xml.
+    private static let schemaVersion = 21
+    private static let tsardomsStageSchemaVersion = 21
 
     private struct StageFingerprint: Codable, Equatable {
         let schemaVersion: Int
@@ -949,6 +950,9 @@ enum FeralModStager {
                 ("sprites", ["data", "unit_sprites"]),
                 ("extraSprites", ["data", "unit_sprites", "UPadds"]),
                 ("geodb", ["data", "descr_geography_new.db"]),
+                ("formations_ai", ["data", "descr_formations_ai.txt"]),
+                ("campaign_ai", ["data", "descr_campaign_ai_db.xml"]),
+                ("movies_tracks", ["data", "descr_movies_tracks.xml"]),
                 ("modeldb", ["data", "unit_models", "battle_models.modeldb"]),
                 ("maps_base", ["data", "world", "maps", "base"]),
                 ("maps_campaign", ["data", "world", "maps", "campaign"]),
@@ -1409,7 +1413,37 @@ enum FeralModStager {
         if relPath == "data" {
             for (name, srcURL) in aiOverrideNames.sorted(by: { $0.key < $1.key }) {
                 let dstURL = destDir.appendingPathComponent(name, isDirectory: false)
-                try copyOrCloneFile(from: srcURL, to: dstURL)
+                var wroteMerged = false
+                if name == "descr_formations_ai.txt",
+                   let modFormURL = merged[name],
+                   (try? modFormURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true,
+                   let overrideDecoded = try? readModText(at: srcURL),
+                   let modDecoded = try? readModText(at: modFormURL) {
+                    let mergeRes = mergeMissingFormations(
+                        overrideText: overrideDecoded.text,
+                        modText: modDecoded.text
+                    )
+                    if !mergeRes.addedNames.isEmpty {
+                        try writeModText(mergeRes.text, encodingName: overrideDecoded.encodingName, to: dstURL)
+                        wroteMerged = true
+                    }
+                } else if name == "descr_campaign_ai_db.xml",
+                          let modAiURL = merged[name],
+                          (try? modAiURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true,
+                          let overrideDecoded = try? readModText(at: srcURL),
+                          let modDecoded = try? readModText(at: modAiURL) {
+                    let mergeRes = mergeMissingCampaignAILabels(
+                        overrideText: overrideDecoded.text,
+                        modText: modDecoded.text
+                    )
+                    if !mergeRes.addedLabels.isEmpty {
+                        try writeModText(mergeRes.text, encodingName: overrideDecoded.encodingName, to: dstURL)
+                        wroteMerged = true
+                    }
+                }
+                if !wroteMerged {
+                    try copyOrCloneFile(from: srcURL, to: dstURL)
+                }
                 if name == "descr_campaign_ai_db.xml" {
                     counts.appliedCampaignAI = true
                 } else {
@@ -1456,7 +1490,8 @@ enum FeralModStager {
         "descr_sm_factions.txt",
         "export_descr_buildings.txt",
         "descr_pathfinding.txt",
-        "export_descr_unit.txt"
+        "export_descr_unit.txt",
+        "descr_movies_tracks.xml"
     ]
 
     private static func readFileHeader(_ url: URL, maxBytes: Int) -> Data {
@@ -2090,6 +2125,12 @@ enum FeralModStager {
                 if changed {
                     resultText = outLines.joined(separator: "\n")
                 }
+            }
+        case "descr_movies_tracks.xml":
+            if normalized.range(of: "<root", options: .caseInsensitive) != nil,
+               normalized.range(of: "</root>", options: .caseInsensitive) == nil {
+                resultText = normalized.hasSuffix("\n") ? (normalized + "</root>\n") : (normalized + "\n</root>\n")
+                changed = true
             }
         default:
             break
@@ -3433,6 +3474,177 @@ enum FeralModStager {
             map["descr_pathfinding.txt"] = url
         }
         return map
+    }
+
+    /// Preserves mod-specific `begin_formation <name> ... end_formation` blocks that are missing
+    /// from Ironcrown's `descr_formations_ai_improved.txt` override (e.g. `ai_infantry_on_flanks`
+    /// in SSHIP and The Elder Scrolls), preventing null formation lookups when the mod's
+    /// `config_ai_battle.xml` references them.
+    static func mergeMissingFormations(
+        overrideText: String,
+        modText: String
+    ) -> (text: String, addedNames: [String]) {
+        let eol = overrideText.contains("\r\n") ? "\r\n" : "\n"
+        let normOverride = overrideText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let normMod = modText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+
+        func parseFormationHeader(_ line: String) -> String? {
+            let code = splitCodeAndComment(line).code
+            let toks = code.split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard toks.count >= 2, toks[0].lowercased() == "begin_formation" else { return nil }
+            return String(toks[1])
+        }
+
+        func isFormationEnd(_ line: String) -> Bool {
+            let code = splitCodeAndComment(line).code
+            let toks = code.split(omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            return toks.first?.lowercased() == "end_formation"
+        }
+
+        var existing = Set<String>()
+        for line in normOverride.components(separatedBy: "\n") {
+            if let name = parseFormationHeader(line) {
+                existing.insert(name.lowercased())
+            }
+        }
+
+        var addedNames: [String] = []
+        var addedBlocks: [String] = []
+        var curName: String? = nil
+        var curLines: [String] = []
+
+        for line in normMod.components(separatedBy: "\n") {
+            if curName == nil {
+                if let name = parseFormationHeader(line), !existing.contains(name.lowercased()) {
+                    curName = name
+                    curLines = [line]
+                }
+            } else {
+                curLines.append(line)
+                if isFormationEnd(line) {
+                    if let name = curName {
+                        existing.insert(name.lowercased())
+                        addedNames.append(name)
+                        addedBlocks.append(curLines.joined(separator: eol))
+                    }
+                    curName = nil
+                    curLines = []
+                }
+            }
+        }
+
+        guard !addedBlocks.isEmpty else {
+            return (overrideText, [])
+        }
+
+        var out = overrideText
+        if !out.hasSuffix("\n") {
+            out += eol
+        }
+        out += eol + "; [ironcrown-feral] preserved mod formations" + eol
+        out += addedBlocks.joined(separator: eol + eol) + eol
+        return (out, addedNames)
+    }
+
+    /// Preserves mod-specific `<faction_ai_label name="...">...</faction_ai_label>` blocks (e.g.
+    /// SSHIP's `difficult`, `islam`, `mongols`) that are missing from Ironcrown's campaign AI XML
+    /// override so `descr_strat.txt` ai_label assignments keep working.
+    static func mergeMissingCampaignAILabels(
+        overrideText: String,
+        modText: String
+    ) -> (text: String, addedLabels: [String]) {
+        func commentRanges(in text: String) -> [Range<String.Index>] {
+            var ranges: [Range<String.Index>] = []
+            var pos = text.startIndex
+            while let start = text.range(of: "<!--", range: pos..<text.endIndex) {
+                if let end = text.range(of: "-->", range: start.upperBound..<text.endIndex) {
+                    ranges.append(start.lowerBound..<end.upperBound)
+                    pos = end.upperBound
+                } else {
+                    ranges.append(start.lowerBound..<text.endIndex)
+                    break
+                }
+            }
+            return ranges
+        }
+
+        func isInside(_ idx: String.Index, ranges: [Range<String.Index>]) -> Bool {
+            for r in ranges where r.contains(idx) { return true }
+            return false
+        }
+
+        func extractActiveLabelBlocks(in text: String) -> [(name: String, block: String)] {
+            let comments = commentRanges(in: text)
+            guard let openRe = try? NSRegularExpression(
+                pattern: #"<faction_ai_label\b[^>]*\bname\s*=\s*"([^"]+)"[^>]*>"#,
+                options: [.caseInsensitive]
+            ) else {
+                return []
+            }
+            let ns = text as NSString
+            let matches = openRe.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            var result: [(String, String)] = []
+            for m in matches {
+                guard let fullRange = Range(m.range, in: text),
+                      let nameRange = Range(m.range(at: 1), in: text) else { continue }
+                if isInside(fullRange.lowerBound, ranges: comments) { continue }
+                var searchPos = fullRange.upperBound
+                var closeRange: Range<String.Index>? = nil
+                while let c = text.range(of: "</faction_ai_label>", options: .caseInsensitive, range: searchPos..<text.endIndex) {
+                    if !isInside(c.lowerBound, ranges: comments) {
+                        closeRange = c
+                        break
+                    }
+                    searchPos = c.upperBound
+                }
+                guard let closeRange else { continue }
+                let name = String(text[nameRange])
+                let block = String(text[fullRange.lowerBound..<closeRange.upperBound])
+                result.append((name, block))
+            }
+            return result
+        }
+
+        let overrideComments = commentRanges(in: overrideText)
+        var rootCloseRange: Range<String.Index>? = nil
+        var scanPos = overrideText.startIndex
+        while let r = overrideText.range(of: "</root>", options: .caseInsensitive, range: scanPos..<overrideText.endIndex) {
+            if !isInside(r.lowerBound, ranges: overrideComments) {
+                rootCloseRange = r
+            }
+            scanPos = r.upperBound
+        }
+        guard let rootCloseRange else {
+            return (overrideText, [])
+        }
+
+        var existing = Set(extractActiveLabelBlocks(in: overrideText).map { $0.name.lowercased() })
+        var addedLabels: [String] = []
+        var addedBlocks: [String] = []
+        for entry in extractActiveLabelBlocks(in: modText) {
+            let key = entry.name.lowercased()
+            if !existing.contains(key) {
+                existing.insert(key)
+                addedLabels.append(entry.name)
+                addedBlocks.append(entry.block)
+            }
+        }
+
+        guard !addedBlocks.isEmpty else {
+            return (overrideText, [])
+        }
+
+        let eol = overrideText.contains("\r\n") ? "\r\n" : "\n"
+        let insertion = eol
+            + "<!-- [ironcrown-feral] preserved mod faction_ai_label entries -->" + eol
+            + addedBlocks.joined(separator: eol + eol) + eol + eol
+        var out = overrideText
+        out.insert(contentsOf: insertion, at: rootCloseRange.lowerBound)
+        return (out, addedLabels)
     }
 
     private static func seedSavesIfNeeded(from modDir: URL, into savesDir: URL) throws {

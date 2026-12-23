@@ -39,6 +39,8 @@ struct M2exModeTests {
         expect(s.displayMode == .feralDefault, "fresh displayMode must default to .feralDefault")
         expect(s.skipIntroMovies == false, "fresh skipIntroMovies must default to false")
         expect(s.unitHealthBars == false, "fresh unitHealthBars must default to false")
+        expect(s.noHeavyFog == false, "fresh noHeavyFog must default to false")
+        expect(s.unitKillCounts == false, "fresh unitKillCounts must default to false")
         expect(s.showFpsOverlay == false, "fresh showFpsOverlay must default to false")
         expect(s.fpsLimit == .off, "fresh fpsLimit must default to .off")
         expect(s.hasSeenFeralMigrationNotice == false, "fresh hasSeenFeralMigrationNotice must default to false")
@@ -85,7 +87,8 @@ struct M2exModeTests {
         for m2exKey in [
             "MFMTW_EXTENDED_LIMITS", "MFMTW_EXTENDED_REGIONS", "MFMTW_EXTENDED_FACTIONS",
             "MFMTW_FIX_PIKEMEN", "MFMTW_FIX_TWO_HANDERS", "MFMTW_FIX_GUNPOWDER",
-            "MFMTW_IMPROVED_CAMERA", "MFMTW_CAMPAIGN_ROTATE_CAMERA",
+            "MFMTW_IMPROVED_CAMERA", "MFMTW_NO_CAMERA_TILT", "MFMTW_UNLOCK_ALL_FACTIONS",
+            "MFMTW_CAMPAIGN_ROTATE_CAMERA",
             "MFMTW_IMPROVED_CAMPAIGN_AI", "MFMTW_IMPROVED_BATTLE_AI",
             "MFMTW_UNIVERSAL_ARMOUR", "MFMTW_POP_ON_DISBAND", "MFMTW_EASY_NIGHTFIGHT",
             "MFMTW_BATTLE_SPEED_12X", "MFMTW_CMD_DRAG", "MFMTW_DRAG_ROTATE_OPTION"
@@ -104,6 +107,11 @@ struct M2exModeTests {
         expect(p3.extenderEnvironment["MFMTW_M2EX_MODE"] == "1", "state 3 must set MFMTW_M2EX_MODE=1")
         expect(p3.extenderEnvironment["MFMTW_COMPAT_MODE"] == "extended", "state 3 must set extended compat")
         expect(p3.extenderEnvironment["MFMTW_FIX_PIKEMEN"] == "1", "state 3 must enable pike fix")
+        expect(p3.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "1", "state 3 must enable no camera tilt under M2EX Mode")
+        expect(p3.extenderEnvironment["MFMTW_UNLOCK_ALL_FACTIONS"] == "1", "state 3 must unlock factions for base game under M2EX Mode")
+        let p3Mod = EffectiveLaunchPlan.resolve(s3.makeLaunchInput(hasActiveMod: true, modCompatibility: nil))
+        expect(p3Mod.extenderEnvironment["MFMTW_UNLOCK_ALL_FACTIONS"] == "0", "state 3 must NOT unlock factions when launching a mod")
+        expect(p3Mod.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "1", "state 3 must keep no camera tilt for mods under M2EX Mode")
         expect(p3.extenderEnvironment["MFMTW_POP_ON_DISBAND"] == "0", "state 3 must default MFMTW_POP_ON_DISBAND to 0 for Windows M2EX parity")
         expect(p3.extenderEnvironment["MFMTW_EASY_NIGHTFIGHT"] == "0", "state 3 must default MFMTW_EASY_NIGHTFIGHT to 0 for Windows M2EX parity")
         expect(p3.extenderEnvironment["MFMTW_BATTLE_SPEED_12X"] == "1", "state 3 must absorb 12x speed into M2EX Mode")
@@ -230,7 +238,8 @@ struct M2exModeTests {
         let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         for key in [
             "MFMTW_FIX_PIKEMEN", "MFMTW_FIX_TWO_HANDERS", "MFMTW_FIX_GUNPOWDER",
-            "MFMTW_IMPROVED_CAMERA", "MFMTW_CAMPAIGN_ROTATE_CAMERA",
+            "MFMTW_IMPROVED_CAMERA", "MFMTW_NO_CAMERA_TILT", "MFMTW_UNLOCK_ALL_FACTIONS",
+            "MFMTW_CAMPAIGN_ROTATE_CAMERA",
             "MFMTW_IMPROVED_CAMPAIGN_AI", "MFMTW_IMPROVED_BATTLE_AI",
             "MFMTW_BATTLE_SPEED_12X", "MFMTW_CMD_DRAG"
         ] {
@@ -256,13 +265,16 @@ struct M2exModeTests {
 
     private static func testRestoredFeatures() {
         expect(!LauncherSettings().groupArmyCards && !LauncherSettings().reshapeGroups
-            && !LauncherSettings().disableAdoptionOffers && !LauncherSettings().showSessionTimer,
+            && !LauncherSettings().disableAdoptionOffers && !LauncherSettings().showSessionTimer
+            && !LauncherSettings().noHeavyFog && !LauncherSettings().unitKillCounts,
             "all must default to off")
         let cases: [(WritableKeyPath<LauncherSettings, Bool>, IroncrownExtra, String, String)] = [
             (\.groupArmyCards, .groupArmyCards, "groupArmyCards", "MFMTW_GROUP_ARMY_CARDS"),
             (\.reshapeGroups, .reshapeGroups, "reshapeGroups", "MFMTW_RESHAPE_GROUPS"),
             (\.disableAdoptionOffers, .disableAdoptionOffers, "disableAdoptionOffers", "MFMTW_NO_ADOPTION_OFFERS"),
             (\.showSessionTimer, .showSessionTimer, "showSessionTimer", "MFMTW_SESSION_TIMER"),
+            (\.noHeavyFog, .noHeavyFog, "noHeavyFog", "MFMTW_NO_HEAVY_FOG"),
+            (\.unitKillCounts, .unitKillCounts, "unitKillCounts", "MFMTW_UNIT_KILL_COUNTS"),
         ]
         for (path, extra, key, env) in cases {
             // Settings file written by the 0.4.1 app.

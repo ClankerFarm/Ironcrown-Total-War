@@ -43,6 +43,7 @@ struct Phase2TranslatorTests {
         try testPostStageDataIntegritySanitization(in: tmp)
         try testMapRwmPreservationAndAIContentDigest(in: tmp)
         try testCompatibleMapRwmAndOverlayFactionTgaDimensions(in: tmp)
+        try testModAIOverrideMergeAndMoviesXml(in: tmp)
 
         print("phase2_translator_test: all assertions passed")
 
@@ -1686,5 +1687,109 @@ struct Phase2TranslatorTests {
         expect(!fm.fileExists(atPath: stagedCampA.appendingPathComponent("map_england.tga").path), "stale 384x275 base-only map_england.tga must be dropped")
         expect(fm.fileExists(atPath: stagedCampA.appendingPathComponent("map_spain.tga").path), "matching 768x768 base-only map_spain.tga must be preserved")
         expect(fm.fileExists(atPath: stagedCampA.appendingPathComponent("map_regions.tga").path), "431x300 terrain map_regions.tga must be preserved")
+    }
+
+    private static func testModAIOverrideMergeAndMoviesXml(in tmp: URL) throws {
+        let fm = FileManager.default
+        let root = tmp.appendingPathComponent("ai-override-merge", isDirectory: true)
+        let modDir = root.appendingPathComponent("CustomAIMod", isDirectory: true)
+        let aiDir = root.appendingPathComponent("ai-src", isDirectory: true)
+        let stagedRoot = root.appendingPathComponent("staged", isDirectory: true)
+        let savesRoot = root.appendingPathComponent("saves", isDirectory: true)
+        try fm.createDirectory(at: modDir.appendingPathComponent("data"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: aiDir, withIntermediateDirectories: true)
+
+        try "[features]\nmod = mods/CustomAIMod\n".write(
+            to: modDir.appendingPathComponent("CustomAIMod.cfg"), atomically: true, encoding: .utf8
+        )
+
+        let overrideFormText = """
+        begin_formation ai_triple_missiles_in_front
+            attack
+            ai_priority 1.2
+        end_formation
+        """
+        let modFormText = """
+        ; begin_formation commented_out_ignored
+        begin_formation ai_triple_missiles_in_front
+            attack
+            ai_priority 1.0
+        end_formation
+
+        begin_formation ai_infantry_on_flanks
+            attack
+            defend
+            ai_priority 1.0
+        end_formation
+        """
+        let overrideCampXML = """
+        <?xml version="1.0"?>
+        <root>
+        <!-- <faction_ai_label name="islam">doc comment must be ignored</faction_ai_label> -->
+            <faction_ai_label name="default">
+                <invasion_decisions/>
+            </faction_ai_label>
+        </root>
+        """
+        let modCampXML = """
+        <?xml version="1.0"?>
+        <root>
+            <faction_ai_label name="default">
+                <invasion_decisions><mod_default/></invasion_decisions>
+            </faction_ai_label>
+            <faction_ai_label name="islam">
+                <invasion_decisions><islam_rules/></invasion_decisions>
+            </faction_ai_label>
+            <faction_ai_label name="mongols">
+                <invasion_decisions><mongol_rules/></invasion_decisions>
+            </faction_ai_label>
+        </root>
+        """
+        let brokenMoviesXML = """
+        <?xml version="1.0"?>
+        <root>
+            <movie name="event/test.bik"/>
+        """
+
+        let overrideFormURL = aiDir.appendingPathComponent("descr_formations_ai_improved.txt")
+        let overrideCampURL = aiDir.appendingPathComponent("descr_campaign_ai_db_ex.xml")
+        try overrideFormText.write(to: overrideFormURL, atomically: true, encoding: .utf8)
+        try overrideCampXML.write(to: overrideCampURL, atomically: true, encoding: .utf8)
+        try modFormText.write(to: modDir.appendingPathComponent("data/descr_formations_ai.txt"), atomically: true, encoding: .utf8)
+        try modCampXML.write(to: modDir.appendingPathComponent("data/descr_campaign_ai_db.xml"), atomically: true, encoding: .utf8)
+        try brokenMoviesXML.write(to: modDir.appendingPathComponent("data/descr_movies_tracks.xml"), atomically: true, encoding: .utf8)
+
+        let res = try FeralModStager.stageMod(
+            modDir: modDir,
+            cfgFileName: "CustomAIMod.cfg",
+            updateDir: nil,
+            stageKey: "CustomAIMod",
+            saveSlotKey: "CustomAIMod",
+            skipIntroMovies: true,
+            unlimitedReinforcements: false,
+            campaignAIXML: overrideCampURL,
+            formationsAITxt: overrideFormURL,
+            pathfindingTxt: nil,
+            stagedModsRoot: stagedRoot,
+            savesRoot: savesRoot
+        )
+
+        expect(res.appliedCampaignAI && res.appliedBattleAI, "AI overrides must still report applied")
+
+        let stagedForm = try String(contentsOf: res.stageDir.appendingPathComponent("data/descr_formations_ai.txt"), encoding: .utf8)
+        expect(stagedForm.contains("ai_priority 1.2"), "override's ai_triple_missiles_in_front must win")
+        expect(!stagedForm.contains("commented_out_ignored"), "commented formation header must not be merged")
+        expect(stagedForm.contains("begin_formation ai_infantry_on_flanks"), "mod-unique formation ai_infantry_on_flanks must be preserved")
+
+        let stagedCamp = try String(contentsOf: res.stageDir.appendingPathComponent("data/descr_campaign_ai_db.xml"), encoding: .utf8)
+        expect(!stagedCamp.contains("<mod_default/>"), "override's default faction_ai_label must win")
+        expect(stagedCamp.contains("<islam_rules/>"), "mod-unique faction_ai_label islam must be preserved")
+        expect(stagedCamp.contains("<mongol_rules/>"), "mod-unique faction_ai_label mongols must be preserved")
+        let islamIdx = stagedCamp.range(of: "<islam_rules/>")!.lowerBound
+        let rootCloseIdx = stagedCamp.range(of: "</root>")!.lowerBound
+        expect(islamIdx < rootCloseIdx, "merged faction_ai_label blocks must appear before </root>")
+
+        let stagedMovies = try String(contentsOf: res.stageDir.appendingPathComponent("data/descr_movies_tracks.xml"), encoding: .utf8)
+        expect(stagedMovies.contains("</root>"), "missing </root> in descr_movies_tracks.xml must be repaired")
     }
 }

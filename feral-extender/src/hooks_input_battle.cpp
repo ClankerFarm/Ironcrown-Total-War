@@ -2132,6 +2132,22 @@ bool IsBattleMenuReadyForDrag() {
          g_battle_cursor_on_field.load(std::memory_order_relaxed);
 }
 
+bool GetBattleCursorGroundPos(float out_xyz[3]) {
+  if (!out_xyz) return false;
+  void* menu = g_active_battle_menu.load(std::memory_order_relaxed);
+  if (!menu) return false;
+  const auto* m = static_cast<const char*>(menu);
+  if (*reinterpret_cast<const uint8_t*>(m + 0x354) == 0u) return false;
+  const float x = *reinterpret_cast<const float*>(m + 0x358);
+  const float y = *reinterpret_cast<const float*>(m + 0x35C);
+  const float z = *reinterpret_cast<const float*>(m + 0x360);
+  if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+  out_xyz[0] = x;
+  out_xyz[1] = y;
+  out_xyz[2] = z;
+  return true;
+}
+
 HookStats InstallInputBattleHooks() {
   HookStats stats{};
   auto record = [&](bool ok) {

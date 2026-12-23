@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <string>
+#include <strings.h>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "unit_group_relocs.h"
 
@@ -265,6 +268,219 @@ void ApplyIntroSoundPatches(HookStats* stats) {
                        "IntroSamples_find"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// 6. Battle formation template lookups. Mods with custom battle AI (e.g. SSHIP, The Elder Scrolls)
+// reference custom formation names in config_ai_battle.xml (like ai_infantry_on_flanks), or custom
+// purpose/unit-count combinations. The stock lookup routines return nullptr on a miss, and nearly
+// every caller (8/9 for find-by-name, 7/8 for find-by-index, all 20+ for find-by-purpose) passes
+// the result straight into ApplyFormation (0x100415280) or FormationGetId (0x100781010) without a
+// null check -> SIGSEGV at 0x10. Guard all four entry points and fall back cleanly.
+// ---------------------------------------------------------------------------------------------
+struct FormationHashedName {
+  const char* str;
+  uint32_t hash;
+};
+
+struct FormationListNode {
+  void* tmpl;
+  FormationListNode* prev;
+  FormationListNode* next;
+};
+
+struct FormationListDb {
+  FormationListNode* head;
+  FormationListNode* tail;
+  uint32_t count;
+};
+
+constexpr uint64_t kFormationDbPlayerVa = 0x103a9ddc0ULL;
+constexpr uint64_t kFormationDbAiVa = 0x103a9ddd8ULL;
+
+using FindBestFormationFn = void* (*)(const FormationListDb*, void*, uint32_t);
+using ApplyFormationFn = uint8_t (*)(void*, void*, uint32_t);
+
+FindBestFormationFn g_orig_find_best_formation = nullptr;
+ApplyFormationFn g_orig_apply_formation = nullptr;
+
+std::mutex g_formation_log_mu;
+std::unordered_set<std::string> g_formation_logged_keys;
+
+const char* FormationDbLabel(const FormationListDb* db) {
+  const auto addr = reinterpret_cast<uintptr_t>(db);
+  if (addr == GameAddr(kFormationDbAiVa)) return "ai";
+  if (addr == GameAddr(kFormationDbPlayerVa)) return "player";
+  return "other";
+}
+
+const char* FormationTemplateName(const void* tmpl) {
+  if (!tmpl) return "<null>";
+  const auto* name = reinterpret_cast<const FormationHashedName*>(tmpl);
+  return (name->str && name->str[0] != '\0') ? name->str : "<unnamed>";
+}
+
+void* FallbackFormationInDb(const FormationListDb* db) {
+  if (!db || !db->head || db->count == 0u) return nullptr;
+  const bool is_ai_db = (reinterpret_cast<uintptr_t>(db) == GameAddr(kFormationDbAiVa));
+  void* first_valid = nullptr;
+  const FormationListNode* node = db->head;
+  for (uint32_t i = 0; i < db->count && node != nullptr; ++i, node = node->next) {
+    if (!node->tmpl) continue;
+    if (!first_valid) first_valid = node->tmpl;
+    if (is_ai_db) {
+      const auto* name = reinterpret_cast<const FormationHashedName*>(node->tmpl);
+      if (name->str && strcasecmp(name->str, "ai_triple_missiles_in_front") == 0) {
+        return node->tmpl;
+      }
+    }
+  }
+  return first_valid;
+}
+
+bool ShouldLogFormationFallbackOnce(const std::string& key) {
+  std::lock_guard<std::mutex> lock(g_formation_log_mu);
+  return g_formation_logged_keys.insert(key).second;
+}
+
+void* HookedFindFormationByName(const FormationListDb* db, const FormationHashedName* needle) {
+  if (!db || !db->head || db->count == 0u) return nullptr;
+
+  const char* want = (needle && needle->str && needle->str[0] != '\0') ? needle->str : nullptr;
+  if (want) {
+    // 1. Exact match (matching stock hash + byte comparison).
+    const FormationListNode* node = db->head;
+    for (uint32_t i = 0; i < db->count && node != nullptr; ++i, node = node->next) {
+      void* tmpl = node->tmpl;
+      if (!tmpl) continue;
+      const auto* entry = reinterpret_cast<const FormationHashedName*>(tmpl);
+      if (entry->str && entry->str[0] != '\0' && entry->hash == needle->hash &&
+          std::strcmp(entry->str, want) == 0) {
+        return tmpl;
+      }
+    }
+    // 2. Case-insensitive fallback for mod config casing mismatches.
+    node = db->head;
+    for (uint32_t i = 0; i < db->count && node != nullptr; ++i, node = node->next) {
+      void* tmpl = node->tmpl;
+      if (!tmpl) continue;
+      const auto* entry = reinterpret_cast<const FormationHashedName*>(tmpl);
+      if (entry->str && entry->str[0] != '\0' && strcasecmp(entry->str, want) == 0) {
+        return tmpl;
+      }
+    }
+  }
+
+  void* fallback = FallbackFormationInDb(db);
+  const char* db_label = FormationDbLabel(db);
+  std::string key = std::string("name:") + db_label + ":" + (want ? want : "<null>");
+  if (ShouldLogFormationFallbackOnce(key)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] missing formation '%s' in %s db; falling back to '%s'\n",
+                 want ? want : "<null>", db_label, FormationTemplateName(fallback));
+  }
+  return fallback;
+}
+
+void* HookedFindFormationByIndex(const FormationListDb* db, uint32_t idx) {
+  if (!db || !db->head) return nullptr;
+  const FormationListNode* node = db->head;
+  uint32_t count = 0u;
+  while (node != nullptr) {
+    if (count == idx) {
+      return node->tmpl ? node->tmpl : FallbackFormationInDb(db);
+    }
+    node = node->next;
+    ++count;
+  }
+
+  void* fallback = FallbackFormationInDb(db);
+  const char* db_label = FormationDbLabel(db);
+  std::string key = std::string("idx:") + db_label + ":" + std::to_string(idx);
+  if (ShouldLogFormationFallbackOnce(key)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] out-of-range formation index %u (count=%u) in %s db; "
+                 "falling back to '%s'\n",
+                 idx, count, db_label, FormationTemplateName(fallback));
+  }
+  return fallback;
+}
+
+void* HookedFindBestFormationByPurpose(const FormationListDb* db, void* group,
+                                       uint32_t purpose_flags) {
+  if (!g_orig_find_best_formation) return FallbackFormationInDb(db);
+  void* res = g_orig_find_best_formation(db, group, purpose_flags);
+  if (res) return res;
+
+  if (purpose_flags != 0u) {
+    res = g_orig_find_best_formation(db, group, 0u);
+    if (res) {
+      const char* db_label = FormationDbLabel(db);
+      std::string key = std::string("purpose-relax:") + db_label + ":" + std::to_string(purpose_flags);
+      if (ShouldLogFormationFallbackOnce(key)) {
+        std::fprintf(stderr,
+                     "[ironcrown-feral][safety] no formation matched purpose=0x%x in %s db; "
+                     "relaxed to '%s'\n",
+                     purpose_flags, db_label, FormationTemplateName(res));
+      }
+      return res;
+    }
+  }
+
+  void* fallback = FallbackFormationInDb(db);
+  const char* db_label = FormationDbLabel(db);
+  std::string key = std::string("purpose:") + db_label + ":" + std::to_string(purpose_flags);
+  if (ShouldLogFormationFallbackOnce(key)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] no formation matched purpose=0x%x in %s db; "
+                 "falling back to '%s'\n",
+                 purpose_flags, db_label, FormationTemplateName(fallback));
+  }
+  return fallback;
+}
+
+uint8_t HookedApplyFormation(void* group, void* tmpl, uint32_t force) {
+  if (!group || !tmpl || !g_orig_apply_formation) {
+    if (ShouldLogFormationFallbackOnce("apply:null")) {
+      std::fprintf(stderr, "[ironcrown-feral][safety] blocked null formation template in ApplyFormation\n");
+    }
+    return 0u;
+  }
+  return g_orig_apply_formation(group, tmpl, force);
+}
+
+void ApplyFormationSafetyPatches(HookStats* stats) {
+  Recorder record{stats};
+
+  static constexpr uint8_t kPreFindByName[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x8b, 0x4f, 0x10, 0x85, 0xc9,
+      0x74, 0x64, 0x48, 0x8b, 0x16, 0x48, 0x85, 0xd2};
+  record(InstallDetour(0x100781870ULL, 17, kPreFindByName,
+                       sizeof(kPreFindByName), reinterpret_cast<void*>(&HookedFindFormationByName),
+                       nullptr, "FormationDb_find_by_name"));
+
+  static constexpr uint8_t kPreFindByIndex[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x0f, 0x31, 0xc0,
+      0x48, 0x85, 0xc9, 0x74, 0x7a, 0x48, 0x89, 0xca};
+  record(InstallDetour(0x1007818f0ULL, 17, kPreFindByIndex,
+                       sizeof(kPreFindByIndex), reinterpret_cast<void*>(&HookedFindFormationByIndex),
+                       nullptr, "FormationDb_find_by_index"));
+
+  static constexpr uint8_t kPreFindBest[20] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+      0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
+  record(InstallDetour(0x100781990ULL, 20, kPreFindBest, sizeof(kPreFindBest),
+                       reinterpret_cast<void*>(&HookedFindBestFormationByPurpose),
+                       reinterpret_cast<void**>(&g_orig_find_best_formation),
+                       "FormationDb_find_by_purpose"));
+
+  static constexpr uint8_t kPreApplyFormation[16] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+      0x53, 0x50, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb};
+  record(InstallDetour(0x100415280ULL, 16, kPreApplyFormation,
+                       sizeof(kPreApplyFormation), reinterpret_cast<void*>(&HookedApplyFormation),
+                       reinterpret_cast<void**>(&g_orig_apply_formation),
+                       "Formation_apply"));
+}
+
 // Checks every site of a group before writing any of them: a half-moved table would be worse than
 // the stock one.
 template <typename Apply>
@@ -314,6 +530,7 @@ HookStats InstallEngineSafetyHooks() {
   ApplyAllOrNothing(&stats, "unit-group bounds 160 -> 2048", ApplyUnitGroupPatches);
   ApplyAllOrNothing(&stats, "sound event pack counts", ApplySoundPackPatches);
   ApplyAllOrNothing(&stats, "campaign intro samples", ApplyIntroSoundPatches);
+  ApplyAllOrNothing(&stats, "formation template lookup guards", ApplyFormationSafetyPatches);
 
   std::fprintf(stderr, "[ironcrown-feral][safety] engine overflow fixes: installed=%d failed=%d\n",
                stats.installed, stats.failed);

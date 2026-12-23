@@ -513,7 +513,7 @@ struct IroncrownView: View {
                                 "Gives you a pre-battle deployment phase to arrange formations, even when ambushed or surprise-attacked.",
                                 isOn: $vm.settings.alwaysAllowDeployment)
                         feature("Tactical zoom (N key)",
-                                "Press N in battle to zoom in close and hide the HUD without moving the camera. Moving with WASD or arrow keys returns to normal.",
+                                "Press N in battle to zoom in toward your cursor and hide the HUD. Press N again or move the camera to return to normal.",
                                 isOn: $vm.settings.tacticalZoom)
                         feature("Free battle camera",
                                 "Removes wall, gate, and building camera collisions so your camera can move freely anywhere.",
@@ -527,6 +527,12 @@ struct IroncrownView: View {
                         feature("Remove reinforcement limit",
                                 "Allows all reinforcing armies to enter the battlefield at once.",
                                 isOn: $vm.settings.unlimitedReinforcements)
+                        feature("Skip heavy fog in battles",
+                                "Replaces dense fog with other weather for the season and climate. Rain, snow, and light mist stay unchanged.",
+                                isOn: $vm.settings.noHeavyFog)
+                        feature("Unit kill and prisoner counts",
+                                "Shows live kills and captured prisoners on battle unit cards.",
+                                isOn: $vm.settings.unitKillCounts)
                     }
 
                     section("Camera and Controls") {

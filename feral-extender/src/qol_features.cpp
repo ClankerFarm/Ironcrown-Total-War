@@ -134,6 +134,8 @@ void InitFromEnv() {
   if (const char* v = std::getenv("MFMTW_HEALTH_BARS")) {
     g_cfg.health_bars = (*v == '1' || *v == 'y' || *v == 'Y' || *v == 't' || *v == 'T');
   }
+  g_cfg.unit_kill_counts = EnvFlag("MFMTW_UNIT_KILL_COUNTS");
+  g_cfg.no_heavy_fog = EnvFlag("MFMTW_NO_HEAVY_FOG");
   g_cfg.owned_territory_vision = EnvFlag("MFMTW_OWNED_TERRITORY_VISION");
   g_cfg.group_army_cards = EnvFlag("MFMTW_GROUP_ARMY_CARDS");
   g_cfg.reshape_groups = EnvFlag("MFMTW_RESHAPE_GROUPS");
@@ -177,6 +179,8 @@ void InitFromEnv() {
     g_cfg.fix_two_handers = false;
     g_cfg.fix_gunpowder = false;
     g_cfg.improved_camera = false;
+    g_cfg.no_camera_tilt = false;
+    g_cfg.unlock_all_factions = false;
     g_cfg.campaign_rotate_camera = false;
     g_cfg.improved_campaign_ai = false;
     g_cfg.improved_battle_ai = false;
@@ -205,6 +209,8 @@ void InitFromEnv() {
     g_cfg.fix_two_handers = EnvFlagDefault("MFMTW_FIX_TWO_HANDERS", true);
     g_cfg.fix_gunpowder = EnvFlagDefault("MFMTW_FIX_GUNPOWDER", true);
     g_cfg.improved_camera = EnvFlagDefault("MFMTW_IMPROVED_CAMERA", true);
+    g_cfg.no_camera_tilt = EnvFlagDefault("MFMTW_NO_CAMERA_TILT", true);
+    g_cfg.unlock_all_factions = EnvFlagDefault("MFMTW_UNLOCK_ALL_FACTIONS", false);
     g_cfg.campaign_rotate_camera = EnvFlagDefault("MFMTW_CAMPAIGN_ROTATE_CAMERA", true);
     g_cfg.improved_campaign_ai = EnvFlagDefault("MFMTW_IMPROVED_CAMPAIGN_AI", true);
     g_cfg.improved_battle_ai = EnvFlagDefault("MFMTW_IMPROVED_BATTLE_AI", true);
@@ -252,7 +258,7 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s no_heavy_fog=%s kill_counts=%s no_cam_tilt=%s unlock_factions=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
@@ -264,7 +270,11 @@ void InitFromEnv() {
                g_cfg.battle_ai_control ? "on" : "off",
                g_cfg.skip_intro_movies ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off",
-               g_cfg.no_adoption_offers ? "on" : "off");
+               g_cfg.no_adoption_offers ? "on" : "off",
+               g_cfg.no_heavy_fog ? "on" : "off",
+               g_cfg.unit_kill_counts ? "on" : "off",
+               g_cfg.no_camera_tilt ? "on" : "off",
+               g_cfg.unlock_all_factions ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
                g_cfg.clear_formation_markers ? "on" : "off",
@@ -1150,6 +1160,69 @@ void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float heig
   if (!(horiz_dist >= 0.05f)) return;
   const float max_look_y = eye[1] - horiz_dist * 0.08f;
   if (look[1] > max_look_y) look[1] = max_look_y;
+}
+
+namespace {
+// Constant downward viewing slope tan(30 deg) for No Camera Tilt.
+constexpr float kNoTiltTanPitch = 0.57735027f;
+}  // namespace
+
+bool ComputeBattleRtsNoTiltEyeXz(const float orig_eye[3], const float look[3], float height,
+                                 float out_eye_xz[2]) {
+  if (!orig_eye || !look || !out_eye_xz || !std::isfinite(height)) return false;
+  const float dx = look[0] - orig_eye[0];
+  const float dz = look[2] - orig_eye[2];
+  const float orig_d = std::hypot(dx, dz);
+  if (!(orig_d >= 0.05f) || !std::isfinite(orig_d)) return false;
+  const float ux = dx / orig_d;
+  const float uz = dz / orig_d;
+  const float clamped_h = std::max(0.1f, height);
+  const float target_d = std::max(1.0f, clamped_h / kNoTiltTanPitch);
+  out_eye_xz[0] = look[0] - ux * target_d;
+  out_eye_xz[1] = look[2] - uz * target_d;
+  return std::isfinite(out_eye_xz[0]) && std::isfinite(out_eye_xz[1]);
+}
+
+void ApplyBattleRtsNoTiltLookY(const float eye[3], float look[3]) {
+  if (!eye || !look) return;
+  const float dx = look[0] - eye[0];
+  const float dz = look[2] - eye[2];
+  const float d = std::hypot(dx, dz);
+  if (!(d >= 0.05f) || !std::isfinite(d) || !std::isfinite(eye[1])) return;
+  look[1] = eye[1] - d * kNoTiltTanPitch;
+}
+
+bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],
+                                   float out_aim[3]) {
+  if (!base_target || !cursor_xyz || !out_aim) return false;
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(base_target[i]) || !std::isfinite(cursor_xyz[i])) return false;
+  }
+  const float dx = cursor_xyz[0] - base_target[0];
+  const float dz = cursor_xyz[2] - base_target[2];
+  const float dist = std::hypot(dx, dz);
+  constexpr float kMaxPanDist = 600.0f;
+  if (!std::isfinite(dist) || dist > 2000.0f) return false;
+  if (dist > kMaxPanDist) {
+    const float scale = kMaxPanDist / dist;
+    out_aim[0] = base_target[0] + dx * scale;
+    out_aim[1] = cursor_xyz[1];
+    out_aim[2] = base_target[2] + dz * scale;
+  } else {
+    out_aim[0] = cursor_xyz[0];
+    out_aim[1] = cursor_xyz[1];
+    out_aim[2] = cursor_xyz[2];
+  }
+  return true;
+}
+
+bool IsHeavyFogWeatherName(const char* name) {
+  if (!name || !*name) return false;
+  const std::string lower = ToLower(name);
+  if (lower.find("fog") == std::string::npos) return false;
+  return lower.find("heavy") != std::string::npos ||
+         lower.find("dense") != std::string::npos ||
+         lower.find("thick") != std::string::npos;
 }
 
 bool IsBlockedShortcutAction(const char* action) {
