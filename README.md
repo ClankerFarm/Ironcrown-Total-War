@@ -2,8 +2,6 @@
 
 **Ironcrown** is a macOS launcher and runtime extension library for **Feral Interactive's native macOS version of *Medieval II: Total War***. It makes large Windows total-conversion mods playable on macOS, extends built-in engine limits, fixes common mod crashes, and adds modern quality-of-life features — all without touching your original game or mod folders.
 
-> **Release `0.4.1` — Full Release.** Built on Feral Interactive's native macOS engine, with the viewport shrinking/resizing fix, missile unit ammo bars, and universal keyboard input rescue.
-
 ## Upgrading from `0.3.3` or Earlier?
 
 Starting with **`0.4.0`**, Ironcrown is built directly on **Feral Interactive's native macOS version** of *Medieval II: Total War*. This migration was a necessary step: targeting Feral's native macOS engine provides significantly better stability, performance, and mod compatibility on Apple silicon while letting Ironcrown focus on extending engine limits, resolving mod crashes, and adding new gameplay features.
@@ -25,12 +23,12 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.4.1-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.4.2-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
 
-Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders on disk are never modified — when the extender is enabled, Ironcrown applies lightweight in-memory runtime patches at launch (including the fix for the known viewport-shrinking issue).
+Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders on disk are never modified — Ironcrown applies its runtime patches in memory at launch.
 
 ## M2EX Mode
 
@@ -39,7 +37,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files.
 - **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, and expanded mod configuration support.
-- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown launches the unmodified base game with no runtime extension loaded.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown changes only two things in the running game: the 10-byte picture size fix, and five timed checks in Feral's engine that could otherwise quit or crash a long session. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
 
 ## Features
 
@@ -50,23 +48,31 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Base Game & Mod Switcher:** Switch freely between the Base Game and any installed mod from the **Play** tab.
 
 ### Campaign & Gameplay Extras
-- **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
+- **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn, without counting toward your army's 20-unit limit ([docs/garrisons.md](docs/garrisons.md)).
 - **No Fog of War in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
+- **Group Army Cards:** Sorts your army's unit cards: faction leader, heir, other generals by unit strength, then matching troops together, with melee infantry before ranged infantry and cavalry.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
 - **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
 - **Universal Armour Upgrades** & **Population on Disband** support.
 
 ### Battle, Camera & Controls
 - **Unit Health & Ammo Bars:** Optional unit health bars in battle, plus a half-thickness blue ammo bar above the health bar for missile units.
-- **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) if macOS input delivery stalls.
+- **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) and the battle pause key (`P`) if macOS input delivery stalls.
 - **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
-- **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly.
+- **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly. Over a spot where a unit does not fit, the formation slides to the nearest one that does.
+- **Battle AI Control (`⌘ Command` + `U`):** Optional toggle that hands your whole army to the battle AI so you can watch, and takes it back.
+- **Mute (`⌥ Option` + `M`):** Turns the game's sound off and on when Ironcrown's runtime features are active.
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
+- **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
-- **Clear Formation Markers**, **Disable Battle Cutscenes**, and **Unlimited Battlefield Reinforcements**.
+- **Tactical Zoom (`N`)**, **Free Battle Camera**, and **Hide Battle HUD (`K`)** toggles.
+- **Always Allow Battle Deployment:** Gives you a deployment phase even when you are ambushed.
+- **Steady Destination Markers:** Hold `Space` to see where your units are going. Markers follow new orders while you hold it.
+- **Skip Battle Cutscenes** and **Remove Reinforcement Limit**.
 
 ### Display, Performance & Diagnostics
 - **Display Mode & Frame Rate Limit:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable an optional on-screen FPS counter.
+- **Keep Picture at Full Size:** Stops Feral's engine from shrinking the game picture inside its window. On by default in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
 - **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
 - **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).

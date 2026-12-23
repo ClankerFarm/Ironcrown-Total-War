@@ -134,10 +134,17 @@ void InitFromEnv() {
     g_cfg.health_bars = (*v == '1' || *v == 'y' || *v == 'Y' || *v == 't' || *v == 'T');
   }
   g_cfg.owned_territory_vision = EnvFlag("MFMTW_OWNED_TERRITORY_VISION");
+  g_cfg.group_army_cards = EnvFlag("MFMTW_GROUP_ARMY_CARDS");
+  g_cfg.reshape_groups = EnvFlag("MFMTW_RESHAPE_GROUPS");
   g_cfg.run_by_default = EnvFlag("MFMTW_RUN_DEFAULT");
   g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
   g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
+  g_cfg.always_allow_deployment = EnvFlag("MFMTW_ALWAYS_ALLOW_DEPLOYMENT");
+  g_cfg.tactical_zoom = EnvFlag("MFMTW_TACTICAL_ZOOM");
+  g_cfg.free_battle_camera = EnvFlag("MFMTW_FREE_BATTLE_CAMERA");
+  g_cfg.hide_battle_hud = EnvFlag("MFMTW_HIDE_BATTLE_HUD");
+  g_cfg.battle_ai_control = EnvFlag("MFMTW_BATTLE_AI_CONTROL");
   g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
   g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
@@ -154,6 +161,8 @@ void InitFromEnv() {
     g_cfg.replenish_all = scope && std::strcmp(scope, "all") == 0;
   }
   g_cfg.windowed = EnvFlag("MFMTW_WINDOWED");
+  g_cfg.viewport_fix = EnvFlagDefault("MFMTW_VIEWPORT_FIX", true);
+  g_cfg.viewport_only = EnvFlag("MFMTW_VIEWPORT_ONLY");
   g_cfg.diagnostic_log = EnvFlag("MFMTW_DIAGNOSTIC_LOG");
 
   if (!g_cfg.m2ex_mode) {
@@ -241,11 +250,16 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s skip_intro=%s unlimited_men=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
                g_cfg.no_event_cutscenes ? "on" : "off",
+               g_cfg.always_allow_deployment ? "on" : "off",
+               g_cfg.tactical_zoom ? "on" : "off",
+               g_cfg.free_battle_camera ? "on" : "off",
+               g_cfg.hide_battle_hud ? "on" : "off",
+               g_cfg.battle_ai_control ? "on" : "off",
                g_cfg.skip_intro_movies ? "on" : "off",
                g_cfg.unlimited_men ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
@@ -481,7 +495,7 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
         if (state.battle_drag_mode == FormationDragMode::Translate &&
             (state.rotate_mod_down(option_rotates) ||
              (option_rotates ? ev.mod_alt : ev.mod_ctrl))) {
-          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel);
+          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel) + ev.motion_frac;
         }
       }
       if (state.strat_mmb_down) {
@@ -510,6 +524,65 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       break;
   }
   return false;
+}
+
+bool IsDragReleaseLost(bool left_button_down, uint64_t now_ms, uint64_t last_drag_event_ms,
+                       uint64_t* up_since_ms) {
+  if (left_button_down) {
+    *up_since_ms = 0;
+    return false;
+  }
+  if (*up_since_ms == 0) *up_since_ms = now_ms;
+  return now_ms >= *up_since_ms + kDragReleaseLostMs &&
+         now_ms >= last_drag_event_ms + kDragReleaseLostMs;
+}
+
+const char* DragStallName(DragStall s) {
+  switch (s) {
+    case DragStall::NoGround: return "no ground under pointer";
+    case DragStall::PickNotFollowing: return "engine ground position not following pointer";
+    case DragStall::PlacementRejected: return "formation does not fit here, held at the nearest spot that does";
+    case DragStall::RotateModifier: return "rotate modifier held, position locked";
+    case DragStall::None: break;
+  }
+  return "none";
+}
+
+DragStall DragStallDetector::Update(const DragStallSample& s) {
+  DragStall cause = DragStall::None;
+  if (s.position_locked) {
+    cause = DragStall::RotateModifier;
+  } else if (!s.ground_hit) {
+    cause = DragStall::NoGround;
+  } else if (!s.accepted) {
+    cause = DragStall::PlacementRejected;
+  } else if (current_ == DragStall::None || current_ == DragStall::PickNotFollowing) {
+    // A healthy drag moves the ground position; one that stays put is only a stall if the
+    // pointer keeps moving.
+    if (std::fabs(s.ground_x - since_.ground_x) < 0.01f &&
+        std::fabs(s.ground_z - since_.ground_z) < 0.01f)
+      cause = DragStall::PickNotFollowing;
+  }
+  if (cause != current_) {
+    current_ = cause;
+    since_ = s;
+    return DragStall::None;
+  }
+  if (cause == DragStall::None) {
+    since_ = s;
+    return DragStall::None;
+  }
+  const bool moved = std::abs(s.pointer_x - since_.pointer_x) >= kDragStallPointerPx ||
+                     std::abs(s.pointer_y - since_.pointer_y) >= kDragStallPointerPx;
+  if (!moved) {
+    since_.now_ms = s.now_ms;  // The clock runs only once the pointer has left the spot.
+    return DragStall::None;
+  }
+  if (s.now_ms < since_.now_ms + kDragStallMs ||
+      (last_report_ms_ != 0 && s.now_ms < last_report_ms_ + kDragStallLogMs))
+    return DragStall::None;
+  last_report_ms_ = s.now_ms;
+  return cause;
 }
 
 float ExtendedBattleSpeedRequest(float requested, float current, bool paused) {
@@ -815,7 +888,14 @@ void LoadFactionNames(const std::string& install_dir, const std::vector<std::str
   std::fprintf(stderr, "qol: no descr_sm_factions.txt found; *_all diplomacy commands disabled\n");
 }
 
+int32_t ClientPixel(int32_t v, int32_t src, int32_t dst) {
+  if (src <= 0 || dst < 1 || dst > 32767) return v;
+  const double scaled = std::floor(static_cast<double>(v) * dst / src);
+  return static_cast<int32_t>(std::clamp(scaled, -32768.0, 32767.0));
+}
+
 void ClickRescue::NoteCocoa(const ClickEdge& edge) {
+  ClearHover();
   ButtonQueue& q = queues_[edge.button == ClickButton::Right ? 1 : 0];
   if (q.pending.size() >= kMaxPending) q.pending.erase(q.pending.begin());
   q.pending.push_back(edge);
@@ -865,12 +945,149 @@ void ClickRescue::Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver) {
   }
 }
 
+void ClickRescue::NoteHover(const ClickEdge& edge) {
+  if (!has_hover_) hover_since_ms_ = edge.t_ms;
+  has_hover_ = true;
+  hover_ = edge;
+}
+
+void ClickRescue::ClearHover() {
+  has_hover_ = false;
+  last_hover_ms_ = 0;
+}
+
+bool ClickRescue::TakeHover(uint64_t now_ms, ClickEdge* out) {
+  if (!out || !has_hover_ || pending() > 0 || now_ms < hover_since_ms_) return false;
+  const bool fresh = now_ms <= hover_.t_ms + kHoverMaxAgeMs;
+  if (fresh && now_ms - hover_since_ms_ <= kHoverSettleMs &&
+      (last_hover_ms_ == 0 || now_ms > last_hover_ms_ + kHoverRepeatMs)) {
+    return false;  // The real mouse move may still arrive.
+  }
+  has_hover_ = false;
+  if (!fresh) {
+    last_hover_ms_ = 0;
+    return false;
+  }
+  *out = hover_;
+  last_hover_ms_ = now_ms;
+  return true;
+}
+
+void ClickRescue::CancelPendingPresses() {
+  ClearHover();
+  for (ButtonQueue& q : queues_) {
+    const auto first_press = std::find_if(q.pending.begin(), q.pending.end(),
+                                          [](const ClickEdge& e) { return e.down; });
+    q.pending.erase(first_press, q.pending.end());
+  }
+}
+
 void ClickRescue::Reset() {
+  ClearHover();
   for (ButtonQueue& q : queues_) {
     q.pending.clear();
     q.suppress_down = q.suppress_up = 0;
     q.suppress_until = 0;
   }
+}
+
+bool PauseKeyRescue::OnCoreKeyDown(uint64_t now_ms) {
+  if (pending_ms_ != 0) {
+    pending_ms_ = 0;
+    return true;
+  }
+  const uint64_t until = suppress_until_ms_;
+  suppress_until_ms_ = 0;
+  return now_ms >= until;
+}
+
+bool PauseKeyRescue::Tick(uint64_t now_ms, uint64_t* late_ms) {
+  if (pending_ms_ == 0 || now_ms < pending_ms_ + kDelayMs) return false;
+  const uint64_t age = now_ms - pending_ms_;
+  pending_ms_ = 0;
+  if (age > kMaxAgeMs) return false;
+  suppress_until_ms_ = now_ms + kSuppressMs;
+  if (late_ms) *late_ms = age;
+  return true;
+}
+
+bool WindowResizeGuard::ShouldSuppress(Size current, Size next, double now_s, bool eligible) {
+  if (!eligible) {
+    Reset();
+    return false;
+  }
+  if (current == next) return false;
+  const bool shrink = next.w < current.w && next.h < current.h;
+  const Size large = shrink ? current : next;
+  const Size small = shrink ? next : current;
+  // Only a jump of at least 10 % in both dimensions between two usable sizes counts.
+  if (small.w < 320 || small.h < 200 || small.w * 1.1 > large.w || small.h * 1.1 > large.h) {
+    Reset();
+    return false;
+  }
+  const bool same_pair = large_ == large && small_ == small;
+  if (same_pair && shrink && suppress_until_s_ > now_s) return true;
+  const bool alternates = shrink != ((steps_ & 1) != 0);
+  if (same_pair && now_s - since_s_ < kLoopSeconds && alternates) {
+    if (++steps_ < kLoopSteps) return false;
+    suppress_until_s_ = now_s + kSuppressSeconds;
+    steps_ = 0;
+    return true;
+  }
+  Reset();
+  if (shrink) {
+    large_ = large;
+    small_ = small;
+    since_s_ = now_s;
+    steps_ = 1;
+  }
+  return false;
+}
+
+bool StuckFrameStateGuard::Update(int state, bool left_button_down, bool in_live_resize,
+                                  double now_s) {
+  if (state != last_state_) {
+    last_state_ = state;
+    stale_since_s_ = 0.0;
+  }
+  const bool stale =
+      !left_button_down && (state == kFrameStateLiveDrag ||
+                            (state == kFrameStateLiveResize && !in_live_resize));
+  if (!stale) {
+    stale_since_s_ = 0.0;
+    return false;
+  }
+  if (stale_since_s_ == 0.0) stale_since_s_ = now_s;
+  if (now_s - stale_since_s_ < kStuckSeconds) return false;
+  stale_since_s_ = 0.0;
+  return true;
+}
+
+bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previous) {
+  constexpr size_t kPausedOffset = 0x50;
+  constexpr size_t kPlayerPausedOffset = 0x1104c;
+  constexpr size_t kPlayerPtrOffset = 0x11058;
+  constexpr size_t kPlayerStride = 0x20;
+  constexpr size_t kPlayerCountOffset = 0x11420;
+  constexpr uint32_t kMaxPlayers = 32;
+  if (!battle || !player) return false;
+  auto* b = static_cast<uint8_t*>(battle);
+  uint32_t count = 0;
+  std::memcpy(&count, b + kPlayerCountOffset, sizeof(count));
+  if (count == 0 || count > kMaxPlayers) return false;
+  bool found = false;
+  bool any_paused = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const void* entry = nullptr;
+    std::memcpy(&entry, b + kPlayerPtrOffset + i * kPlayerStride, sizeof(entry));
+    found = found || entry == player;
+    any_paused = any_paused || b[kPlayerPausedOffset + i * kPlayerStride] != 0;
+  }
+  const uint8_t wanted = any_paused ? 1 : 0;
+  if (!found || b[kPausedOffset] == wanted) return false;
+  if (previous) *previous = b[kPausedOffset];
+  b[kPausedOffset] = wanted;
+  return true;
 }
 
 float ComputeRmbDragThresholdSq(float logical_px, float backing_scale) {
@@ -923,13 +1140,17 @@ void ComputeRotatedFormationFrontLeft(float anchor_x, float anchor_z,
 }
 
 void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float height) {
-  if (!eye || !look || !(height < 3.0f)) return;
+  if (!eye || !look || !(height == height)) return;
   const float dx = look[0] - eye[0];
   const float dz = look[2] - eye[2];
   const float horiz_dist = std::hypot(dx, dz);
   if (!(horiz_dist >= 0.05f)) return;
   const float max_look_y = eye[1] - horiz_dist * 0.08f;
   if (look[1] > max_look_y) look[1] = max_look_y;
+}
+
+bool IsBlockedShortcutAction(const char* action) {
+  return action && std::strcmp(action, "toggle_sound") == 0;
 }
 
 }  // namespace mfmtw::qol

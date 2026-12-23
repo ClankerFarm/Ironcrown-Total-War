@@ -50,15 +50,21 @@ clang++ -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c 
   -o "$STAGING/input_cocoa.o"
 clang++ -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
   -I "$REPO_ROOT/feral-extender/src" \
+  "$REPO_ROOT/feral-extender/src/window_cocoa.mm" \
+  -o "$STAGING/window_cocoa.o"
+clang++ -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I "$REPO_ROOT/feral-extender/src" \
   "$REPO_ROOT/feral-extender/src/fps_overlay.mm" \
   -o "$STAGING/fps_overlay.o"
 clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   -I "$REPO_ROOT/feral-extender/src" \
   "$STAGING/input_cocoa.o" \
+  "$STAGING/window_cocoa.o" \
   "$STAGING/fps_overlay.o" \
   "$REPO_ROOT/feral-extender/src/feral_extender_entry.cpp" \
   "$REPO_ROOT/feral-extender/src/hook_engine.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_input_battle.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_viewport.cpp" \
   "$REPO_ROOT/feral-extender/src/granny_anim_convert.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_granny_anim.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_camera_speed.cpp" \
@@ -67,6 +73,8 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/hooks_combat_fixes.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_battle_terrain.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_cas_fix.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_engine_safety.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_sound_watch.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_limits.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_regions.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_factions.cpp" \
@@ -90,6 +98,7 @@ swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
   -o "$STAGE_APP/Contents/MacOS/Ironcrown"
 chmod 755 "$STAGE_APP/Contents/MacOS/Ironcrown"
 
+"$REPO_ROOT/scripts/fetch-runtime-data.sh"
 echo "Bundling improved AI data overrides..."
 cp "$REPO_ROOT/data/descr_campaign_ai_db_ex.xml" "$STAGE_APP/Contents/Resources/data/"
 cp "$REPO_ROOT/data/descr_campaign_ai_db_improved.xml" "$STAGE_APP/Contents/Resources/data/"
@@ -121,6 +130,14 @@ python3 "$REPO_ROOT/scripts/generate-icon.py" \
   --style game \
   --out "$STAGE_APP/Contents/Resources/AppIcon.icns"
 
+# Which code this app was built from. verify-dmg.sh refuses to release an app whose record does not
+# match the checkout, or that was built with uncommitted changes.
+SOURCE_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [[ "$SOURCE_COMMIT" != unknown ]] && \
+   [[ -n "$(git -C "$REPO_ROOT" status --porcelain -- app feral-extender data scripts)" ]]; then
+  SOURCE_COMMIT="$SOURCE_COMMIT-modified"
+fi
+
 cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -145,7 +162,9 @@ cat > "$STAGE_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
+  <string>${VERSION%%-*}</string>
+  <key>IroncrownSourceCommit</key>
+  <string>${SOURCE_COMMIT}</string>
   <key>LSArchitecturePriority</key>
   <array><string>arm64</string></array>
   <key>LSMinimumSystemVersion</key>

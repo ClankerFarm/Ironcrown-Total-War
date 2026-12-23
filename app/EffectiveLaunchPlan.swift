@@ -4,10 +4,17 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case autoGarrisons
     case replenish
     case ownedTerritoryVision
+    case groupArmyCards
+    case reshapeGroups
     case unitHealthBars
     case runByDefault
     case clearFormationMarkers
     case disableBattleCutscenes
+    case alwaysAllowDeployment
+    case tacticalZoom
+    case freeBattleCamera
+    case hideBattleHud
+    case battleAiControl
     case unlimitedReinforcements
     case wasdCamera
     case expandedConsole
@@ -36,6 +43,7 @@ struct EffectiveLaunchInput: Equatable {
     var m2exMode: Bool
     /// Derived from `DisplayModeOption`: `nil` for Feral default, `true` for fullscreen, `false` for windowed.
     var overrideDisplayFullscreen: Bool?
+    var viewportFix: Bool
     var skipFeralLauncher: Bool
     var diagnosticLogging: Bool
     var extraArgs: String
@@ -45,11 +53,18 @@ struct EffectiveLaunchInput: Equatable {
     var replenish: ReplenishOption
     var replenishScope: GarrisonScopeOption
     var ownedTerritoryVision: Bool
+    var groupArmyCards: Bool
+    var reshapeGroups: Bool
     var unitHealthBars: Bool
     var runByDefault: Bool
     var dragRotateWithOption: Bool
     var clearFormationMarkers: Bool
     var disableBattleCutscenes: Bool
+    var alwaysAllowDeployment: Bool
+    var tacticalZoom: Bool
+    var freeBattleCamera: Bool
+    var hideBattleHud: Bool
+    var battleAiControl: Bool
     var unlimitedReinforcements: Bool
     var wasdCamera: Bool
     var expandedConsole: Bool
@@ -63,6 +78,7 @@ struct EffectiveLaunchInput: Equatable {
         hasActiveMod: Bool = false,
         m2exMode: Bool = false,
         overrideDisplayFullscreen: Bool? = nil,
+        viewportFix: Bool = true,
         skipFeralLauncher: Bool = true,
         diagnosticLogging: Bool = false,
         extraArgs: String = "",
@@ -72,11 +88,18 @@ struct EffectiveLaunchInput: Equatable {
         replenish: ReplenishOption = .normal,
         replenishScope: GarrisonScopeOption = .player,
         ownedTerritoryVision: Bool = false,
+        groupArmyCards: Bool = false,
+        reshapeGroups: Bool = false,
         unitHealthBars: Bool = false,
         runByDefault: Bool = false,
         dragRotateWithOption: Bool = false,
         clearFormationMarkers: Bool = false,
         disableBattleCutscenes: Bool = false,
+        alwaysAllowDeployment: Bool = false,
+        tacticalZoom: Bool = false,
+        freeBattleCamera: Bool = false,
+        hideBattleHud: Bool = false,
+        battleAiControl: Bool = false,
         unlimitedReinforcements: Bool = false,
         wasdCamera: Bool = false,
         expandedConsole: Bool = false,
@@ -89,6 +112,7 @@ struct EffectiveLaunchInput: Equatable {
         self.hasActiveMod = hasActiveMod
         self.m2exMode = m2exMode
         self.overrideDisplayFullscreen = overrideDisplayFullscreen
+        self.viewportFix = viewportFix
         self.skipFeralLauncher = skipFeralLauncher
         self.diagnosticLogging = diagnosticLogging
         self.extraArgs = extraArgs
@@ -98,11 +122,18 @@ struct EffectiveLaunchInput: Equatable {
         self.replenish = replenish
         self.replenishScope = replenishScope
         self.ownedTerritoryVision = ownedTerritoryVision
+        self.groupArmyCards = groupArmyCards
+        self.reshapeGroups = reshapeGroups
         self.unitHealthBars = unitHealthBars
         self.runByDefault = runByDefault
         self.dragRotateWithOption = dragRotateWithOption
         self.clearFormationMarkers = clearFormationMarkers
         self.disableBattleCutscenes = disableBattleCutscenes
+        self.alwaysAllowDeployment = alwaysAllowDeployment
+        self.tacticalZoom = tacticalZoom
+        self.freeBattleCamera = freeBattleCamera
+        self.hideBattleHud = hideBattleHud
+        self.battleAiControl = battleAiControl
         self.unlimitedReinforcements = unlimitedReinforcements
         self.wasdCamera = wasdCamera
         self.expandedConsole = expandedConsole
@@ -117,7 +148,11 @@ struct EffectiveLaunchPlan: Equatable {
     let resolvedMode: ResolvedLaunchMode
     let m2exMode: Bool
     let activeExtras: [IroncrownExtra]
+    /// The full extender (hooks, input, crash handler) is needed.
     let needsExtender: Bool
+    /// The picture-size fix is on. Without `needsExtender` the library loads in viewport-only
+    /// mode, where it applies that fix and nothing else.
+    let viewportFix: Bool
     let shouldApplyFeralPreferences: Bool
     let shouldClearStaleVFSOverride: Bool
     let shouldStageAIOverrides: Bool
@@ -133,18 +168,30 @@ struct EffectiveLaunchPlan: Equatable {
     let warnings: [String]
 
     var isStockBaseGame: Bool {
-        resolvedMode == .stockBaseGame && extenderEnvironment.isEmpty && !needsExtender
+        resolvedMode == .stockBaseGame && !needsExtender
     }
 
-    static func resolve(_ input: EffectiveLaunchInput) -> EffectiveLaunchPlan {
+    /// The extender library is injected, in full or viewport-only mode.
+    var loadsExtenderLibrary: Bool { needsExtender || viewportFix }
+
+    /// `savedFullscreen` is the window mode the game itself has stored. It only matters while the
+    /// launcher leaves the window mode alone, so the cursor hooks still match what the game will use.
+    static func resolve(_ input: EffectiveLaunchInput, savedFullscreen: Bool? = nil) -> EffectiveLaunchPlan {
         var extras: [IroncrownExtra] = []
         if input.autoGarrisons { extras.append(.autoGarrisons) }
         if input.replenishEnabled { extras.append(.replenish) }
         if input.ownedTerritoryVision { extras.append(.ownedTerritoryVision) }
+        if input.groupArmyCards { extras.append(.groupArmyCards) }
+        if input.reshapeGroups { extras.append(.reshapeGroups) }
         if input.unitHealthBars { extras.append(.unitHealthBars) }
         if input.runByDefault { extras.append(.runByDefault) }
         if input.clearFormationMarkers { extras.append(.clearFormationMarkers) }
         if input.disableBattleCutscenes { extras.append(.disableBattleCutscenes) }
+        if input.alwaysAllowDeployment { extras.append(.alwaysAllowDeployment) }
+        if input.tacticalZoom { extras.append(.tacticalZoom) }
+        if input.freeBattleCamera { extras.append(.freeBattleCamera) }
+        if input.hideBattleHud { extras.append(.hideBattleHud) }
+        if input.battleAiControl { extras.append(.battleAiControl) }
         if input.unlimitedReinforcements { extras.append(.unlimitedReinforcements) }
         if input.wasdCamera { extras.append(.wasdCamera) }
         if input.expandedConsole { extras.append(.expandedConsole) }
@@ -221,10 +268,17 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_REPLENISH"] = input.replenishEnabled ? String(input.replenish.rawValue) : "0"
             env["MFMTW_REPLENISH_SCOPE"] = input.replenishScope.rawValue
             env["MFMTW_OWNED_TERRITORY_VISION"] = input.ownedTerritoryVision ? "1" : "0"
+            env["MFMTW_GROUP_ARMY_CARDS"] = input.groupArmyCards ? "1" : "0"
+            env["MFMTW_RESHAPE_GROUPS"] = input.reshapeGroups ? "1" : "0"
             env["MFMTW_HEALTH_BARS"] = input.unitHealthBars ? "1" : "0"
             env["MFMTW_RUN_DEFAULT"] = input.runByDefault ? "1" : "0"
             env["MFMTW_CLEAR_FORMATION_MARKERS"] = input.clearFormationMarkers ? "1" : "0"
             env["MFMTW_NO_EVENT_CUTSCENES"] = input.disableBattleCutscenes ? "1" : "0"
+            env["MFMTW_ALWAYS_ALLOW_DEPLOYMENT"] = input.alwaysAllowDeployment ? "1" : "0"
+            env["MFMTW_TACTICAL_ZOOM"] = input.tacticalZoom ? "1" : "0"
+            env["MFMTW_FREE_BATTLE_CAMERA"] = input.freeBattleCamera ? "1" : "0"
+            env["MFMTW_HIDE_BATTLE_HUD"] = input.hideBattleHud ? "1" : "0"
+            env["MFMTW_BATTLE_AI_CONTROL"] = input.battleAiControl ? "1" : "0"
             env["MFMTW_UNLIMITED_MEN"] = input.unlimitedReinforcements ? "1" : "0"
             env["MFMTW_WASD"] = input.wasdCamera ? "1" : "0"
             env["MFMTW_EXPANDED_CONSOLE"] = input.expandedConsole ? "1" : "0"
@@ -232,12 +286,15 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FPS_OVERLAY"] = input.showFpsOverlay ? "1" : "0"
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
 
-            env["MFMTW_WINDOWED"] = input.overrideDisplayFullscreen == false ? "1" : "0"
+            env["MFMTW_VIEWPORT_FIX"] = input.viewportFix ? "1" : "0"
+            env["MFMTW_WINDOWED"] = (input.overrideDisplayFullscreen ?? savedFullscreen) == false ? "1" : "0"
 
             if input.diagnosticLogging {
                 env["MFMTW_DIAGNOSTIC_LOG"] = "1"
                 env["IRONCROWN_FERAL_LOG"] = "1"
             }
+        } else if input.viewportFix {
+            env["MFMTW_VIEWPORT_ONLY"] = "1"
         }
 
         var warnings: [String] = []
@@ -251,6 +308,7 @@ struct EffectiveLaunchPlan: Equatable {
             m2exMode: input.m2exMode,
             activeExtras: extras,
             needsExtender: needsExtender,
+            viewportFix: input.viewportFix,
             shouldApplyFeralPreferences: shouldApplyFeralPreferences,
             shouldClearStaleVFSOverride: shouldClearStaleVFSOverride,
             shouldStageAIOverrides: shouldStageAIOverrides,

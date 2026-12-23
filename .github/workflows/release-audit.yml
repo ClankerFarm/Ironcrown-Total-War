@@ -1,0 +1,35 @@
+name: release-audit
+# release.yml verifies the DMG it builds. This covers a release whose DMG was uploaded by hand: the
+# app inside must come from the tagged commit, and its extender must match that source.
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ github.event.release.tag_name || inputs.tag }}
+          persist-credentials: false
+
+      - name: Compare the published DMG with the tagged source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir download
+          gh release download "$TAG" --dir download --pattern "Ironcrown-${TAG}-arm64.dmg" --pattern SHA256SUMS.txt
+          (cd download && shasum -a 256 -c SHA256SUMS.txt)
+          ./scripts/verify-dmg.sh "download/Ironcrown-${TAG}-arm64.dmg" "${TAG#v}"

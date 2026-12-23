@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "feral_addresses.h"
+#include "formation_markers.h"
 #include "fps_overlay.h"
 #include "hook_engine.h"
 #include "input_cocoa.h"
@@ -39,6 +40,7 @@ constexpr uint8_t kVkDown = 0x28;
 constexpr uint8_t kVkA = 0x41;
 constexpr uint8_t kVkD = 0x44;
 constexpr uint8_t kVkE = 0x45;
+constexpr uint8_t kVkP = 0x50;
 constexpr uint8_t kVkQ = 0x51;
 constexpr uint8_t kVkS = 0x53;
 constexpr uint8_t kVkW = 0x57;
@@ -60,6 +62,7 @@ constexpr uint32_t kWmChar = 0x0102u;
 constexpr uint32_t kWmSysKeyDown = 0x0104u;
 constexpr uint32_t kWmSysKeyUp = 0x0105u;
 constexpr uint32_t kWmSysChar = 0x0106u;
+constexpr uint32_t kWmMouseMove = 0x0200u;
 constexpr uint32_t kWmLButtonDown = 0x0201u;
 constexpr uint32_t kWmLButtonUp = 0x0202u;
 constexpr uint32_t kWmLButtonDblClk = 0x0203u;
@@ -68,6 +71,11 @@ constexpr uint32_t kWmRButtonUp = 0x0205u;
 constexpr uint32_t kWmRButtonDblClk = 0x0206u;
 constexpr uint32_t kWmMButtonDown = 0x0207u;
 constexpr uint32_t kWmMButtonUp = 0x0208u;
+
+// Mouse message wParam flags.
+constexpr uint32_t kMkLButton = 0x0001u;
+constexpr uint32_t kMkRButton = 0x0002u;
+constexpr uint32_t kMkControl = 0x0008u;
 
 std::atomic<void*> g_active_battle_menu{nullptr};
 std::atomic<uint32_t> g_battle_selected_count{0};
@@ -84,6 +92,7 @@ using BattleMenuDtorFn = void (*)(void* menu);
 using BattleMenuUpdateDragFn = void (*)(void* menu);
 using BattleMenuOnLeftClickFn = uint8_t (*)(void* menu);
 using DrawDestGhostsFn = void (*)(void* highlight_display);
+using WaypointsKeyFn = void (*)(void* waypoints_display, const void* action);
 using EmitMarkerQuadFn = uint32_t (*)(void* highlight_display, void* vb_lock, uint32_t vert_idx,
                                       uint32_t* colour, const float* pos_xyz, uint16_t heading,
                                       float size, uint8_t on_terrain, int32_t flag);
@@ -101,6 +110,8 @@ BattleMenuDtorFn g_orig_battle_menu_dtor1 = nullptr;
 BattleMenuUpdateDragFn g_orig_update_drag = nullptr;
 BattleMenuOnLeftClickFn g_orig_on_left_click = nullptr;
 DrawDestGhostsFn g_orig_draw_dest_ghosts = nullptr;
+WaypointsKeyFn g_orig_show_waypoints = nullptr;
+WaypointsKeyFn g_orig_hide_waypoints = nullptr;
 EmitMarkerQuadFn g_orig_emit_marker_quad = nullptr;
 SetRenderStateFlagsFn g_orig_set_render_state_flags = nullptr;
 ApplyMouseAssociatedFn g_orig_apply_mouse_associated = nullptr;
@@ -123,7 +134,6 @@ struct BattleDragSession {
   bool just_finished = false;
   mfmtw::qol::FormationDragMode mode = mfmtw::qol::FormationDragMode::None;
   bool ghosts_active = false;
-  bool last_valid = false;
   uint16_t saved_angle_i16 = 0;
   uint16_t current_angle_i16 = 0;
   float rot_angle_accum = 0.0f;
@@ -135,9 +145,29 @@ struct BattleDragSession {
   void* rmb_tuned_menu = nullptr;
   std::vector<void*> cards;
   std::vector<RotatedUnitTarget> rotated_targets;
+  mfmtw::qol::DragStallDetector stall;
+  std::vector<void*> units;  // The units behind `cards`; stays comparable if a card dies.
+  uint32_t pointer_events_at_start = 0;
+  uint32_t ghost_changes = 0;
+  // Where the ghost was last drawn. The order goes here, never to a spot the engine refused.
+  bool shown = false;
+  mfmtw::qol::DragSpot shown_spot;
+  uint16_t shown_angle = 0;
+  int32_t shown_area_id = -1;
+  bool blocked = false;  // The formation does not fit under the pointer.
+  mfmtw::qol::DragSpot tried_spot;
+  uint16_t tried_angle = 0;
 };
 
 BattleDragSession g_drag_session{};
+
+// Latest pointer position of a formation drag, written by the Cocoa event handler.
+std::mutex g_drag_pointer_mu;
+mfmtw::qol::ClickEdge g_drag_pointer;  // Guarded by g_drag_pointer_mu, as are the two below.
+bool g_drag_pointer_pending = false;
+uint32_t g_drag_pointer_events = 0;
+
+uint64_t RescueNowMs();
 
 constexpr float kRadToAngleI16 = 10430.3779296875f;
 
@@ -145,10 +175,14 @@ void ResetBattleDragSession() {
   g_drag_session.active = false;
   g_drag_session.mode = mfmtw::qol::FormationDragMode::None;
   g_drag_session.ghosts_active = false;
-  g_drag_session.last_valid = false;
   g_drag_session.rot_angle_accum = 0.0f;
   g_drag_session.cards.clear();
   g_drag_session.rotated_targets.clear();
+  g_drag_session.stall.Reset();
+  g_drag_session.ghost_changes = 0;
+  g_drag_session.shown = false;
+  g_drag_session.blocked = false;
+  g_drag_session.units.clear();
   ClearCocoaBattleDragState();
 }
 
@@ -179,6 +213,21 @@ bool SelMgrIsRunning64(void* sel_mgr) {
     }
   }
   return false;
+}
+
+// Set while a rescued right click is delivered: Ctrl was down when it was made, but the player may
+// have let go since.
+thread_local bool g_rescued_walk_mod = false;
+
+// Run flag of a move order with "Units run by default" on.
+uint8_t ResolveRunByDefaultFlag(void* sel_mgr) {
+  if (!IsWalkModifierHeld() && !g_rescued_walk_mod) return 1u;
+  // The order only makes units run, never stop running, so a walk order for units that already
+  // run has to clear their run state first.
+  if (SelMgrIsRunning64(sel_mgr)) {
+    GameFn<void (*)(void*, uint8_t)>(addr::kFnSelMgrSetRunning)(sel_mgr, 0u);
+  }
+  return 0u;
 }
 
 std::vector<void*> CollectSelectedUnitCards() {
@@ -355,38 +404,80 @@ bool CheckDeploymentValid(float x, float z) {
   return GameFn<uint8_t (*)(void*, const float*)>(addr::kFnDeploymentZoneCheck)(battle_state, xyz) == 0;
 }
 
+// Moves the ghost to the pointer. The engine refuses the whole formation, leaving the ghost where it
+// was, when any one unit does not fit or the pointer is on a wall (area id > 0). In that case show
+// the closest spot that fits, so the ghost keeps following instead of freezing.
+void MoveFormationGhost(void* menu, float x, float z, int32_t area_id) {
+  auto& s = g_drag_session;
+  const uint16_t angle = s.current_angle_i16;
+  const mfmtw::qol::DragSpot target{x, z};
+  // The search costs up to a few dozen engine checks, so repeat it only for a real movement.
+  if (s.blocked && angle == s.tried_angle && std::hypot(x - s.tried_spot.x, z - s.tried_spot.z) < 1.0f) {
+    return;
+  }
+  s.tried_spot = target;
+  s.tried_angle = angle;
+  auto show = [&](const mfmtw::qol::DragSpot& p, int32_t area) {
+    if (!CheckDeploymentValid(p.x, p.z) || !UpdateMultiDragGhost(menu, p.x, p.z, angle, area, false)) {
+      return false;
+    }
+    s.shown = true;
+    s.shown_spot = p;
+    s.shown_angle = angle;
+    s.shown_area_id = area;
+    return true;
+  };
+  s.blocked = !show(target, area_id);
+  if (!s.blocked) return;
+  const mfmtw::qol::DragSpot from =
+      s.shown ? s.shown_spot : mfmtw::qol::DragSpot{s.centroid_x, s.centroid_z};
+  const int32_t ground = s.shown ? s.shown_area_id : (area_id > 0 ? -1 : area_id);
+  mfmtw::qol::DragSpot best;
+  if (mfmtw::qol::FindNearestDragSpot(
+          from, target, s.shown && s.shown_angle == angle, [&](const mfmtw::qol::DragSpot& p) { return show(p, ground); }, &best)) {
+    // The search may have ended on a refused spot; leave the ghost drawn on the chosen one.
+    if (s.shown_spot.x != best.x || s.shown_spot.z != best.z) show(best, ground);
+  }
+}
+
 void CommitBattleFormationOrder(bool shift_down) {
   void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr);
-  if (!sel_mgr || g_drag_session.cards.empty()) return;
+  if (!sel_mgr || g_drag_session.cards.empty()) {
+    mfmtw::qol::DiagLog("battle", "formation drag not committed: no dragged unit still selected");
+    return;
+  }
 
   if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
-    const bool deploy_valid = CheckDeploymentValid(g_drag_session.last_x, g_drag_session.last_z);
-    if (!g_drag_session.last_valid || !deploy_valid) return;
-
-    uint8_t run = SelMgrIsRunning64(sel_mgr) ? 1u : 0u;
-    if (mfmtw::qol::GetConfig().run_by_default) {
-      run = IsWalkModifierHeld() ? 0u : 1u;
+    const bool deploy_valid =
+        CheckDeploymentValid(g_drag_session.shown_spot.x, g_drag_session.shown_spot.z);
+    if (!g_drag_session.shown || !deploy_valid) {
+      mfmtw::qol::DiagLog("battle", "formation drag not committed: %s",
+                          deploy_valid ? "no accepted position was shown"
+                                       : "outside deployment zone");
+      return;
     }
 
-    if (g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
-        !g_drag_session.rotated_targets.empty()) {
+    uint8_t run = SelMgrIsRunning64(sel_mgr) ? 1u : 0u;
+    if (mfmtw::qol::GetConfig().run_by_default) run = ResolveRunByDefaultFlag(sel_mgr);
+
+    if (!g_drag_session.rotated_targets.empty()) {
       auto order_with_angle = GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint16_t,
                                               float, uint8_t)>(addr::kFnSingleOrderMoveWithAngle);
       for (const auto& t : g_drag_session.rotated_targets) {
         float xz[2] = {t.x, t.z};
         order_with_angle(static_cast<char*>(t.card) + 0x458, shift_down ? 1u : 0u, xz,
-                         g_drag_session.last_area_id, t.heading, t.width, run);
+                         g_drag_session.shown_area_id, t.heading, t.width, run);
       }
       mfmtw::qol::DiagLog("battle", "formation drag translate+rotate committed cards=%zu angle=%u",
                           g_drag_session.rotated_targets.size(),
                           static_cast<unsigned>(g_drag_session.current_angle_i16));
     } else {
-      float xz[2] = {g_drag_session.last_x, g_drag_session.last_z};
+      float xz[2] = {g_drag_session.shown_spot.x, g_drag_session.shown_spot.z};
       if (g_drag_session.cards.size() == 1) {
         GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint8_t)>(
             addr::kFnSingleOrderMoveKeepFacing)(
             static_cast<char*>(g_drag_session.cards[0]) + 0x458, shift_down ? 1u : 0u, xz,
-            g_drag_session.last_area_id, run);
+            g_drag_session.shown_area_id, run);
       } else {
         alignas(16) uint8_t temp_group[0xC0] = {};
         GameFn<void (*)(void*)>(addr::kFnTempGroupCtor)(temp_group);
@@ -398,33 +489,316 @@ void CommitBattleFormationOrder(bool shift_down) {
         GameFn<void (*)(void*)>(addr::kFnTempGroupFinalize)(temp_group);
         GameFn<void (*)(void*, uint8_t, const float*, int32_t, uint8_t)>(
             addr::kFnOrderMoveKeepForm)(temp_group, shift_down ? 1u : 0u, xz,
-                                        g_drag_session.last_area_id, run);
+                                        g_drag_session.shown_area_id, run);
         GameFn<void (*)(void*)>(addr::kFnTempGroupDtor)(temp_group);
       }
       mfmtw::qol::DiagLog("battle", "formation drag translate committed cards=%zu",
                           g_drag_session.cards.size());
     }
   } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate) {
-    uint16_t angle = g_drag_session.current_angle_i16;
+    if (!g_drag_session.shown) {
+      mfmtw::qol::DiagLog("battle", "formation drag not committed: no rotation was shown");
+      return;
+    }
+    uint16_t angle = g_drag_session.shown_angle;
     GameFn<void (*)(void*, const uint16_t*)>(addr::kFnOrderRotateInPlace)(sel_mgr, &angle);
     mfmtw::qol::DiagLog("battle", "formation drag rotate committed cards=%zu angle=%u",
                         g_drag_session.cards.size(), static_cast<unsigned>(angle));
   }
 }
 
+using BattleHudRenderFn = void (*)(void*);
+BattleHudRenderFn g_orig_battle_hud_render = nullptr;
+BattleHudRenderFn g_orig_minimal_hud_render = nullptr;
+BattleHudRenderFn g_orig_ui_mgr_render = nullptr;
+
+using BattleMenuGetBottomHudCropFn = int32_t (*)(void*);
+BattleMenuGetBottomHudCropFn g_orig_get_bottom_hud_crop = nullptr;
+
+using GtaUpdatePlansFn = void (*)(uint8_t*);
+GtaUpdatePlansFn g_orig_gta_update_plans = nullptr;
+
+bool g_player_ai_control_active = false;
+std::vector<void*> g_ai_toggled_units;
+std::vector<void*> g_ai_toggled_gtas;
+uint32_t g_ai_sweep_frames = 0;
+
+void HookedBattleHudRender(void* hud) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return;
+  g_orig_battle_hud_render(hud);
+}
+
+void HookedMinimalHudRender(void* hud) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return;
+  g_orig_minimal_hud_render(hud);
+}
+
+int32_t HookedBattleMenuGetBottomHudCrop(void* menu) {
+  if (IsBattleHudHidden() && IsBattleCameraActive()) return 0;
+  return g_orig_get_bottom_hud_crop(menu);
+}
+
+// The drag-select box is one of the panels a hidden HUD skips, so draw that single widget here.
+void DrawSelectionBoxWhileHudHidden() {
+  auto* menu = static_cast<uint8_t*>(g_active_battle_menu.load(std::memory_order_relaxed));
+  if (!menu) return;
+  uint8_t* box = menu + addr::kBattleMenuSelectionBoxOffset;
+  if (*reinterpret_cast<const uint64_t*>(box) != GameAddr(addr::kVtSelectionBox)) return;
+  if ((box[0x3bu] & 0x08u) == 0u || (box[0x3cu] & 0x01u) == 0u) return;  // No drag running.
+
+  GameFn<void (*)(uint32_t)>(addr::kFnUiSetSrgbWrite)(0u);
+  if (GameFn<uint8_t (*)()>(addr::kFnUiBatchBegin)() == 0u) return;
+  GameFn<void (*)(void*)>(addr::kFnSelectionBoxRender)(box);
+  GameFn<void (*)()>(addr::kFnUiBatchFlush)();
+  GameFn<void (*)()>(addr::kFnUiBatchEnd)();
+}
+
+void HookedUiManagerRender(void* ui_mgr) {
+  if (ui_mgr && IsBattleHudHidden() && IsBattleCameraActive()) {
+    auto* b = static_cast<uint8_t*>(ui_mgr);
+    auto* mode = reinterpret_cast<int32_t*>(b + 0x74u);
+    const int32_t saved_mode = *mode;
+    const uint8_t saved_c8 = b[0xc8u];
+    const uint8_t saved_c9 = b[0xc9u];
+    if (saved_mode == 2) DrawSelectionBoxWhileHudHidden();
+    if (saved_mode == 2) *mode = 1;  // Skip all HUD/top-bar/tooltip panels while keeping cleanup epilogue.
+    b[0xc8u] = 0u;                   // Suppress cinema black letterbox bars.
+    b[0xc9u] = 0u;
+    g_orig_ui_mgr_render(ui_mgr);
+    *mode = saved_mode;
+    b[0xc8u] = saved_c8;
+    b[0xc9u] = saved_c9;
+    return;
+  }
+  g_orig_ui_mgr_render(ui_mgr);
+}
+
+void HookedGtaUpdatePlans(uint8_t* gta) {
+  if (gta && g_player_ai_control_active &&
+      std::find(g_ai_toggled_gtas.begin(), g_ai_toggled_gtas.end(), static_cast<void*>(gta)) !=
+          g_ai_toggled_gtas.end()) {
+    auto* obj = reinterpret_cast<uint32_t*>(gta + 0x0cu);
+    const bool is_attacker = (gta[0x860u] != 0u);
+    if (is_attacker) {
+      if (*obj == 7u || *obj == 1u || *obj == 4u || *obj == 6u) {
+        void* battlefield = *GamePtr<void*>(addr::kBattlefieldObjectPtr);
+        const bool is_siege =
+            battlefield != nullptr &&
+            GameFn<void* (*)(void*)>(addr::kFnBattleGetSettlement)(battlefield) != nullptr;
+        const uint32_t forced = is_siege ? 8u : 2u;
+        mfmtw::qol::DiagLog("battle", "AI control attacker objective %u -> %u", *obj, forced);
+        *obj = forced;
+      }
+    } else {
+      if (*obj == 7u || *obj == 4u || *obj == 6u) {
+        mfmtw::qol::DiagLog("battle", "AI control defender objective %u -> 1", *obj);
+        *obj = 1u;
+      }
+    }
+  }
+  g_orig_gta_update_plans(gta);
+}
+
+void ResetBattleAiControlState() {
+  g_player_ai_control_active = false;
+  g_ai_toggled_units.clear();
+  g_ai_toggled_gtas.clear();
+  g_ai_sweep_frames = 0;
+  (void)ConsumeBattleAiControlToggle();
+}
+
+struct AiControlStats {
+  uint32_t alliances = 0;
+  uint32_t no_gta = 0;
+  uint32_t armies = 0;
+  uint32_t player_armies = 0;
+  uint32_t ai_ally_armies = 0;
+  uint32_t bad_armies = 0;
+  uint32_t units = 0;
+  uint32_t flipped = 0;
+  uint32_t already_ai = 0;
+  uint32_t inactive = 0;
+};
+
+// target_on hands every player-controlled unit to its alliance's AI; otherwise it returns exactly
+// the units handed over earlier. Offsets follow ARMY's own AI takeover code at 0x100bc7b70.
+AiControlStats ApplyBattleAiControl(uint8_t* battle, bool target_on) {
+  AiControlStats st;
+  const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(battle + 0x1101cu);
+  st.alliances = num_alliances < 8u ? num_alliances : 8u;
+
+  auto is_active = GameFn<uint8_t (*)(void*)>(addr::kFnUnitIsActive);
+  auto is_routing = GameFn<uint8_t (*)(void*)>(addr::kFnUnitIsRoutingOrWithdrawing);
+  auto reset_ai_state = GameFn<void (*)(void*)>(addr::kFnUnitResetAiOrderState);
+  auto gta_update_units = GameFn<void (*)(void*)>(addr::kFnGtaUpdateUnits);
+
+  for (uint32_t a = 0u; a < st.alliances; ++a) {
+    uint8_t* alliance = battle + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+    void* gta = *reinterpret_cast<void**>(alliance + 0x70u);
+    if (!gta) {
+      ++st.no_gta;
+      continue;
+    }
+
+    const uint32_t n_primary = *reinterpret_cast<const uint32_t*>(alliance + 0x2080u);
+    const uint32_t n_reinf = *reinterpret_cast<const uint32_t*>(alliance + 0x21b0u);
+    const uint32_t total = (n_primary + n_reinf < 64u) ? (n_primary + n_reinf) : 64u;
+    bool touched_alliance = false;
+
+    for (uint32_t j = 0u; j < total; ++j) {
+      uint8_t* entry = alliance + 0x80u + static_cast<size_t>(j) * 0x80u;
+      void* army = *reinterpret_cast<void**>(entry + 0x08u);
+      if (!army) continue;
+      ++st.armies;
+      auto* army_bytes = static_cast<uint8_t*>(army);
+      void* faction = *reinterpret_cast<void**>(army_bytes + 0x70u);
+      if (!faction || *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(faction) + 0x1a0u) == 0u) {
+        continue;  // Player faction only.
+      }
+      ++st.player_armies;
+      // A reinforcement army the game itself runs by AI (same test as 0x10013a060). entry+0x1d is
+      // NOT that: add_army sets it from ARMY status 0x100bc7f50, and a normal player army has it.
+      if (target_on && entry[0x14u] != 0u && *reinterpret_cast<const uint32_t*>(entry + 0x18u) == 1u) {
+        ++st.ai_ally_armies;
+        continue;
+      }
+
+      void** units = *reinterpret_cast<void***>(army_bytes + 0x80u);
+      const uint32_t unit_count = *reinterpret_cast<const uint32_t*>(army_bytes + 0x8cu);
+      if (!units || unit_count == 0u || unit_count > 64u) {
+        ++st.bad_armies;
+        continue;
+      }
+
+      for (uint32_t u = 0u; u < unit_count; ++u) {
+        void* unit = units[u];
+        if (!unit) continue;
+        ++st.units;
+        auto* ai_flag = reinterpret_cast<int32_t*>(static_cast<uint8_t*>(unit) + 0x50u);
+        const auto known = std::find(g_ai_toggled_units.begin(), g_ai_toggled_units.end(), unit);
+        if (target_on) {
+          if (*ai_flag != 0) {
+            ++st.already_ai;
+            continue;
+          }
+          if (!is_active(unit) || is_routing(unit)) {
+            ++st.inactive;
+            continue;
+          }
+          *ai_flag = 1;
+          if (known == g_ai_toggled_units.end()) g_ai_toggled_units.push_back(unit);
+        } else {
+          // Routing units are returned too, so they are not left with the AI after rallying.
+          if (known == g_ai_toggled_units.end() || *ai_flag != 1) continue;
+          *ai_flag = 0;
+        }
+        reset_ai_state(unit);
+        ++st.flipped;
+        touched_alliance = true;
+      }
+    }
+
+    if (touched_alliance) {
+      if (target_on) {
+        if (std::find(g_ai_toggled_gtas.begin(), g_ai_toggled_gtas.end(), gta) ==
+            g_ai_toggled_gtas.end()) {
+          g_ai_toggled_gtas.push_back(gta);
+        }
+        static_cast<uint8_t*>(gta)[0x862u] = 1u;  // Trigger immediate replan on next GTA::Update.
+      }
+      gta_update_units(gta);
+    }
+  }
+  return st;
+}
+
+void LogBattleAiControl(const char* result, uint32_t phase, const AiControlStats& st) {
+  std::fprintf(stderr,
+               "[ironcrown-feral][ai] %s: phase=%u alliances=%u no_gta=%u armies=%u player=%u "
+               "ai_ally=%u bad_army=%u units=%u flipped=%u already_ai=%u inactive=%u\n",
+               result, phase, st.alliances, st.no_gta, st.armies, st.player_armies,
+               st.ai_ally_armies, st.bad_armies, st.units, st.flipped, st.already_ai, st.inactive);
+}
+
+void TickBattleAiControlToggle() {
+  if (!mfmtw::qol::GetConfig().battle_ai_control) return;
+  const bool pressed = ConsumeBattleAiControlToggle();
+  if (!pressed && !g_player_ai_control_active) return;
+
+  uint8_t* battle = *GamePtr<uint8_t*>(addr::kBattleStatePtr);
+  if (!battle) {
+    if (pressed) std::fprintf(stderr, "[ironcrown-feral][ai] Command+U refused: no battle\n");
+    return;
+  }
+  const uint32_t phase = *reinterpret_cast<const uint32_t*>(battle);
+  if (phase != 5u) {  // Active battle phase only.
+    if (pressed) {
+      std::fprintf(stderr, "[ironcrown-feral][ai] Command+U refused: phase=%u, battle not running (%s)\n",
+                   phase, phase < 5u ? "press again after deployment" : "battle has ended");
+    }
+    if (phase < 5u) ResetBattleAiControlState();  // A new battle never inherits AI control.
+    return;
+  }
+
+  if (!pressed) {
+    // Reinforcements deploy, and routed units rally, as player-controlled: hand them over too.
+    if (++g_ai_sweep_frames < 60u) return;
+    g_ai_sweep_frames = 0;
+    const AiControlStats st = ApplyBattleAiControl(battle, true);
+    if (st.flipped > 0u) LogBattleAiControl("AI control took over more units", phase, st);
+    return;
+  }
+
+  const bool target_on = !g_player_ai_control_active;
+  if (target_on) {
+    g_ai_toggled_units.clear();
+    g_ai_toggled_gtas.clear();
+  }
+  g_ai_sweep_frames = 0;
+  const AiControlStats st = ApplyBattleAiControl(battle, target_on);
+  if (target_on && st.flipped == 0u) {
+    LogBattleAiControl("Command+U refused, no unit to hand over", phase, st);
+    return;
+  }
+
+  g_player_ai_control_active = target_on;
+  if (target_on) {
+    if (void* sel_mgr = *GamePtr<void*>(addr::kUiManagerPtr)) {
+      GameFn<void (*)(void*, uint32_t)>(addr::kFnSelMgrDeselect)(sel_mgr, 1u);
+    }
+    // Command is the drag key too, so a drag may be running.
+    ClearMultiGhosts(g_active_battle_menu.load(std::memory_order_relaxed));
+    ResetBattleDragSession();
+  } else {
+    g_ai_toggled_units.clear();
+    g_ai_toggled_gtas.clear();
+  }
+  LogBattleAiControl(target_on ? "AI control ON" : "AI control OFF", phase, st);
+}
+
+void ForgetSpacePreview64();
+
 void HookedBattleMenuDtor0(void* menu) {
+  ForgetSpacePreview64();
   g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  SetBattleHudHidden(false);
+  SetTacticalZoomHidesHud(false);
+  ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
   g_orig_battle_menu_dtor0(menu);
 }
 
 void HookedBattleMenuDtor1(void* menu) {
+  ForgetSpacePreview64();
   g_active_battle_menu.store(nullptr, std::memory_order_relaxed);
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
+  SetBattleHudHidden(false);
+  SetTacticalZoomHidesHud(false);
+  ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
   g_orig_battle_menu_dtor1(menu);
@@ -517,30 +891,43 @@ void HookedBattleMenuUpdateDrag(void* menu) {
   *reinterpret_cast<uint8_t*>(static_cast<char*>(menu) + 0x298) = 0;
   *reinterpret_cast<uint8_t*>(static_cast<char*>(menu) + 0x2A0) = 0;
 
-  if (!g_drag_session.active) {
+  const bool first_frame = !g_drag_session.active;
+  if (first_frame) {
     auto cards = CollectSelectedUnitCards();
     if (cards.empty() || !InitMultiDragFromCards(menu, cards)) {
+      mfmtw::qol::DiagLog("battle", "formation drag cancelled: no movable unit selected");
       ResetBattleDragSession();
       return;
     }
     g_drag_session.active = true;
     g_drag_session.mode = cocoa_mode;
     g_drag_session.cards = std::move(cards);
-    g_drag_session.last_valid = false;
+    for (void* card : g_drag_session.cards) {
+      g_drag_session.units.push_back(GameFn<void* (*)(void*)>(addr::kFnResolveUnitHandle)(
+          static_cast<char*>(card) + 0x458));
+    }
+    std::lock_guard<std::mutex> lock(g_drag_pointer_mu);
+    g_drag_session.pointer_events_at_start = g_drag_pointer_events;
   }
 
   const auto raw = GetRawInputSnapshot();
   const bool rotate_mod_held = cfg.drag_rotate_option ? raw.opt : raw.ctrl;
   const bool ground_hit = *reinterpret_cast<const uint8_t*>(static_cast<const char*>(menu) + 0x354) != 0;
 
-  if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
+  // On release the order goes where the ghost was last drawn, not to a newer pick that was
+  // never on screen.
+  const bool update_ghost = first_frame || !release_pending;
+  const auto prev_spot = g_drag_session.shown_spot;
+  const uint16_t prev_angle = g_drag_session.shown_angle;
+
+  if (!update_ghost) {
+  } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate) {
     if (rotate_mod_held) {
       g_drag_session.rot_angle_accum += rot_dx * (0.45f * (65536.0f / 360.0f));
       g_drag_session.current_angle_i16 =
           static_cast<uint16_t>(static_cast<int32_t>(std::lround(g_drag_session.rot_angle_accum)));
-      g_drag_session.last_valid = UpdateMultiDragGhost(
-          menu, g_drag_session.last_x, g_drag_session.last_z,
-          g_drag_session.current_angle_i16, g_drag_session.last_area_id, false);
+      MoveFormationGhost(menu, g_drag_session.last_x, g_drag_session.last_z,
+                         g_drag_session.last_area_id);
     } else if (ground_hit) {
       const float cur_x = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x358);
       const float cur_z = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x360);
@@ -548,8 +935,7 @@ void HookedBattleMenuUpdateDrag(void* menu) {
       g_drag_session.last_x = cur_x;
       g_drag_session.last_z = cur_z;
       g_drag_session.last_area_id = area_id;
-      g_drag_session.last_valid = UpdateMultiDragGhost(
-          menu, cur_x, cur_z, g_drag_session.current_angle_i16, area_id, false);
+      MoveFormationGhost(menu, cur_x, cur_z, area_id);
     }
   } else if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Rotate && ground_hit) {
     const float cur_x = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x358);
@@ -561,15 +947,78 @@ void HookedBattleMenuUpdateDrag(void* menu) {
       const float ang = std::atan2(dx, dz) * kRadToAngleI16;
       g_drag_session.current_angle_i16 = static_cast<uint16_t>(static_cast<int32_t>(ang));
     }
-    g_drag_session.last_valid = UpdateMultiDragGhost(
-        menu, g_drag_session.centroid_x, g_drag_session.centroid_z,
-        g_drag_session.current_angle_i16, area_id, true);
+    // An angle where some unit does not fit is refused: turn as far towards it as possible.
+    const uint16_t wanted = g_drag_session.current_angle_i16;
+    if (!g_drag_session.blocked || wanted != g_drag_session.tried_angle) {
+      g_drag_session.tried_angle = wanted;
+      const uint16_t start =
+          g_drag_session.shown ? g_drag_session.shown_angle : g_drag_session.saved_angle_i16;
+      uint16_t turned = 0;
+      const bool fits = mfmtw::qol::FindNearestDragAngle(
+          start, wanted,
+          [&](uint16_t angle) {
+            return UpdateMultiDragGhost(menu, g_drag_session.centroid_x, g_drag_session.centroid_z,
+                                        angle, area_id > 0 ? -1 : area_id, true);
+          },
+          &turned);
+      g_drag_session.blocked = !fits || turned != wanted;
+      if (fits) {
+        g_drag_session.shown = true;
+        g_drag_session.shown_angle = turned;
+      }
+    }
+  }
+
+  if (g_drag_session.shown_spot.x != prev_spot.x || g_drag_session.shown_spot.z != prev_spot.z ||
+      g_drag_session.shown_angle != prev_angle) {
+    ++g_drag_session.ghost_changes;
+  }
+  if (!release_pending) {
+    mfmtw::qol::DragStallSample sample;
+    sample.now_ms = RescueNowMs();
+    {
+      std::lock_guard<std::mutex> lock(g_drag_pointer_mu);
+      sample.pointer_x = g_drag_pointer.x;
+      sample.pointer_y = g_drag_pointer.y;
+    }
+    sample.ground_hit = ground_hit;
+    sample.accepted = !g_drag_session.blocked;
+    sample.position_locked =
+        g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate && rotate_mod_held;
+    sample.ground_x = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x358);
+    sample.ground_z = *reinterpret_cast<const float*>(static_cast<const char*>(menu) + 0x360);
+    const auto stall = g_drag_session.stall.Update(sample);
+    if (stall != mfmtw::qol::DragStall::None) {
+      mfmtw::qol::DiagLog("battle", "formation drag stalled: %s (pointer %d,%d ground %.1f,%.1f)",
+                          mfmtw::qol::DragStallName(stall), sample.pointer_x, sample.pointer_y,
+                          sample.ground_x, sample.ground_z);
+    }
   }
 
   if (release_pending) {
+    // The heading ordered is the one on screen, not a newer one the engine refused.
+    if (g_drag_session.shown) g_drag_session.current_angle_i16 = g_drag_session.shown_angle;
+    uint32_t pointer_events = 0;
+    {
+      std::lock_guard<std::mutex> lock(g_drag_pointer_mu);
+      pointer_events = g_drag_pointer_events - g_drag_session.pointer_events_at_start;
+    }
+    mfmtw::qol::DiagLog("battle", "formation drag released: pointer events=%u ghost changes=%u",
+                        pointer_events, g_drag_session.ghost_changes);
+    // A unit lost or deselected mid-drag leaves a stale card. Order the current cards of the
+    // dragged units that are still selected.
+    g_drag_session.cards = CollectSelectedUnitCards();
+    std::erase_if(g_drag_session.cards, [](void* card) {
+      void* unit = GameFn<void* (*)(void*)>(addr::kFnResolveUnitHandle)(
+          static_cast<char*>(card) + 0x458);
+      return std::find(g_drag_session.units.begin(), g_drag_session.units.end(), unit) ==
+             g_drag_session.units.end();
+    });
     if (g_drag_session.mode == mfmtw::qol::FormationDragMode::Translate &&
-        g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 &&
-        g_drag_session.last_valid) {
+        g_drag_session.shown &&
+        // Also when a unit was lost mid-drag: a smaller group would settle around another centre.
+        (g_drag_session.current_angle_i16 != g_drag_session.saved_angle_i16 ||
+         g_drag_session.cards.size() != g_drag_session.units.size())) {
       CaptureRotatedUnitTargets(menu);
     }
     ClearMultiGhosts(menu);
@@ -585,7 +1034,7 @@ void HookedBattleMenuUpdateDrag(void* menu) {
 
 void HookedOrderMoveGround(void* sel_mgr, const float* pos_xyz, int32_t area_id, uint8_t run) {
   if (mfmtw::qol::GetConfig().run_by_default) {
-    run = IsWalkModifierHeld() ? 0u : 1u;
+    run = ResolveRunByDefaultFlag(sel_mgr);
   }
   g_orig_order_move_ground(sel_mgr, pos_xyz, area_id, run);
 }
@@ -593,7 +1042,7 @@ void HookedOrderMoveGround(void* sel_mgr, const float* pos_xyz, int32_t area_id,
 void HookedOrderMoveDrag(void* sel_mgr, const float* pos1_xyz, const float* pos2_xyz,
                          int32_t area_id_1, int32_t area_id_2, uint8_t run) {
   if (mfmtw::qol::GetConfig().run_by_default) {
-    run = IsWalkModifierHeld() ? 0u : 1u;
+    run = ResolveRunByDefaultFlag(sel_mgr);
   }
   g_orig_order_move_drag(sel_mgr, pos1_xyz, pos2_xyz, area_id_1, area_id_2, run);
 }
@@ -627,6 +1076,7 @@ struct GhostCopy64 {
   alignas(16) uint8_t stand_b[0x190]{};
   uint64_t ms = 0;
   bool supplied = false;
+  mfmtw::markers::MarkerSource source = mfmtw::markers::MarkerSource::Placing;
 };
 
 std::vector<std::unique_ptr<GhostCopy64>> g_ghost_copies;
@@ -643,7 +1093,7 @@ void ForEachGhost64(Fn&& fn) {
   const uint32_t direct = std::min(*reinterpret_cast<const uint32_t*>(list + 0x2800), kGhostListRoom);
   auto* const* direct_entries = reinterpret_cast<void* const*>(list);
   for (uint32_t i = 0; i < direct; ++i) {
-    fn(direct_entries[i]);
+    fn(direct_entries[i], false);
   }
   const uint32_t pools = std::min(*reinterpret_cast<const uint32_t*>(list + 0x2858), 10u);
   auto* const* pool_ptrs = reinterpret_cast<const uint8_t* const*>(list + 0x2808);
@@ -653,9 +1103,122 @@ void ForEachGhost64(Fn&& fn) {
     const uint8_t* base = *reinterpret_cast<const uint8_t* const*>(pool + 0x80);
     const uint32_t n = std::min(*reinterpret_cast<const uint32_t*>(pool + 0x88), 1024u);
     for (uint32_t k = 0; k < n && base; ++k) {
-      fn(base + k * kGhostStride);
+      fn(base + k * kGhostStride, true);
     }
   }
+}
+
+// ---- Space preview refresh. The engine builds its markers once per key press, so an order given
+// while Space stays down would leave the old marker up. Rebuild them whenever an order changes. ----
+
+constexpr size_t kPreviewOffset = 0xAC30u;  // WAYPOINTS_DISPLAY's own markers
+constexpr uint32_t kPreviewSlots = 20u;
+
+void* g_waypoints_display = nullptr;
+bool g_preview_shown = false;
+std::vector<mfmtw::markers::OrderState> g_preview_orders;  // what the markers were built from
+
+// Mirrors the engine's choice in kFnShowWaypoints (and 0x100337fd0) of which units get a marker.
+std::vector<mfmtw::markers::OrderState> CollectPreviewOrders64() {
+  std::vector<mfmtw::markers::OrderState> orders;
+  void* roster = *GamePtr<void*>(addr::kBattleRosterGlobal);
+  if (!roster) return orders;
+  alignas(16) uint8_t army_ref[0x80] = {};
+  GameFn<void (*)(void*, void*)>(addr::kFnFindPlayerArmy)(army_ref, roster);
+  if (!GameFn<uint8_t (*)(void*)>(addr::kFnArmyRefValid)(army_ref)) return orders;
+  const auto* army = static_cast<const uint8_t*>(
+      GameFn<void* (*)(void*)>(addr::kFnArmyRefGet)(army_ref));
+  if (!army) return orders;
+
+  const uint32_t count = std::min(*reinterpret_cast<const uint32_t*>(army + 0x8c), 64u);
+  auto get_unit = GameFn<uint8_t* (*)(const void*, uint32_t)>(addr::kFnArmyGetUnit);
+  for (uint32_t i = 0; i < count; ++i) {
+    uint8_t* unit = get_unit(army, i);
+    if (!unit) continue;
+    const uint8_t* path = *reinterpret_cast<const uint8_t* const*>(unit + 0x458);
+    if (!path || !path[0xd54] || !*reinterpret_cast<const uint32_t*>(path + 0xd48)) continue;
+    const uint32_t current = *reinterpret_cast<const uint32_t*>(path + 0xd40);
+    if (current >= 16u || *reinterpret_cast<const uint32_t*>(path + 0x140 + current * 0xC0u) != 9u) {
+      continue;
+    }
+    // Wiped-out units drop out: the three soldier counts the marker is built from.
+    void* const* vtable = *reinterpret_cast<void* const* const*>(unit);
+    uint32_t soldiers = 0;
+    for (const size_t slot : {0x2e8u, 0x2f0u, 0x2b0u}) {
+      soldiers |= reinterpret_cast<uint32_t (*)(void*)>(vtable[slot / 8])(unit);
+    }
+    if (!soldiers) continue;
+
+    mfmtw::markers::OrderState order;
+    order.unit = unit;
+    std::memcpy(&order.dest_x, path + 0xd58, 4);
+    std::memcpy(&order.dest_z, path + 0xd5c, 4);
+    std::memcpy(&order.facing, path + 0xd60, 2);
+    std::memcpy(&order.param_64, path + 0xd64, 4);
+    std::memcpy(&order.param_68, path + 0xd68, 1);
+    std::memcpy(&order.param_6c, path + 0xd6c, 4);
+    std::memcpy(&order.param_70, path + 0xd70, 4);
+    orders.push_back(order);
+  }
+  return orders;
+}
+
+void DropHeldGhosts64() {
+  for (auto& cp : g_ghost_copies) cp->ms = 0;
+}
+
+// The battle's display object goes away with the battle, possibly while Space is still down.
+void ForgetSpacePreview64() {
+  g_preview_shown = false;
+  g_waypoints_display = nullptr;
+  g_preview_orders.clear();
+  DropHeldGhosts64();
+}
+
+void HookedShowWaypoints(void* waypoints_display, const void* action) {
+  // The engine skips the build if the last release never arrived; a press must always be current.
+  if (g_orig_hide_waypoints) g_orig_hide_waypoints(waypoints_display, action);
+  g_orig_show_waypoints(waypoints_display, action);
+  g_waypoints_display = waypoints_display;
+  g_preview_shown = true;
+  auto orders = CollectPreviewOrders64();
+  if (orders != g_preview_orders) DropHeldGhosts64();
+  g_preview_orders = std::move(orders);
+}
+
+void HookedHideWaypoints(void* waypoints_display, const void* action) {
+  g_preview_shown = false;
+  g_orig_hide_waypoints(waypoints_display, action);
+}
+
+// Same as letting go of Space and pressing it again, done only when an order has changed.
+void RefreshSpacePreview64() {
+  if (!g_preview_shown || !g_waypoints_display || !g_orig_show_waypoints || !g_orig_hide_waypoints) return;
+  auto orders = CollectPreviewOrders64();
+  if (orders == g_preview_orders) return;
+  auto* cursor_flag = GamePtr<uint8_t>(addr::kHighlightCursorFlag);
+  auto* list_flag = GamePtr<uint8_t>(addr::kGhostList + 0x2866);
+  const uint8_t saved_cursor_flag = *cursor_flag;
+  const uint8_t saved_list_flag = *list_flag;
+  g_orig_hide_waypoints(g_waypoints_display, nullptr);
+  g_orig_show_waypoints(g_waypoints_display, nullptr);
+  *cursor_flag = saved_cursor_flag;
+  *list_flag = saved_list_flag;
+  g_preview_orders = std::move(orders);
+  DropHeldGhosts64();  // copies of the old markers; the new ones are all in the list already
+}
+
+mfmtw::markers::MarkerSource GhostSource64(const void* ghost, bool pooled) {
+  using mfmtw::markers::MarkerSource;
+  if (pooled) return MarkerSource::Placing;
+  const auto at = reinterpret_cast<uintptr_t>(ghost);
+  if (g_waypoints_display) {
+    const uintptr_t first = reinterpret_cast<uintptr_t>(g_waypoints_display) + kPreviewOffset;
+    if (at >= first && at < first + kPreviewSlots * kGhostStride) return MarkerSource::Preview;
+  }
+  return *reinterpret_cast<const uint64_t*>(at - 8) == GameAddr(addr::kVtClickMarker)
+             ? MarkerSource::Feedback
+             : MarkerSource::Placing;
 }
 
 bool GhostHasSoldiers64(const void* g_ptr) {
@@ -672,7 +1235,7 @@ void SnapshotGhosts64(uint64_t now) {
     cp->supplied = false;
     if (cp->ms && now - cp->ms > kGhostHoldMs) cp->ms = 0;
   }
-  ForEachGhost64([&](const void* g_ptr) {
+  ForEachGhost64([&](const void* g_ptr, bool pooled) {
     if (!GhostHasSoldiers64(g_ptr)) return;
     GhostCopy64* slot = nullptr;
     for (auto& cp : g_ghost_copies) {
@@ -736,51 +1299,94 @@ void SnapshotGhosts64(uint64_t now) {
     }
     *reinterpret_cast<void**>(slot->header + 0x48) = slot->stand_a;
 
+    slot->source = GhostSource64(g_ptr, pooled);
     slot->src = g_ptr;
     slot->ms = now;
     slot->supplied = true;
   });
 }
 
+const void* GhostUnit64(const void* ghost) {
+  return *reinterpret_cast<const void* const*>(static_cast<const uint8_t*>(ghost) + 0x08);
+}
+
+// While Space is down the engine draws from a list we swap in for the call: its own entries minus
+// those another marker of the same unit replaces, plus (steady markers on) our held copies.
 void HookedDrawDestinationGhosts(void* highlight_display) {
   const auto& cfg = mfmtw::qol::GetConfig();
-  if (!cfg.clear_formation_markers || !IsSpaceHeld()) {
-    for (auto& cp : g_ghost_copies) cp->ms = 0;
+  if (!IsSpaceHeld()) {
+    DropHeldGhosts64();
     g_orig_draw_dest_ghosts(highlight_display);
     return;
   }
 
-  SnapshotGhosts64(SteadyNowMs());
+  RefreshSpacePreview64();
+
   auto* list = reinterpret_cast<uint8_t*>(GameAddr(addr::kGhostList));
   auto** direct_entries = reinterpret_cast<void**>(list);
   auto* count_ptr = reinterpret_cast<uint32_t*>(list + 0x2800);
   const uint32_t orig_count = *count_ptr;
-
-  void* saved_slots[kGhostMaxCopies] = {};
-  uint32_t added = 0;
-  if (orig_count <= kGhostListRoom) {
-    for (auto& cp : g_ghost_copies) {
-      if (!cp->ms || cp->supplied || added >= kGhostMaxCopies || orig_count + added >= kGhostListRoom) {
-        continue;
-      }
-      saved_slots[added] = direct_entries[orig_count + added];
-      direct_entries[orig_count + added] = cp->header;
-      ++added;
-    }
-    if (added > 0) *count_ptr = orig_count + added;
+  if (orig_count > kGhostListRoom) {
+    g_orig_draw_dest_ghosts(highlight_display);
+    return;
   }
 
-  {
+  if (cfg.clear_formation_markers) {
+    SnapshotGhosts64(SteadyNowMs());
+  } else {
+    DropHeldGhosts64();
+  }
+
+  // Engine entries first (direct ones before pooled ones), then held copies.
+  std::vector<mfmtw::markers::Marker> markers;
+  std::vector<const void*> listed;
+  ForEachGhost64([&](const void* g_ptr, bool pooled) {
+    listed.push_back(g_ptr);
+    mfmtw::markers::Marker m;
+    m.registered = true;
+    m.live = GhostHasSoldiers64(g_ptr);
+    if (g_ptr) {
+      m.unit = GhostUnit64(g_ptr);
+      m.source = GhostSource64(g_ptr, pooled);
+    }
+    markers.push_back(m);
+  });
+  const size_t held_first = markers.size();
+  std::vector<GhostCopy64*> held;
+  for (auto& cp : g_ghost_copies) {
+    if (!cp->ms || cp->supplied) continue;
+    mfmtw::markers::Marker m;
+    m.unit = GhostUnit64(cp->header);
+    m.source = cp->source;
+    m.registered = std::find(listed.begin(), listed.end(), cp->src) != listed.end();
+    markers.push_back(m);
+    held.push_back(cp.get());
+  }
+  const std::vector<bool> draw = mfmtw::markers::SelectMarkers(markers);
+
+  std::vector<void*> entries;
+  for (uint32_t i = 0; i < orig_count; ++i) {
+    // An entry without soldiers draws nothing; leave it where the engine put it.
+    if (!markers[i].live || draw[i]) entries.push_back(direct_entries[i]);
+  }
+  for (size_t i = 0; i < held.size() && entries.size() < kGhostListRoom; ++i) {
+    if (draw[held_first + i]) entries.push_back(held[i]->header);
+  }
+
+  const size_t touched = std::max<size_t>(orig_count, entries.size());
+  const std::vector<void*> saved(direct_entries, direct_entries + touched);
+  std::copy(entries.begin(), entries.end(), direct_entries);
+  *count_ptr = static_cast<uint32_t>(entries.size());
+
+  if (cfg.clear_formation_markers) {
     ScopedSpacePreview scope;
+    g_orig_draw_dest_ghosts(highlight_display);
+  } else {
     g_orig_draw_dest_ghosts(highlight_display);
   }
 
-  if (added > 0) {
-    *count_ptr = orig_count;
-    for (uint32_t i = 0; i < added; ++i) {
-      direct_entries[orig_count + i] = saved_slots[i];
-    }
-  }
+  *count_ptr = orig_count;
+  std::copy(saved.begin(), saved.end(), direct_entries);
 }
 
 uint32_t HookedEmitMarkerQuad(void* highlight_display, void* vb_lock, uint32_t vert_idx,
@@ -839,6 +1445,7 @@ uint8_t MapWasdVirtualKey(uint64_t vk, bool strat_cam, bool battle_cam, bool fps
 // ---- Click rescue: see mfmtw::qol::ClickRescue. ----
 std::mutex g_rescue_mu;
 mfmtw::qol::ClickRescue g_rescue;
+mfmtw::qol::PauseKeyRescue g_pause_rescue;
 std::atomic<void*> g_last_wndproc_hwnd{nullptr};
 std::atomic<int> g_rescue_depth{0};
 std::atomic<uint32_t> g_rescue_logged{0};
@@ -848,9 +1455,29 @@ uint64_t RescueNowMs() {
       std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+bool GetGameClientSize(void* hwnd, int32_t* out_w, int32_t* out_h) {
+  int32_t rect[4] = {};  // Win32 RECT: left, top, right, bottom
+  if (!GameFn<int32_t (*)(void*, int32_t*)>(addr::kFnDozeGetClientRect)(hwnd, rect)) return false;
+  if (rect[2] < 1 || rect[2] > 32767 || rect[3] < 1 || rect[3] > 32767) return false;
+  *out_w = rect[2];
+  *out_h = rect[3];
+  return true;
+}
+
+int64_t ClientPosLParam(const mfmtw::qol::ClickEdge& e, int32_t client_w, int32_t client_h,
+                        int32_t* out_x, int32_t* out_y) {
+  *out_x = mfmtw::qol::ClientPixel(e.x, e.view_w, client_w);
+  *out_y = mfmtw::qol::ClientPixel(e.y, e.view_h, client_h);
+  return static_cast<int64_t>((static_cast<uint32_t>(*out_y & 0xffff) << 16) |
+                              static_cast<uint32_t>(*out_x & 0xffff));
+}
+
 void DeliverRescued(void* hwnd, const std::vector<mfmtw::qol::ClickEdge>& edges,
                     const char* why) {
   if (!hwnd || !g_orig_wndproc) return;
+  int32_t client_w = 0;
+  int32_t client_h = 0;
+  if (!GetGameClientSize(hwnd, &client_w, &client_h)) return;
   for (const auto& e : edges) {
     const bool is_right = (e.button == mfmtw::qol::ClickButton::Right);
     uint32_t msg = 0;
@@ -872,29 +1499,98 @@ void DeliverRescued(void* hwnd, const std::vector<mfmtw::qol::ClickEdge>& edges,
         label = "up";
       }
     }
-    const int64_t lp = static_cast<int64_t>((static_cast<uint32_t>(e.y & 0xffff) << 16) |
-                                            static_cast<uint32_t>(e.x & 0xffff));
+    int32_t x = 0;
+    int32_t y = 0;
+    const int64_t lp = ClientPosLParam(e, client_w, client_h, &x, &y);
     const uint32_t n = g_rescue_logged.fetch_add(1);
     if (n < 200) {
-      std::fprintf(stderr, "[ironcrown-feral][click] rescued %s at %d,%d (%s, %llums late)\n",
-                   label, e.x, e.y, why,
-                   static_cast<unsigned long long>(RescueNowMs() - e.t_ms));
+      std::fprintf(stderr,
+                   "[ironcrown-feral][click] rescued %s at %d,%d (%s, %llums late, "
+                   "view=%dx%d client=%dx%d)\n",
+                   label, x, y, why,
+                   static_cast<unsigned long long>(RescueNowMs() - e.t_ms),
+                   e.view_w, e.view_h, client_w, client_h);
     }
+    const bool prev_walk_mod = g_rescued_walk_mod;
+    g_rescued_walk_mod = is_right && (e.mk & kMkControl) != 0u;
     g_rescue_depth.fetch_add(1);
+    // The game acts on the widget under its last mouse move, so move there before pressing.
+    if (e.down) g_orig_wndproc(hwnd, kWmMouseMove, e.mk & ~(kMkLButton | kMkRButton), lp);
     g_orig_wndproc(hwnd, msg, e.mk, lp);
     g_rescue_depth.fetch_sub(1);
+    g_rescued_walk_mod = prev_walk_mod;
   }
+}
+
+// Moves the game's cursor to the pointer of a formation drag, so the ground pick follows it even
+// though the game never saw the button go down, and during input blackouts.
+void TickFormationDragPointer() {
+  void* hwnd = g_last_wndproc_hwnd.load();
+  if (!hwnd || !g_orig_wndproc || g_rescue_depth.load() != 0) return;
+  mfmtw::qol::ClickEdge p;
+  {
+    std::lock_guard<std::mutex> lock(g_drag_pointer_mu);
+    if (!g_drag_pointer_pending) return;
+    g_drag_pointer_pending = false;
+    p = g_drag_pointer;
+  }
+  int32_t client_w = 0;
+  int32_t client_h = 0;
+  if (!GetGameClientSize(hwnd, &client_w, &client_h)) return;
+  int32_t x = 0;
+  int32_t y = 0;
+  const int64_t lp = ClientPosLParam(p, client_w, client_h, &x, &y);
+  g_rescue_depth.fetch_add(1);
+  g_orig_wndproc(hwnd, kWmMouseMove, p.mk, lp);
+  g_rescue_depth.fetch_sub(1);
 }
 
 void TickClickRescue() {
   const auto& cfg = mfmtw::qol::GetConfig();
   if (!cfg.m2ex_mode && !cfg.diagnostic_log) return;
+  void* hwnd = g_last_wndproc_hwnd.load();
+  if (!hwnd || !g_orig_wndproc || g_rescue_depth.load() != 0) return;
+
+  const uint64_t now = RescueNowMs();
   std::vector<mfmtw::qol::ClickEdge> due;
+  mfmtw::qol::ClickEdge hover;
+  bool hover_ready = false;
+  uint64_t pause_late_ms = 0;
+  bool pause_due = false;
   {
     std::lock_guard<std::mutex> lock(g_rescue_mu);
-    g_rescue.Tick(RescueNowMs(), &due);
+    pause_due = g_pause_rescue.Tick(now, &pause_late_ms);
+    g_rescue.Tick(now, &due);
+    hover_ready = due.empty() && g_rescue.TakeHover(now, &hover);
   }
-  if (!due.empty()) DeliverRescued(g_last_wndproc_hwnd.load(), due, "never reached the game");
+
+  if (pause_due) {
+    g_rescue_depth.fetch_add(1);
+    g_orig_wndproc(hwnd, kWmKeyDown, kVkP, 1);
+    g_orig_wndproc(hwnd, kWmKeyUp, kVkP, 0xc0000001LL);
+    g_rescue_depth.fetch_sub(1);
+    std::fprintf(stderr,
+                 "[ironcrown-feral][click] rescued P key (missing at core input, %llums late)\n",
+                 static_cast<unsigned long long>(pause_late_ms));
+  }
+  if (!due.empty()) DeliverRescued(hwnd, due, "missing at core input");
+  if (hover_ready) {
+    int32_t client_w = 0;
+    int32_t client_h = 0;
+    if (!GetGameClientSize(hwnd, &client_w, &client_h)) return;
+    int32_t x = 0;
+    int32_t y = 0;
+    const int64_t lp = ClientPosLParam(hover, client_w, client_h, &x, &y);
+    g_rescue_depth.fetch_add(1);
+    g_orig_wndproc(hwnd, kWmMouseMove, hover.mk, lp);
+    g_rescue_depth.fetch_sub(1);
+    static uint64_t last_log_ms = 0;
+    if (now >= last_log_ms + 1000) {
+      last_log_ms = now;
+      mfmtw::qol::DiagLog("click", "restored hover at %d,%d view=%dx%d client=%dx%d", x, y,
+                          hover.view_w, hover.view_h, client_w, client_h);
+    }
+  }
 }
 
 // ---- Universal keyboard rescue: mirrors ClickRescue for dropped keys (Esc, Space, Shift, etc.). ----
@@ -904,24 +1600,56 @@ struct PendingKeyEdge {
   bool down = false;
   bool active = false;
   uint64_t t_ms = 0;
+  uint32_t ticks = 0;
+};
+
+struct SuppressedKeyEdge {
+  uint16_t vk = 0;
+  bool down = false;
+  uint64_t until_ms = 0;
 };
 
 constexpr size_t kKeyRescueCap = 64;
-constexpr uint64_t kKeyRescueDelayMs = 60;
+constexpr size_t kKeySuppressCap = 32;
+constexpr uint64_t kKeyRescueDelayMs = 90;
+constexpr uint32_t kKeyRescueMinTicks = 2;
 constexpr uint64_t kKeyRescueMaxAgeMs = 1000;
+constexpr uint64_t kKeyRescueSuppressMs = 600;
 
 std::mutex g_key_rescue_mu;
 PendingKeyEdge g_key_rescue[kKeyRescueCap]{};
+SuppressedKeyEdge g_key_suppress[kKeySuppressCap]{};
 
-void CancelKeyRescueEdge(uint16_t vk, bool down) {
+// Returns true if this native key event is a late duplicate of an edge we already rescued.
+bool ConsumeKeyRescueEdge(uint16_t vk, bool down, uint64_t now_ms) {
   std::lock_guard<std::mutex> lock(g_key_rescue_mu);
   for (auto& e : g_key_rescue) {
     if (e.active && e.vk == vk && e.down == down) {
       e.active = false;
+      return false;
+    }
+  }
+  for (auto& s : g_key_suppress) {
+    if (s.until_ms != 0 && now_ms <= s.until_ms && s.vk == vk && s.down == down) {
+      s.until_ms = 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+void RecordSuppressedKeyEdgeLocked(uint16_t vk, bool down, uint64_t now_ms) {
+  size_t slot = 0;
+  for (size_t i = 0; i < kKeySuppressCap; ++i) {
+    if (g_key_suppress[i].until_ms == 0 || now_ms > g_key_suppress[i].until_ms) {
+      slot = i;
       break;
     }
   }
+  g_key_suppress[slot] = SuppressedKeyEdge{vk, down, now_ms + kKeyRescueSuppressMs};
 }
+
+int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_t lParam);
 
 void TickKeyRescue() {
   void* hwnd = g_last_wndproc_hwnd.load();
@@ -933,12 +1661,14 @@ void TickKeyRescue() {
     std::lock_guard<std::mutex> lock(g_key_rescue_mu);
     for (auto& e : g_key_rescue) {
       if (!e.active) continue;
+      ++e.ticks;
       const uint64_t age = (now >= e.t_ms) ? (now - e.t_ms) : 0;
       if (age > kKeyRescueMaxAgeMs) {
         e.active = false;
-      } else if (age >= kKeyRescueDelayMs && due_count < 16) {
+      } else if (e.ticks >= kKeyRescueMinTicks && age >= kKeyRescueDelayMs && due_count < 16) {
         due[due_count++] = e;
         e.active = false;
+        RecordSuppressedKeyEdgeLocked(e.vk, e.down, now);
       }
     }
   }
@@ -946,7 +1676,7 @@ void TickKeyRescue() {
     g_rescue_depth.fetch_add(1);
     for (size_t i = 0; i < due_count; ++i) {
       const uint32_t msg = due[i].down ? kWmKeyDown : kWmKeyUp;
-      g_orig_wndproc(hwnd, msg, static_cast<uint64_t>(due[i].vk), due[i].lparam);
+      HookedCoreInputWndProc(hwnd, msg, static_cast<uint64_t>(due[i].vk), due[i].lparam);
     }
     g_rescue_depth.fetch_sub(1);
   }
@@ -954,7 +1684,9 @@ void TickKeyRescue() {
 
 uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   TouchWatchdogHeartbeat();
+  TickSoundWatch();
   TickClickRescue();
+  TickFormationDragPointer();
   TickKeyRescue();
   const uint32_t res = g_orig_get_keyboard_state(ks);
   RefreshCameraAndCutsceneFlags();
@@ -963,6 +1695,9 @@ uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   if (!ks) return res;
 
   const auto& cfg = mfmtw::qol::GetConfig();
+  // The only place the AI-control toggle may run: once per frame on WinMain, before the engine
+  // handles input. It changes live unit state, so never call it from Cocoa or inside engine hooks.
+  TickBattleAiControlToggle();
   const auto raw = GetRawInputSnapshot();
 
   // Keep held Shift / Space live in Doze keyboard state even if CoreInput stalls.
@@ -1085,9 +1820,27 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
   if (hWnd) g_last_wndproc_hwnd.store(hWnd);
   if (g_rescue_depth.load() == 0) {
     if (msg == kWmKeyDown || msg == kWmSysKeyDown) {
-      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), true);
+      if (ConsumeKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), true, RescueNowMs())) {
+        return 0;
+      }
     } else if (msg == kWmKeyUp || msg == kWmSysKeyUp) {
-      CancelKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false);
+      if (ConsumeKeyRescueEdge(static_cast<uint16_t>(wParam & 0xFFFFu), false, RescueNowMs())) {
+        return 0;
+      }
+    }
+    if (msg == kWmKeyDown && wParam == kVkP) {
+      bool pass = true;
+      {
+        std::lock_guard<std::mutex> lock(g_rescue_mu);
+        pass = g_pause_rescue.OnCoreKeyDown(RescueNowMs());
+      }
+      if (!pass) {
+        mfmtw::qol::DiagLog("click", "dropped late duplicate of rescued P key");
+        return 0;
+      }
+    } else if (msg == kWmMouseMove && cfg.m2ex_mode) {
+      std::lock_guard<std::mutex> lock(g_rescue_mu);
+      g_rescue.ClearHover();
     }
   }
   if ((cfg.m2ex_mode || cfg.diagnostic_log) &&
@@ -1251,6 +2004,47 @@ void HookedUiMgrDispatchMouseEvent(void* ui_mgr, void* ev) {
   g_orig_ui_mgr_dispatch_mouse(ui_mgr, ev);
 }
 
+// Extra -> Redraw grouped formations. With grouped units selected, the stock game answers a right-drag
+// by moving the groups as they stand. Both checks for a grouped selection (order and preview) are made to
+// take the path of ungrouped units, so the drag draws a new line and the grouping stays. Both or
+// neither: a preview that disagrees with the order is worse than the stock behaviour.
+bool InstallGroupDragPatches() {
+  static constexpr uint8_t kPreviewTest[5] = {0x41, 0x83, 0x7e, 0x3c, 0x01};
+  static constexpr uint8_t kOrderBranch[6] = {0x0f, 0x85, 0xe9, 0x00, 0x00, 0x00};
+  static constexpr uint8_t kOrderJump[6] = {0xe9, 0xea, 0x00, 0x00, 0x00, 0x90};
+  uint8_t preview_stub[27] = {
+      0x49, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0,  // movabs $ret_preview, %r11
+      0x4c, 0x39, 0x5d, 0x08,              // cmp %r11, 8(%rbp)
+      0x74, 0x06,                          // je  1f
+      0x41, 0x83, 0x7e, 0x3c, 0x01,        // cmpl $1, 0x3c(%r14)  (the original test)
+      0xc3,                                // ret
+      0x48, 0x83, 0xfc, 0x00,              // 1: cmp $0, %rsp      (never equal)
+      0xc3};                               // ret
+  const uint64_t ret_preview = GameAddr(addr::kRetGroupDragPreview);
+  std::memcpy(preview_stub + 2, &ret_preview, sizeof(ret_preview));
+
+  auto patch_order = [&] {
+    return PatchBytes(addr::kInsnGroupDragOrderBranch, kOrderBranch, kOrderJump,
+                      sizeof(kOrderBranch), "BattleGroupDrag_order");
+  };
+  auto patch_preview = [&] {
+    return InstallCallPatch(addr::kInsnGroupDragPreviewTest, sizeof(kPreviewTest), kPreviewTest,
+                            preview_stub, sizeof(preview_stub), "BattleGroupDrag_preview");
+  };
+
+  {
+    ScopedPatchVerifyOnly verify_only;
+    if (!patch_preview() || !patch_order()) return false;
+  }
+  if (!patch_order()) return false;
+  if (patch_preview()) return true;
+  if (!WriteMemory(GameAddr(addr::kInsnGroupDragOrderBranch), kOrderBranch, sizeof(kOrderBranch),
+                   true)) {
+    mfmtw::qol::DiagLog("battle", "could not roll back grouped drag order patch");
+  }
+  return false;
+}
+
 }  // namespace
 
 float M2exRightClickDragPixels() {
@@ -1264,6 +2058,39 @@ float M2exRightClickDragPixels() {
 void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge) {
   std::lock_guard<std::mutex> lock(g_rescue_mu);
   g_rescue.NoteCocoa(edge);
+}
+
+void NoteCocoaHover(const mfmtw::qol::ClickEdge* edge) {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  if (edge) {
+    g_rescue.NoteHover(*edge);
+  } else {
+    g_rescue.ClearHover();
+  }
+}
+
+void NoteCocoaFormationDragPointer(const mfmtw::qol::ClickEdge& edge) {
+  {
+    std::lock_guard<std::mutex> lock(g_drag_pointer_mu);
+    g_drag_pointer = edge;
+    g_drag_pointer_pending = true;
+    ++g_drag_pointer_events;
+  }
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_rescue.ClearHover();  // An older hover position must not pull the cursor back.
+}
+
+void CancelPendingMousePresses() {
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_rescue.CancelPendingPresses();
+}
+
+bool NoteCocoaPauseKey() {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (!cfg.m2ex_mode && !cfg.diagnostic_log) return false;  // TickClickRescue does not run.
+  std::lock_guard<std::mutex> lock(g_rescue_mu);
+  g_pause_rescue.NoteCocoa(RescueNowMs());
+  return true;
 }
 
 void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down) {
@@ -1280,6 +2107,7 @@ void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down) {
       e.down = down;
       e.active = true;
       e.t_ms = now;
+      e.ticks = 0;
       break;
     }
   }
@@ -1289,6 +2117,7 @@ void ResetClickRescue() {
   {
     std::lock_guard<std::mutex> lock(g_rescue_mu);
     g_rescue.Reset();
+    g_pause_rescue.Reset();
   }
   {
     std::lock_guard<std::mutex> lock(g_key_rescue_mu);
@@ -1314,7 +2143,7 @@ HookStats InstallInputBattleHooks() {
 
   if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.fps_limit > 0 ||
       cfg.clear_formation_markers || cfg.unlimited_men || cfg.no_event_cutscenes ||
-      cfg.diagnostic_log) {
+      cfg.battle_ai_control || cfg.diagnostic_log) {
     static constexpr uint8_t kPreGetKeyboardState[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,
@@ -1385,7 +2214,9 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void**>(&g_orig_order_move_drag), "SelMgr::OrderMoveDrag"));
   }
 
-  if (cfg.cmd_drag || cfg.m2ex_mode) {
+  if (cfg.reshape_groups) record(InstallGroupDragPatches());
+
+  if (cfg.cmd_drag || cfg.m2ex_mode || cfg.hide_battle_hud || cfg.tactical_zoom || cfg.battle_ai_control) {
     record(PatchVtableSlot(addr::kVtBattleMenuDtor0Slot, addr::kFnBattleMenuDtor0Expected,
                            reinterpret_cast<void*>(&HookedBattleMenuDtor0),
                            reinterpret_cast<void**>(&g_orig_battle_menu_dtor0),
@@ -1400,6 +2231,44 @@ HookStats InstallInputBattleHooks() {
     record(InstallDetour(addr::kFnBattleMenuUpdateDrag, 17, kPreUpdateDrag, sizeof(kPreUpdateDrag),
                          reinterpret_cast<void*>(&HookedBattleMenuUpdateDrag),
                          reinterpret_cast<void**>(&g_orig_update_drag), "BATTLE_MENU::UpdateDrag"));
+  }
+
+  if (cfg.hide_battle_hud || cfg.tactical_zoom) {
+    record(PatchVtableSlot(addr::kVtBattleHudRenderSlot, addr::kFnBattleHudRenderExpected,
+                           reinterpret_cast<void*>(&HookedBattleHudRender),
+                           reinterpret_cast<void**>(&g_orig_battle_hud_render),
+                           "BATTLE_HUD::Render_hide_hud"));
+    record(PatchVtableSlot(addr::kVtMinimalHudRenderSlot, addr::kFnMinimalHudRenderExpected,
+                           reinterpret_cast<void*>(&HookedMinimalHudRender),
+                           reinterpret_cast<void**>(&g_orig_minimal_hud_render),
+                           "MINIMAL_HUD::Render_hide_hud"));
+    record(PatchVtableSlot(addr::kVtUiManagerRenderSlot, addr::kFnUiManagerRenderExpected,
+                           reinterpret_cast<void*>(&HookedUiManagerRender),
+                           reinterpret_cast<void**>(&g_orig_ui_mgr_render),
+                           "UI_MANAGER::Render_hide_hud"));
+
+    static constexpr uint8_t kPreGetBottomHudCrop[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
+        0x83, 0xec, 0x10, 0x49, 0x89, 0xfe, 0x31, 0xdb};
+    record(InstallDetour(addr::kFnBattleMenuGetBottomHudCrop, 16, kPreGetBottomHudCrop,
+                         sizeof(kPreGetBottomHudCrop),
+                         reinterpret_cast<void*>(&HookedBattleMenuGetBottomHudCrop),
+                         reinterpret_cast<void**>(&g_orig_get_bottom_hud_crop),
+                         "BATTLE_MENU::GetBottomHudCrop_hide_hud"));
+  }
+
+  if (cfg.battle_ai_control) {
+    static constexpr uint8_t kPreGtaUpdatePlans[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
+    record(InstallDetour(addr::kFnGtaUpdatePlans, 17, kPreGtaUpdatePlans,
+                         sizeof(kPreGtaUpdatePlans),
+                         reinterpret_cast<void*>(&HookedGtaUpdatePlans),
+                         reinterpret_cast<void**>(&g_orig_gta_update_plans),
+                         "GTA::UpdatePlans_ai_control"));
+  }
+
+  if (cfg.cmd_drag || cfg.m2ex_mode) {
 
     static constexpr uint8_t kPreOnLeftClick[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x89, 0xfb};
@@ -1426,7 +2295,8 @@ HookStats InstallInputBattleHooks() {
                       "CURSOR_MANAGER::OnMouseMove_fix_mmb_scale"));
   }
 
-  if (cfg.clear_formation_markers) {
+  // Space markers follow new orders whether or not the steady-marker switch is on.
+  {
     static constexpr uint8_t kPreDrawGhosts[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50};
     record(InstallDetour(addr::kFnDrawDestinationGhosts, 14, kPreDrawGhosts, sizeof(kPreDrawGhosts),
@@ -1434,6 +2304,24 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void**>(&g_orig_draw_dest_ghosts),
                          "HIGHLIGHT_DISPLAY::DrawDestinationGhosts"));
 
+    static constexpr uint8_t kPreShowWaypoints[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec,
+        0x28};
+    record(InstallDetour(addr::kFnShowWaypoints, 17, kPreShowWaypoints, sizeof(kPreShowWaypoints),
+                         reinterpret_cast<void*>(&HookedShowWaypoints),
+                         reinterpret_cast<void**>(&g_orig_show_waypoints),
+                         "WAYPOINTS_DISPLAY::ShowDestinations"));
+
+    static constexpr uint8_t kPreHideWaypoints[21] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x89, 0xfb, 0x83, 0xbf,
+        0x50, 0xe6, 0x00, 0x00, 0x00};
+    record(InstallDetour(addr::kFnHideWaypoints, 21, kPreHideWaypoints, sizeof(kPreHideWaypoints),
+                         reinterpret_cast<void*>(&HookedHideWaypoints),
+                         reinterpret_cast<void**>(&g_orig_hide_waypoints),
+                         "WAYPOINTS_DISPLAY::HideDestinations"));
+  }
+
+  if (cfg.clear_formation_markers) {
     static constexpr uint8_t kPreEmitQuad[16] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec};
     record(InstallDetour(addr::kFnEmitMarkerQuad, 17, kPreEmitQuad, sizeof(kPreEmitQuad),

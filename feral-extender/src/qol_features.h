@@ -17,6 +17,8 @@ struct Config {
   bool expanded_console = false;
   bool fps_overlay = false;
   int fps_limit = 0;           // MFMTW_FPS_LIMIT: frame rate cap (0 = off/uncapped, else 30/60/120)
+  bool group_army_cards = false;  // MFMTW_GROUP_ARMY_CARDS: sort the player's army strip, like troops together
+  bool reshape_groups = false;    // MFMTW_RESHAPE_GROUPS: right-drag redraws grouped units without ungrouping
   bool health_bars = false;    // MFMTW_HEALTH_BARS=1 turns on unit card health bars
   bool owned_territory_vision = false;
   bool improved_camera = false;
@@ -30,6 +32,11 @@ struct Config {
   bool universal_armour = false;
   bool pop_on_disband = false;
   bool no_event_cutscenes = false;
+  bool always_allow_deployment = false;  // MFMTW_ALWAYS_ALLOW_DEPLOYMENT: always allow pre-battle deployment phase
+  bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: Z key in-place FOV zoom in battle
+  bool free_battle_camera = false;       // MFMTW_FREE_BATTLE_CAMERA: disable wall/gate/building camera collision
+  bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
+  bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: Command+U toggles AI control of player army in battle
   bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
   bool unlimited_men = false;
   bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
@@ -47,6 +54,8 @@ struct Config {
   bool fix_pikemen = false;    // MFMTW_FIX_PIKEMEN=0 disables pikemen secondary/rank fix (under M2EX Mode)
   bool fix_two_handers = false; // MFMTW_FIX_TWO_HANDERS=0 disables two-handed melee fix (under M2EX Mode)
   bool fix_gunpowder = false;  // MFMTW_FIX_GUNPOWDER=0 disables fire-by-rank/aim fix (under M2EX Mode)
+  bool viewport_fix = true;    // MFMTW_VIEWPORT_FIX=0 leaves Feral's presentation viewport alone
+  bool viewport_only = false;  // MFMTW_VIEWPORT_ONLY: install the viewport fix and nothing else
   bool windowed = false;       // MFMTW_WINDOWED: free mouse cursor outside game window
 };
 
@@ -93,6 +102,7 @@ struct InputEvent {
   uint32_t state = 0;     // SDL_MouseButtonFlags bitmask (bit 0 = L, bit 2 = R)
   uint32_t text_char = 0; // TextInput: the character, if the text is exactly one ASCII one
   int32_t motion_xrel = 0;
+  float motion_frac = 0.0f;  // Sub-point remainder of motion_xrel, so slow rotation is not lost.
   // Modifier state the host reports at the time of the event (SDL_GetModState):
   // reliable even when a modifier's own key event was missed (focus changes).
   // Cocoa mouse buttons carry authoritative modifier flags even after
@@ -186,6 +196,128 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
                          bool campaign_rotate_enabled, bool text_input_active,
                          bool option_rotates = false, bool m2ex_mode = false);
+
+// A formation drag whose button is up with no release event has lost that event. It must be
+// cancelled, never committed. `up_since_ms` is caller-owned state, 0 while nothing is wrong.
+inline constexpr uint64_t kDragReleaseLostMs = 500;
+bool IsDragReleaseLost(bool left_button_down, uint64_t now_ms, uint64_t last_drag_event_ms,
+                       uint64_t* up_since_ms);
+
+struct DragSpot {
+  float x = 0.0f;
+  float z = 0.0f;
+};
+
+// The dragged formation does not fit at `to`. Finds a spot that does, close to it: along the line
+// from `from`, then sliding along whichever axis is free, then (only if the formation no longer
+// fits at `from` either) around `from`. `fits` may draw each spot it accepts. False if none found.
+template <typename Fits>
+bool FindNearestDragSpot(const DragSpot& from, const DragSpot& to, bool fits_at_from, Fits&& fits,
+                         DragSpot* out) {
+  bool found = false;
+  DragSpot best = from;
+  auto advance = [&](const DragSpot& goal, bool try_goal) {
+    const DragSpot start = best;
+    const float dx = goal.x - start.x;
+    const float dz = goal.z - start.z;
+    if (dx * dx + dz * dz < 0.01f) return;
+    auto at = [&](float t) { return DragSpot{start.x + dx * t, start.z + dz * t}; };
+    constexpr float kStep = 0.125f;
+    for (float t = try_goal ? 1.0f : 1.0f - kStep; t > 0.0f; t -= kStep) {
+      if (!fits(at(t))) continue;
+      float good = t;
+      float bad = t + kStep;
+      if (t < 1.0f) {
+        for (int i = 0; i < 3; ++i) {
+          const float mid = 0.5f * (good + bad);
+          if (fits(at(mid))) good = mid;
+          else bad = mid;
+        }
+      }
+      best = at(good);
+      found = true;
+      return;
+    }
+  };
+  advance(to, false);
+  if (found || fits_at_from) {
+    const float ax = to.x > best.x ? to.x - best.x : best.x - to.x;
+    const float az = to.z > best.z ? to.z - best.z : best.z - to.z;
+    const DragSpot along_x{to.x, best.z};
+    const DragSpot along_z{best.x, to.z};
+    const float x_before = best.x;
+    const float z_before = best.z;
+    advance(ax >= az ? along_x : along_z, true);
+    if (best.x == x_before && best.z == z_before) advance(ax >= az ? along_z : along_x, true);
+  } else {
+    constexpr float kDiag = 0.70710678f;
+    constexpr float kDirs[8][2] = {{1, 0},  {-1, 0},         {0, 1},          {0, -1},
+                                   {kDiag, kDiag}, {-kDiag, kDiag}, {kDiag, -kDiag}, {-kDiag, -kDiag}};
+    for (float radius = 5.0f; !found && radius <= 20.0f; radius *= 2.0f) {
+      for (const auto& d : kDirs) {
+        const DragSpot p{from.x + d[0] * radius, from.z + d[1] * radius};
+        if (!fits(p)) continue;
+        best = p;
+        found = true;
+        break;
+      }
+    }
+  }
+  if (found) *out = best;
+  return found;
+}
+
+// The heading closest to `wanted`, on the short way round from `start`, that `fits` accepts.
+template <typename Fits>
+bool FindNearestDragAngle(uint16_t start, uint16_t wanted, Fits&& fits, uint16_t* out) {
+  const int32_t turn = static_cast<int16_t>(static_cast<uint16_t>(wanted - start));
+  for (int32_t step = 8; step > 0; --step) {
+    const auto angle = static_cast<uint16_t>(start + turn * step / 8);
+    if (fits(angle)) {
+      *out = angle;
+      return true;
+    }
+    if (turn == 0) break;
+  }
+  return false;
+}
+
+// Why a formation ghost is not following the pointer.
+enum class DragStall : uint8_t {
+  None = 0,
+  NoGround,           // The engine's ground pick misses (sky, off the map).
+  PickNotFollowing,   // The pointer moves but the engine's ground position does not.
+  PlacementRejected,  // The engine refuses the formation at the picked spot.
+  RotateModifier,     // Position is locked while the rotate modifier is held.
+};
+const char* DragStallName(DragStall s);
+
+struct DragStallSample {
+  uint64_t now_ms = 0;
+  int32_t pointer_x = 0;
+  int32_t pointer_y = 0;
+  bool ground_hit = false;
+  bool accepted = false;
+  bool position_locked = false;
+  float ground_x = 0.0f;
+  float ground_z = 0.0f;
+};
+
+// Reports a stall once it has lasted kDragStallMs while the pointer moved, at most once per
+// kDragStallLogMs.
+inline constexpr uint64_t kDragStallMs = 500;
+inline constexpr uint64_t kDragStallLogMs = 1000;
+inline constexpr int32_t kDragStallPointerPx = 16;
+class DragStallDetector {
+ public:
+  void Reset() { *this = DragStallDetector{}; }
+  DragStall Update(const DragStallSample& s);
+
+ private:
+  DragStall current_ = DragStall::None;
+  DragStallSample since_{};
+  uint64_t last_report_ms_ = 0;
+};
 
 struct ParsedExtraCommand {
   enum class Kind {
@@ -300,7 +432,13 @@ struct ClickEdge {
   uint32_t mk = 0;  // MK_* flags for wParam
   uint64_t t_ms = 0;
   uint32_t ticks = 0;
+  int32_t view_w = 0;  // Cocoa content size in backing pixels when x/y were read (0 = unknown)
+  int32_t view_h = 0;
 };
+
+// Maps a coordinate in a view `src` pixels wide to a client area `dst` pixels wide, so a rescued
+// click lands where the player pointed when the two sizes differ. Unusable sizes return v as is.
+int32_t ClientPixel(int32_t v, int32_t src, int32_t dst);
 
 class ClickRescue {
  public:
@@ -320,6 +458,17 @@ class ClickRescue {
   }
   // Once per game frame: appends overdue edges from both buttons to `deliver`.
   void Tick(uint64_t now_ms, std::vector<ClickEdge>* deliver);
+  // Pointer position Cocoa reported with no button held. It is handed out by TakeHover only when
+  // the game received no mouse move of its own (ClearHover) and no click edge is waiting.
+  static constexpr uint64_t kHoverSettleMs = 33;
+  static constexpr uint64_t kHoverRepeatMs = 100;
+  static constexpr uint64_t kHoverMaxAgeMs = 250;
+  void NoteHover(const ClickEdge& edge);
+  bool TakeHover(uint64_t now_ms, ClickEdge* out);
+  void ClearHover();
+  // Drops every button press that has not reached the game, with the edges queued after it.
+  // Releases of presses the game already saw stay queued.
+  void CancelPendingPresses();
   void Reset();
   size_t pending() const { return queues_[0].pending.size() + queues_[1].pending.size(); }
 
@@ -332,6 +481,84 @@ class ClickRescue {
   };
   void MarkRescued(ButtonQueue& q, const ClickEdge& e, uint64_t now_ms);
   ButtonQueue queues_[2];
+  ClickEdge hover_{};
+  bool has_hover_ = false;
+  uint64_t hover_since_ms_ = 0;
+  uint64_t last_hover_ms_ = 0;
 };
+
+// The battle pause key (P) toggles, so a rescued press must never land twice. Same idea as
+// ClickRescue: a press the game has not seen after kDelayMs is delivered once, and a real
+// message that turns up shortly after is dropped.
+class PauseKeyRescue {
+ public:
+  static constexpr uint64_t kDelayMs = 90;
+  static constexpr uint64_t kMaxAgeMs = 1000;
+  static constexpr uint64_t kSuppressMs = 600;
+
+  void NoteCocoa(uint64_t now_ms) { pending_ms_ = now_ms; }
+  // A real key-down reached the game. False: duplicate of a rescued press, drop it.
+  bool OnCoreKeyDown(uint64_t now_ms);
+  // Once per game frame. True: deliver the press now; *late_ms is how long it was missing.
+  bool Tick(uint64_t now_ms, uint64_t* late_ms);
+  void Reset() { pending_ms_ = suppress_until_ms_ = 0; }
+
+ private:
+  uint64_t pending_ms_ = 0;
+  uint64_t suppress_until_ms_ = 0;
+};
+
+// Breaks a resize loop: the game window repeatedly shrunk from one size to a much smaller one and
+// restored. The third shrink between the same two sizes within kLoopSeconds is refused, and so
+// are further ones for kSuppressSeconds.
+class WindowResizeGuard {
+ public:
+  struct Size {
+    int w = 0;
+    int h = 0;
+    bool operator==(const Size& o) const { return w == o.w && h == o.h; }
+  };
+  static constexpr double kLoopSeconds = 2.0;
+  static constexpr double kSuppressSeconds = 1.5;
+  static constexpr int kLoopSteps = 5;  // shrink, grow, shrink, grow, shrink
+
+  // True: skip this frame change. `eligible` is false whenever the player or macOS may
+  // legitimately be resizing (live resize, mouse held, full screen, inactive window).
+  bool ShouldSuppress(Size current, Size next, double now_s, bool eligible);
+  void Reset() { *this = WindowResizeGuard{}; }
+
+ private:
+  Size large_{};
+  Size small_{};
+  double since_s_ = 0.0;
+  double suppress_until_s_ = 0.0;
+  int steps_ = 0;
+};
+
+// CFeralNSWindow.mFrameState: 1 = live resize, 2 = live drag. If the matching end event is lost
+// the window stays in that state and ignores input.
+inline constexpr int kFrameStateIdle = 0;
+inline constexpr int kFrameStateLiveResize = 1;
+inline constexpr int kFrameStateLiveDrag = 2;
+
+class StuckFrameStateGuard {
+ public:
+  static constexpr double kStuckSeconds = 0.35;
+  // True once the state has contradicted the mouse for kStuckSeconds.
+  bool Update(int state, bool left_button_down, bool in_live_resize, double now_s);
+
+ private:
+  int last_state_ = kFrameStateIdle;
+  double stale_since_s_ = 0.0;
+};
+
+// Battle::SetPlayerPaused leaves the battle-wide pause flag out of step with the per-player ones.
+// Sets it to "any player paused" when `player` belongs to the battle. Returns true if it changed
+// something; *previous then holds the old value.
+bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previous);
+
+// True for a keyboard shortcut action that is not allowed to run: "toggle_sound" (Alt+S), which
+// ordinary camera movement with Option held could trigger.
+bool IsBlockedShortcutAction(const char* action);
 
 }  // namespace mfmtw::qol

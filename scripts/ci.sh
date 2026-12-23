@@ -22,6 +22,17 @@ if grep -rnE --exclude=ci.sh 'ironcrown-tw' app/ scripts/; then
   exit 1
 fi
 
+echo "== Every extender source file is built, every launcher switch reaches the extender"
+for src in feral-extender/src/*.cpp feral-extender/src/*.mm; do
+  for script in scripts/ci.sh scripts/build-local.sh; do
+    grep -qF "$src" "$script" || { echo "$src is not built by $script" >&2; exit 1; }
+  done
+done
+grep -oE 'env\["MFMTW_[A-Z0-9_]+"\]' app/EffectiveLaunchPlan.swift | grep -oE 'MFMTW_[A-Z0-9_]+' | sort -u |
+  while read -r name; do
+    grep -rqF "\"$name\"" feral-extender/src || { echo "The extender does not read $name" >&2; exit 1; }
+  done
+
 echo "== python scripts compile"
 python3 - <<'PY'
 import pathlib
@@ -42,12 +53,34 @@ echo "== QoL, M2EX config & garrison unit test"
   -o "$out/qol_features_test"
 "$out/qol_features_test"
 
+echo "== Rescue, window guard, pause flag & army card unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/feralex_config.cpp \
+  feral-extender/src/garrison.cpp \
+  feral-extender/tests/input_window_test.cpp \
+  -o "$out/input_window_test"
+"$out/input_window_test"
+
+echo "== Space destination marker selection unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/tests/formation_markers_test.cpp \
+  -o "$out/formation_markers_test"
+"$out/formation_markers_test"
+
 echo "== Granny legacy anim -> GR2 converter unit test"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
   feral-extender/src/granny_anim_convert.cpp \
   feral-extender/tests/granny_anim_convert_test.cpp \
   -o "$out/granny_anim_convert_test"
 "$out/granny_anim_convert_test"
+
+echo "== Late-faction storage unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/faction_ext_codec_test.cpp \
+  -o "$out/faction_ext_codec_test"
+"$out/faction_ext_codec_test"
 
 echo "== x86_64 hook engine unit test (Rosetta 2)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
@@ -56,6 +89,16 @@ echo "== x86_64 hook engine unit test (Rosetta 2)"
   feral-extender/tests/hook_engine_test.cpp \
   -o "$out/hook_engine_test"
 "$out/hook_engine_test"
+
+echo "== Viewport shrink fix unit test (Rosetta 2)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/hook_engine.cpp \
+  feral-extender/src/qol_features.cpp \
+  feral-extender/src/hooks_viewport.cpp \
+  feral-extender/tests/viewport_fix_test.cpp \
+  -o "$out/viewport_fix_test"
+"$out/viewport_fix_test"
 
 echo "== Campaign loading, movie input and end-turn regression tests (Rosetta 2)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
@@ -73,15 +116,21 @@ echo "== Feral extender dylib compiles for x86_64"
   -o "$out/input_cocoa.o"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
   -I feral-extender/src \
+  feral-extender/src/window_cocoa.mm \
+  -o "$out/window_cocoa.o"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I feral-extender/src \
   feral-extender/src/fps_overlay.mm \
   -o "$out/fps_overlay.o"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
   "$out/input_cocoa.o" \
+  "$out/window_cocoa.o" \
   "$out/fps_overlay.o" \
   feral-extender/src/feral_extender_entry.cpp \
   feral-extender/src/hook_engine.cpp \
   feral-extender/src/hooks_input_battle.cpp \
+  feral-extender/src/hooks_viewport.cpp \
   feral-extender/src/granny_anim_convert.cpp \
   feral-extender/src/hooks_granny_anim.cpp \
   feral-extender/src/hooks_camera_speed.cpp \
@@ -90,6 +139,8 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/hooks_combat_fixes.cpp \
   feral-extender/src/hooks_battle_terrain.cpp \
   feral-extender/src/hooks_cas_fix.cpp \
+  feral-extender/src/hooks_engine_safety.cpp \
+  feral-extender/src/hooks_sound_watch.cpp \
   feral-extender/src/hooks_limits.cpp \
   feral-extender/src/hooks_regions.cpp \
   feral-extender/src/hooks_factions.cpp \
@@ -111,7 +162,7 @@ echo "   $dylib_arch"
 
 if command -v swiftc >/dev/null 2>&1; then
   echo "== Swift Phase 2 translator & preferences unit test"
-  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+  swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$out/swift-modcache" \
     app/AppModels.swift \
     app/ESTWAddOns.swift \
@@ -125,12 +176,13 @@ if command -v swiftc >/dev/null 2>&1; then
   "$out/phase2_translator_test"
 
   echo "== Swift M2EX mode, migration & stock-launch test"
-  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+  swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$out/swift-modcache" \
     app/AppModels.swift \
     app/ESTWAddOns.swift \
     app/EffectiveLaunchPlan.swift \
     app/FeralPreferencesStore.swift \
+    app/ViewportFixReport.swift \
     tests/feralex_mode_test.swift \
     -framework Foundation \
     -o "$out/feralex_mode_test"

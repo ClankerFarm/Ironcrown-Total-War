@@ -170,6 +170,10 @@ enum FeralPreferencesStore {
         }
         if let fullscreen = prefs.fullscreen {
             upsertValue(named: "FullScreen", type: "integer", text: fullscreen ? "1" : "0", under: setupKey)
+            // Feral keeps display settings per graphics card and reads those first.
+            if let profile = displayProfile(in: setupKey) {
+                upsertValue(named: "FullScreen", type: "integer", text: fullscreen ? "1" : "0", under: profile)
+            }
         }
         // Always keep NoMovies=0 in Feral's engine so in-campaign historic_event popup videos play.
         // Startup splash/intro skipping when prefs.skipMovies=true is handled selectively by
@@ -229,6 +233,22 @@ enum FeralPreferencesStore {
                     enableEventMovies: prefs.enableEventMovies
                 )
             }
+        }
+    }
+
+    /// The window mode Feral has stored for the graphics card in use, or `nil` when it is unknown.
+    static func savedFullscreen(at preferencesURL: URL = AppConstants.feralPreferencesDataURL) -> Bool? {
+        guard let root = (try? XMLDocument(contentsOf: preferencesURL, options: []))?.rootElement(),
+              root.name == "registry",
+              let setupKey = findKeyPath(setupKeyPath, under: root) else {
+            return nil
+        }
+        let stored = displayProfile(in: setupKey).flatMap { value("FullScreen", in: $0) }
+            ?? value("FullScreen", in: setupKey)
+        switch stored {
+        case "0": return false
+        case "1": return true
+        default: return nil
         }
     }
 
@@ -480,6 +500,35 @@ enum FeralPreferencesStore {
             }
         }
         return current
+    }
+
+    private static func value(_ name: String, in key: XMLElement) -> String? {
+        key.elements(forName: "value")
+            .first { $0.attribute(forName: "name")?.stringValue == name }?
+            .stringValue?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Feral stores display settings in one subkey of Setup per graphics card. Returns the one for
+    /// the card named in `CardRenderer`, or the only one there is when no card is named.
+    private static func displayProfile(in setupKey: XMLElement) -> XMLElement? {
+        let profiles = setupKey.elements(forName: "key").filter { key in
+            value("FullScreen", in: key) != nil
+                || (value("ScreenW", in: key) != nil && value("ScreenH", in: key) != nil)
+        }
+        guard let renderer = value("CardRenderer", in: setupKey), !renderer.isEmpty else {
+            return profiles.count == 1 ? profiles[0] : nil
+        }
+        // The renderer may add detail after the card's name: "Apple M2" matches "Apple M2 (Metal)".
+        // The longest name wins, so an "Apple M2 Max" does not pick the "Apple M2" subkey.
+        var best: (name: String, key: XMLElement)?
+        for key in profiles {
+            guard let name = key.attribute(forName: "name")?.stringValue, !name.isEmpty,
+                  name == renderer || renderer.hasPrefix(name + " "),
+                  name.count > (best?.name.count ?? 0) else { continue }
+            best = (name, key)
+        }
+        return best?.key
     }
 
     private static func upsertValue(named name: String, type: String, text: String, under key: XMLElement) {

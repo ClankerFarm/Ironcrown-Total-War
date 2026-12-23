@@ -21,10 +21,16 @@ namespace mfmtw::garrison {
 
 enum class Role : uint8_t { Melee, Missile, Cavalry, Skip };
 
+// Where a unit's card goes in a grouped army strip. Unlike Role this also places generals'
+// bodyguards and mercenaries, which are Role::Skip because garrisons never use them.
+enum class CardClass : uint8_t { MeleeInfantry, RangedInfantry, Cavalry, Other };
+
 struct UnitInfo {
   Role role = Role::Melee;
   int cost = 0;    // recruitment cost (stat_cost), the quality measure
   int upkeep = 0;  // per turn (stat_cost)
+  CardClass card_class = CardClass::MeleeInfantry;
+  std::string card_group;  // weapon family: spear, sword, axe, bolt, arrow, ... (stat_pri)
 };
 
 // export_descr_unit.txt -> unit type (lower case) -> role and cost.
@@ -65,5 +71,21 @@ ReplenishRates RatesForLevel(int level);  // 0 off, 1 slow, 2 normal, 3 fast
 // never past full, none for an empty (destroyed) unit.
 int SoldiersToAdd(int current, int full, double rate);
 
+// Army strip grouping (Extra -> Group army cards).
+enum class CardRank : uint8_t { FactionLeader, FactionHeir, General, Troops };
+
+struct ArmyCard {
+  void* card = nullptr;
+  CardRank rank = CardRank::Troops;
+  CardClass card_class = CardClass::Other;
+  std::string group;  // UnitInfo::card_group (troops only)
+  std::string name;   // EDU type (troops only)
+  float strength = 0.0f;
+};
+
+// Faction leader, heir, other generals, then troops as melee infantry, ranged infantry, cavalry
+// and the rest; strongest first within each. Troops of one weapon family then stay together, and
+// so do units of one type within it. Cards that compare equal keep their order.
+void GroupArmyCards(std::vector<ArmyCard>* cards);
 
 }  // namespace mfmtw::garrison

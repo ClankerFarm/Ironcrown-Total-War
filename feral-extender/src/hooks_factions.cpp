@@ -10,10 +10,12 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "battle_relocs.h"
 #include "campaign_header.h"
 #include "campaign_relocs.h"
+#include "faction_ext_codec.h"
 #include "feral_addresses.h"
 #include "hook_engine.h"
 #include "qol_features.h"
@@ -191,6 +193,8 @@ uint8_t* g_bss_103a85820_slab = nullptr;
 uint8_t* g_bss_103a09cd8_slab = nullptr;
 uint8_t* g_bss_1039ff0f4_slab = nullptr;
 uint8_t* g_bss_103a0a498_slab = nullptr;
+
+std::array<uint8_t, 64> ComputeSettlementInfluence(const uint8_t* settlement);
 
 int8_t SpyingGetLevel(const uint8_t* self, uint32_t fac_id) {
   if (!self || fac_id >= 64u) return -1;
@@ -595,9 +599,20 @@ __attribute__((visibility("hidden"), used)) uint32_t MfmtwGetSettlementInfluence
     const uint8_t* settlement, uint32_t fac_id) {
   if (!settlement || fac_id >= 64u) return 0u;
   if (fac_id < 31u) return settlement[0x27cu + fac_id];
+  {
+    std::lock_guard<std::mutex> lock(g_settlement_influence_mu);
+    const auto it = g_settlement_influence.find(reinterpret_cast<uintptr_t>(settlement));
+    if (it != g_settlement_influence.end()) return it->second[fac_id];
+  }
+  // Not in the save: after a load the values are missing until the settlement's next update. They
+  // follow from the buildings alone, so work them out now. The caller keeps only two xmm registers.
+  alignas(16) uint8_t fpu[512];
+  __asm__ volatile("fxsave64 %0" : "=m"(fpu));
+  const std::array<uint8_t, 64> scores = ComputeSettlementInfluence(settlement);
+  __asm__ volatile("fxrstor64 %0" : : "m"(fpu));
   std::lock_guard<std::mutex> lock(g_settlement_influence_mu);
-  const auto it = g_settlement_influence.find(reinterpret_cast<uintptr_t>(settlement));
-  return it != g_settlement_influence.end() ? it->second[fac_id] : 0u;
+  g_settlement_influence.emplace(reinterpret_cast<uintptr_t>(settlement), scores);
+  return scores[fac_id];
 }
 
 __attribute__((naked)) void StubSettlementInfluenceRead() {
@@ -1556,6 +1571,285 @@ void HookedDiplomacyCtor(uint8_t* self) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Late factions (32..63) in crusades/jihads, diplomacy deals and scouting. Storage rules live in
+// faction_ext_codec.h.
+// ---------------------------------------------------------------------------------------------
+
+// High halves of the crusade (campaign+0x580) and jihad (campaign+0x740) masks: +0x190 joined,
+// +0x194 on the way, +0x198, +0x19c. Simulation thread only, like the masks they extend.
+uint32_t g_crusade_high[2][4]{};
+uint32_t g_crusade_pending[2][4]{};
+bool g_crusade_pending_set = false;
+
+uint32_t* CrusadeHigh(const uint32_t* field) {
+  if (!g_reloc_campaign) return nullptr;
+  const uintptr_t off = reinterpret_cast<uintptr_t>(field) - reinterpret_cast<uintptr_t>(g_reloc_campaign);
+  if (off >= 0x710u && off < 0x720u) return &g_crusade_high[0][(off - 0x710u) / 4u];
+  if (off >= 0x8d0u && off < 0x8e0u) return &g_crusade_high[1][(off - 0x8d0u) / 4u];
+  return nullptr;
+}
+
+extern "C" {
+#define MFMTW_STUB_FN __attribute__((visibility("hidden"), used))
+
+MFMTW_STUB_FN uint32_t MfmtwCrusadeTest(const uint32_t* field, uint64_t mask) {
+  const uint32_t* high = CrusadeHigh(field);
+  return ((*field & static_cast<uint32_t>(mask)) != 0u ||
+          (high && (*high & static_cast<uint32_t>(mask >> 32)) != 0u))
+             ? 1u
+             : 0u;
+}
+MFMTW_STUB_FN uint32_t MfmtwCrusadeTestFid(const uint32_t* field, uint32_t fid) {
+  return MfmtwCrusadeTest(field, 1ULL << (fid & 63u));
+}
+MFMTW_STUB_FN uint32_t MfmtwCrusadeAny(const uint32_t* field) {
+  const uint32_t* high = CrusadeHigh(field);
+  return (*field != 0u || (high && *high != 0u)) ? 1u : 0u;
+}
+MFMTW_STUB_FN void MfmtwCrusadeOr(uint32_t* field, uint64_t mask) {
+  *field |= static_cast<uint32_t>(mask);
+  if (uint32_t* high = CrusadeHigh(field)) *high |= static_cast<uint32_t>(mask >> 32);
+}
+MFMTW_STUB_FN void MfmtwCrusadeJoin(uint8_t* crusade, uint32_t fid) {
+  MfmtwCrusadeOr(reinterpret_cast<uint32_t*>(crusade + 0x190u), 1ULL << (fid & 63u));
+  MfmtwCrusadeOr(reinterpret_cast<uint32_t*>(crusade + 0x194u), 1ULL << (fid & 63u));
+}
+MFMTW_STUB_FN void MfmtwCrusadeClearFid(uint32_t* field, uint32_t fid) {
+  const uint64_t mask = 1ULL << (fid & 63u);
+  *field &= ~static_cast<uint32_t>(mask);
+  if (uint32_t* high = CrusadeHigh(field)) *high &= ~static_cast<uint32_t>(mask >> 32);
+}
+MFMTW_STUB_FN void MfmtwCrusadeZero(uint32_t* field) {
+  *field = 0u;
+  if (uint32_t* high = CrusadeHigh(field)) *high = 0u;
+}
+MFMTW_STUB_FN void MfmtwCrusadeReset(uint8_t* crusade) {
+  for (uint32_t i = 0; i < 4u; ++i) {
+    if (uint32_t* high = CrusadeHigh(reinterpret_cast<uint32_t*>(crusade + 0x190u + i * 4u))) *high = 0u;
+  }
+}
+
+MFMTW_STUB_FN uint32_t MfmtwDealHasA(const uint8_t* deal, uint32_t fid) {
+  return codec::DealHasTerm(deal, codec::kDealSideA, fid) ? 1u : 0u;
+}
+MFMTW_STUB_FN uint32_t MfmtwDealHasB(const uint8_t* deal, uint32_t fid) {
+  return codec::DealHasTerm(deal, codec::kDealSideB, fid) ? 1u : 0u;
+}
+MFMTW_STUB_FN int32_t MfmtwDealValueA(const uint8_t* deal, uint32_t fid) {
+  return codec::DealTermValue(deal, codec::kDealSideA, fid);
+}
+MFMTW_STUB_FN int32_t MfmtwDealValueB(const uint8_t* deal, uint32_t fid) {
+  return codec::DealTermValue(deal, codec::kDealSideB, fid);
+}
+
+MFMTW_STUB_FN void MfmtwSpySet(uint8_t* self, uint32_t fid, int32_t level) {
+  SpyingSetLevelRaw(self, fid, static_cast<int8_t>(level));
+}
+MFMTW_STUB_FN int32_t MfmtwSpyGet(const uint8_t* self, uint32_t fid) { return SpyingGetLevel(self, fid); }
+}  // extern "C"
+
+// The patched instructions sit in the middle of engine functions, so a stub keeps every register
+// except the one it is meant to produce. After MFMTW_KEEP the saved %rax/%rdx are at 64/48(%rsp).
+#define MFMTW_KEEP \
+  "pushq %rax\n pushq %rcx\n pushq %rdx\n pushq %rsi\n pushq %rdi\n" \
+  "pushq %r8\n pushq %r9\n pushq %r10\n pushq %r11\n"
+#define MFMTW_CALL(fn) \
+  "pushq %rbp\n movq %rsp, %rbp\n andq $-16, %rsp\n subq $256, %rsp\n" \
+  "movups %xmm0, 0(%rsp)\n movups %xmm1, 16(%rsp)\n movups %xmm2, 32(%rsp)\n movups %xmm3, 48(%rsp)\n" \
+  "movups %xmm4, 64(%rsp)\n movups %xmm5, 80(%rsp)\n movups %xmm6, 96(%rsp)\n movups %xmm7, 112(%rsp)\n" \
+  "movups %xmm8, 128(%rsp)\n movups %xmm9, 144(%rsp)\n movups %xmm10, 160(%rsp)\n movups %xmm11, 176(%rsp)\n" \
+  "movups %xmm12, 192(%rsp)\n movups %xmm13, 208(%rsp)\n movups %xmm14, 224(%rsp)\n movups %xmm15, 240(%rsp)\n" \
+  "callq " fn "\n" \
+  "movups 0(%rsp), %xmm0\n movups 16(%rsp), %xmm1\n movups 32(%rsp), %xmm2\n movups 48(%rsp), %xmm3\n" \
+  "movups 64(%rsp), %xmm4\n movups 80(%rsp), %xmm5\n movups 96(%rsp), %xmm6\n movups 112(%rsp), %xmm7\n" \
+  "movups 128(%rsp), %xmm8\n movups 144(%rsp), %xmm9\n movups 160(%rsp), %xmm10\n movups 176(%rsp), %xmm11\n" \
+  "movups 192(%rsp), %xmm12\n movups 208(%rsp), %xmm13\n movups 224(%rsp), %xmm14\n movups 240(%rsp), %xmm15\n" \
+  "movq %rbp, %rsp\n popq %rbp\n"
+#define MFMTW_RESTORE \
+  "popq %r11\n popq %r10\n popq %r9\n popq %r8\n" \
+  "popq %rdi\n popq %rsi\n popq %rdx\n popq %rcx\n popq %rax\n retq\n"
+// ZF ends up as after the replaced test/cmp: set when the helper returned 0. pop keeps flags.
+#define MFMTW_FLAGS_RESTORE "testl %eax, %eax\n" MFMTW_RESTORE
+#define MFMTW_NAKED_STUB(name, body) \
+  __attribute__((naked)) void name() { __asm__ volatile(body); }
+
+// testl %eax, 0x190(%r13)
+MFMTW_NAKED_STUB(StubCrusadeJoinedR13, MFMTW_KEEP "leaq 0x190(%r13), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+// movl 0x198(%r13), %eax; andl %edx, %eax   (%eax: non-zero when set)
+MFMTW_NAKED_STUB(StubCrusadeField198, MFMTW_KEEP "leaq 0x198(%r13), %rdi\n movq %rdx, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") "movl %eax, %eax\n movq %rax, 64(%rsp)\n" MFMTW_FLAGS_RESTORE)
+// andl 0x19c(%r13), %edx
+MFMTW_NAKED_STUB(StubCrusadeField19cEdx, MFMTW_KEEP "leaq 0x19c(%r13), %rdi\n movq %rdx, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") "movl %eax, %eax\n movq %rax, 48(%rsp)\n" MFMTW_FLAGS_RESTORE)
+// testl %eax, 0x19c(%rbx)
+MFMTW_NAKED_STUB(StubCrusadeField19cRbx, MFMTW_KEEP "leaq 0x19c(%rbx), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+// orl %eax, 0x19c(%rbx)
+MFMTW_NAKED_STUB(StubCrusadeOr19c, MFMTW_KEEP "leaq 0x19c(%rbx), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeOr") MFMTW_RESTORE)
+// cmpl $0, 0x194(%rbx)
+MFMTW_NAKED_STUB(StubCrusadeAny194, MFMTW_KEEP "leaq 0x194(%rbx), %rdi\n"
+                 MFMTW_CALL("_MfmtwCrusadeAny") MFMTW_FLAGS_RESTORE)
+// mask = 1 << faction(%r14)->id; testl mask, (%r15)
+MFMTW_NAKED_STUB(StubCrusadeTestR15, MFMTW_KEEP "movq %r15, %rdi\n movl 0x168(%r14), %esi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTestFid") MFMTW_FLAGS_RESTORE)
+// mask = 1 << faction(%r14)->id; andl ~mask, (%r15)
+MFMTW_NAKED_STUB(StubCrusadeClearR15, MFMTW_KEEP "movq %r15, %rdi\n movl 0x168(%r14), %esi\n"
+                 MFMTW_CALL("_MfmtwCrusadeClearFid") MFMTW_RESTORE)
+// cmpl $0, (%r15); movl -0x2c(%rbp), %r14d
+MFMTW_NAKED_STUB(StubCrusadeAnyR15, "movl -0x2c(%rbp), %r14d\n" MFMTW_KEEP "movq %r15, %rdi\n"
+                 MFMTW_CALL("_MfmtwCrusadeAny") MFMTW_FLAGS_RESTORE)
+// movl $0, (%r15)
+MFMTW_NAKED_STUB(StubCrusadeZeroR15, MFMTW_KEEP "movq %r15, %rdi\n"
+                 MFMTW_CALL("_MfmtwCrusadeZero") MFMTW_RESTORE)
+// already joined?  0x190(%rbx) against id %r13d
+MFMTW_NAKED_STUB(StubCrusadeAlreadyJoined, MFMTW_KEEP "leaq 0x190(%rbx), %rdi\n movl %r13d, %esi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTestFid") MFMTW_FLAGS_RESTORE)
+// record the join in 0x190 and 0x194
+MFMTW_NAKED_STUB(StubCrusadeJoin, MFMTW_KEEP "movq %rbx, %rdi\n movl %r13d, %esi\n"
+                 MFMTW_CALL("_MfmtwCrusadeJoin") MFMTW_RESTORE)
+// movups %xmm0, 0x190(%rdi) in the three constructors/resets
+MFMTW_NAKED_STUB(StubCrusadeReset, "movups %xmm0, 0x190(%rdi)\n" MFMTW_KEEP
+                 MFMTW_CALL("_MfmtwCrusadeReset") MFMTW_RESTORE)
+// campaign-level readers: testl %eax|%edx, 0x710|0x8d0(campaign)
+MFMTW_NAKED_STUB(StubCrusade710R14, MFMTW_KEEP "leaq 0x710(%r14), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubCrusade710R13, MFMTW_KEEP "leaq 0x710(%r13), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubCrusade8d0R14, MFMTW_KEEP "leaq 0x8d0(%r14), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubCrusade8d0R13, MFMTW_KEEP "leaq 0x8d0(%r13), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubCrusade710RbxEdx, MFMTW_KEEP "leaq 0x710(%rbx), %rdi\n movq %rdx, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubCrusade8d0RbxEax, MFMTW_KEEP "leaq 0x8d0(%rbx), %rdi\n movq %rax, %rsi\n"
+                 MFMTW_CALL("_MfmtwCrusadeTest") MFMTW_FLAGS_RESTORE)
+
+// Deal terms, applied (deal in %rbx) and listed (deal in %rax, then %r14), faction in %r15.
+MFMTW_NAKED_STUB(StubDealApplyHasB, MFMTW_KEEP "movq %rbx, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealHasB") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubDealApplyHasA, MFMTW_KEEP "movq %rbx, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealHasA") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubDealApplyValueB, MFMTW_KEEP "movq %rbx, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealValueB") "movl %eax, %eax\n movq %rax, 64(%rsp)\n" MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubDealApplyValueA, MFMTW_KEEP "movq %rbx, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealValueA") "movl %eax, %eax\n movq %rax, 64(%rsp)\n" MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubDealListHasB, MFMTW_KEEP "movq %rax, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealHasB") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubDealListHasA, MFMTW_KEEP "movq %rax, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealHasA") MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubDealListValueB, MFMTW_KEEP "movq %r14, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealValueB") "movl %eax, %r13d\n" MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubDealListValueA, MFMTW_KEEP "movq %r14, %rdi\n movl %r15d, %esi\n"
+                 MFMTW_CALL("_MfmtwDealValueA") "movl %eax, %ebx\n" MFMTW_RESTORE)
+// testl %eax, mask(%rbx) with %eax = factions not allowed as a term. The late-faction marker is
+// not a faction, so leave it out of the comparison.
+MFMTW_NAKED_STUB(StubDealAllowedA, "pushq %rax\n andl $0x7fffffff, %eax\n testl %eax, 0xdc(%rbx)\n popq %rax\n retq\n")
+MFMTW_NAKED_STUB(StubDealAllowedB, "pushq %rax\n andl $0x7fffffff, %eax\n testl %eax, 0xe0(%rbx)\n popq %rax\n retq\n")
+
+// Scouting levels written or read inline at object+0x18+8+id. For ids above 30 the stock writes hit
+// the two random seeds behind the array.
+MFMTW_NAKED_STUB(StubSpyResetUnitRaxR15, MFMTW_KEEP "leaq 0x18(%rax), %rdi\n movl %r15d, %esi\n movl $-1, %edx\n"
+                 MFMTW_CALL("_MfmtwSpySet") MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubSpyResetUnitRsiRcx, MFMTW_KEEP "leaq 0x18(%rsi), %rdi\n movl %ecx, %esi\n movl $-1, %edx\n"
+                 MFMTW_CALL("_MfmtwSpySet") MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubSpySetArmyRbxR14, MFMTW_KEEP "leaq 0x18(%rbx), %rdi\n movl %r14d, %esi\n movsbl %al, %edx\n"
+                 MFMTW_CALL("_MfmtwSpySet") MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubSpySetArmyR14Rax, MFMTW_KEEP "leaq 0x18(%r14), %rdi\n movl %eax, %esi\n movsbl %bl, %edx\n"
+                 MFMTW_CALL("_MfmtwSpySet") MFMTW_RESTORE)
+MFMTW_NAKED_STUB(StubSpyGetArmyRdiRax, MFMTW_KEEP "leaq 0x18(%rdi), %rdi\n movl %eax, %esi\n"
+                 MFMTW_CALL("_MfmtwSpyGet") "movl %eax, %r13d\n" MFMTW_RESTORE)
+// cmpb $-1, level   (ZF set when unknown)
+MFMTW_NAKED_STUB(StubSpyUnknownSettlement, MFMTW_KEEP "leaq 0x1e8(%r12), %rdi\n movl %eax, %esi\n"
+                 MFMTW_CALL("_MfmtwSpyGet") "incl %eax\n" MFMTW_FLAGS_RESTORE)
+MFMTW_NAKED_STUB(StubSpyUnknownFort, MFMTW_KEEP "leaq 0x128(%r12), %rdi\n movl %eax, %esi\n"
+                 MFMTW_CALL("_MfmtwSpyGet") "incl %eax\n" MFMTW_FLAGS_RESTORE)
+
+void HookedBuildingSpyReset(uint8_t* building, uint32_t fid) { SpyingSetLevelRaw(building, fid, -1); }
+
+void HookedCrusadeSetField198(uint8_t* crusade, const uint8_t* faction) {
+  MfmtwCrusadeOr(reinterpret_cast<uint32_t*>(crusade + 0x198u),
+                 1ULL << (*reinterpret_cast<const uint32_t*>(faction + 0x168u) & 63u));
+}
+
+void DealChanged(uint8_t* deal) { GameFn<void (*)(void*)>(0x100480750ULL)(deal); }
+void HookedDealSetB(uint8_t* deal, uint32_t fid, int32_t value) {
+  codec::DealSetTerm(deal, codec::kDealSideB, fid, value);
+  DealChanged(deal);
+}
+void HookedDealClearB(uint8_t* deal, uint32_t fid) {
+  codec::DealClearTerm(deal, codec::kDealSideB, fid);
+  DealChanged(deal);
+}
+void HookedDealSetA(uint8_t* deal, uint32_t fid, int32_t value) {
+  codec::DealSetTerm(deal, codec::kDealSideA, fid, value);
+  DealChanged(deal);
+}
+void HookedDealClearA(uint8_t* deal, uint32_t fid) {
+  codec::DealClearTerm(deal, codec::kDealSideA, fid);
+  DealChanged(deal);
+}
+
+// Scouting levels across save and load. While an object is being written its 31 bytes carry the
+// late factions in their unused high bits; they are put back as soon as the writer returns.
+class ScopedPackedSpying {
+ public:
+  explicit ScopedPackedSpying(uint8_t* info) : levels_(info + 8u) {
+    std::memcpy(stock_, levels_, codec::kSpySlots);
+    std::lock_guard<std::mutex> lock(g_spying_extra_mu);
+    const auto it = g_spying_extra.find(reinterpret_cast<uintptr_t>(info));
+    if (it == g_spying_extra.end()) return;
+    for (size_t i = 1; i < codec::kSpySlots; ++i) {
+      levels_[i] = codec::PackSpyByte(stock_[i], it->second[i]);
+    }
+  }
+  ~ScopedPackedSpying() { std::memcpy(levels_, stock_, codec::kSpySlots); }
+  ScopedPackedSpying(const ScopedPackedSpying&) = delete;
+  ScopedPackedSpying& operator=(const ScopedPackedSpying&) = delete;
+
+ private:
+  uint8_t* levels_;
+  uint8_t stock_[codec::kSpySlots];
+};
+
+void UnpackLoadedSpying(uint8_t* info) {
+  uint8_t* levels = info + 8u;
+  std::array<int8_t, 33> extra;
+  extra.fill(-1);
+  bool any = false;
+  for (size_t i = 0; i < codec::kSpySlots; ++i) {
+    uint8_t raw = 0;
+    int8_t late = -1;
+    if (!codec::UnpackSpyByte(levels[i], &raw, &late)) continue;
+    levels[i] = raw;
+    extra[i] = late;
+    any = any || late >= 0;
+  }
+  std::lock_guard<std::mutex> lock(g_spying_extra_mu);
+  if (any) g_spying_extra[reinterpret_cast<uintptr_t>(info)] = extra;
+  else g_spying_extra.erase(reinterpret_cast<uintptr_t>(info));
+}
+
+using ObjectIoFn = uint64_t (*)(uint8_t*, void*, void*, void*);
+enum SpyOwner { kSpyUnit, kSpySettlement, kSpyCharacter, kSpyFort, kSpyArmy, kSpyBuilding, kSpyOwnerCount };
+constexpr uint32_t kSpyInfoOff[kSpyOwnerCount] = {0x18u, 0x1e8u, 0x48u, 0x128u, 0x18u, 0x00u};
+ObjectIoFn g_orig_spy_save[kSpyOwnerCount]{};
+ObjectIoFn g_orig_spy_load[kSpyOwnerCount]{};
+
+template <SpyOwner kOwner>
+uint64_t HookedSpyOwnerSave(uint8_t* self, void* a2, void* a3, void* a4) {
+  const ScopedPackedSpying packed(self + kSpyInfoOff[kOwner]);
+  return g_orig_spy_save[kOwner](self, a2, a3, a4);
+}
+template <SpyOwner kOwner>
+uint64_t HookedSpyOwnerLoad(uint8_t* self, void* a2, void* a3, void* a4) {
+  const uint64_t ret = g_orig_spy_load[kOwner](self, a2, a3, a4);
+  UnpackLoadedSpying(self + kSpyInfoOff[kOwner]);
+  return ret;
+}
+
 void HookedDiplomacySave(uint8_t* self, void* stream) {
   auto save_raw = GameFn<void (*)(void*, const void*, uint32_t)>(addr::kFnStreamWriteBytes);
   auto save_cell = GameFn<void (*)(void*, void*)>(kFnDiplomacyCellSave);
@@ -1574,7 +1868,13 @@ void HookedDiplomacySave(uint8_t* self, void* stream) {
     return;
   }
 
-  save_raw(stream, self, 0x4000u);
+  if (FactionCountLive() < 64u) {
+    std::vector<uint8_t> matrix(self, self + 0x4000u);
+    codec::StoreCrusadeRow(matrix.data(), g_crusade_high);
+    save_raw(stream, matrix.data(), 0x4000u);
+  } else {
+    save_raw(stream, self, 0x4000u);
+  }
   for (size_t r = 0; r < 64u; ++r) {
     for (size_t c = 0; c < 64u; ++c) {
       save_cell(self + 0x4000u + r * 0x2100u + c * 0x84u, stream);
@@ -1603,6 +1903,12 @@ void HookedDiplomacyLoad(uint8_t* self, void* stream) {
   }
 
   read_raw(stream_impl, self, 0x4000u);
+  if (codec::TakeCrusadeRow(self, g_crusade_pending)) {
+    // The crusade objects are read separately and may reset their masks, so HookedCampaignLoad
+    // applies this once everything is in.
+    g_crusade_pending_set = true;
+    std::memcpy(g_crusade_high, g_crusade_pending, sizeof(g_crusade_high));
+  }
   for (size_t r = 0; r < 64u; ++r) {
     for (size_t c = 0; c < 64u; ++c) {
       load_cell(self + 0x4000u + r * 0x2100u + c * 0x84u, stream);
@@ -1700,6 +2006,7 @@ void HookedCampaignCtor(void* self) {
 }
 
 void HookedCampaignDtor(void* self) {
+  std::memset(g_crusade_high, 0, sizeof(g_crusade_high));
   {
     std::lock_guard<std::mutex> lock(g_settlement_influence_mu);
     g_settlement_influence.clear();
@@ -1756,7 +2063,13 @@ uint64_t HookedCampaignSave(uint8_t* self, void* a2, void* a3, void* a4) {
 uint64_t HookedCampaignLoad(uint8_t* self, void* a2, void* a3, void* a4) {
   FillOnes(reinterpret_cast<uint32_t*>(self + kCampNewArrAOff), 64u);
   FillOnes(reinterpret_cast<uint32_t*>(self + kCampNewArrBOff), 64u);
+  std::memset(g_crusade_high, 0, sizeof(g_crusade_high));
+  g_crusade_pending_set = false;
   const uint64_t ret = g_orig_camp_load(self, a2, a3, a4);
+  if (g_crusade_pending_set) {
+    std::memcpy(g_crusade_high, g_crusade_pending, sizeof(g_crusade_high));
+    g_crusade_pending_set = false;
+  }
   std::memcpy(self + kCampNewArrAOff, self + kCampOldArrAOff, 31u * sizeof(uint32_t));
   std::memcpy(self + kCampNewArrBOff, self + kCampOldArrBOff, 31u * sizeof(uint32_t));
   if (ret != 0ULL) {
@@ -2056,6 +2369,62 @@ std::vector<uint8_t> BuildBattleMaskCopyStub(int32_t dst_disp, int32_t src_disp)
   return s;
 }
 
+extern "C" uint64_t g_mfmtw_ret_battle_players_participating = 0;
+
+extern "C" void MfmtwUpdateBattlePlayersParticipating(uint8_t* battle) {
+  if (!battle) return;
+  const uint32_t num_players = *reinterpret_cast<const uint32_t*>(battle + 0x11420u);
+  const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(battle + 0x1101cu);
+  for (uint32_t i = 0u; i < num_players; ++i) {
+    uint8_t* player = battle + 0x11040u + static_cast<size_t>(i) * 0x20u;
+    const uint32_t fid = player[0x04u];
+    bool participating = false;
+    if (fid < 64u) {
+      const uint64_t bit = 1ULL << fid;
+      for (uint32_t a = 0u; a < num_alliances; ++a) {
+        const uint8_t* alliance = battle + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+        const uint64_t mask = GetFactionMask64(
+            reinterpret_cast<const uint32_t*>(alliance + 0x04u));
+        if ((mask & bit) != 0ULL) {
+          participating = true;
+          break;
+        }
+      }
+    }
+    player[0] = participating ? 1u : 0u;
+  }
+}
+
+__attribute__((naked)) void StubBattlePlayersParticipating() {
+  __asm__ volatile(
+      "pushq %rax\n"
+      "pushq %rcx\n"
+      "pushq %rdx\n"
+      "pushq %rsi\n"
+      "pushq %rdi\n"
+      "pushq %r8\n"
+      "pushq %r9\n"
+      "pushq %r10\n"
+      "pushq %r11\n"
+      "pushq %rbx\n"
+      "movq %rbx, %rdi\n"
+      "movq %rsp, %rbx\n"
+      "andq $-16, %rsp\n"
+      "callq _MfmtwUpdateBattlePlayersParticipating\n"
+      "movq %rbx, %rsp\n"
+      "popq %rbx\n"
+      "popq %r11\n"
+      "popq %r10\n"
+      "popq %r9\n"
+      "popq %r8\n"
+      "popq %rdi\n"
+      "popq %rsi\n"
+      "popq %rdx\n"
+      "popq %rcx\n"
+      "popq %rax\n"
+      "jmpq *_g_mfmtw_ret_battle_players_participating(%rip)\n");
+}
+
 uint8_t HookedBattleAllianceContainsOrHasRoom(const uint8_t* battle, uint32_t fid,
                                              uint32_t ref_fid) {
   if (!battle) return 0u;
@@ -2149,12 +2518,11 @@ uint32_t HookedBattleAddAlliance(uint8_t* self, const uint32_t* mask_ptr, void* 
 
 // SETTLEMENT::UpdateCulturalLoyalty (0x1006a2cc0) — stock allocates uint32_t[31] on stack
 // (-0xb0(%rbp)..-0x34(%rbp)), overflowing saved %rbx/%r13 for faction_id >= 31 -> SIGSEGV at 0x100470799.
-void HookedSettlementUpdateInfluence(uint8_t* settlement) {
-  if (!settlement) return;
+std::array<uint8_t, 64> ComputeSettlementInfluence(const uint8_t* settlement) {
   uint32_t scores[64]{};
   uint32_t total = 0u;
   const uint32_t num_bldgs = *reinterpret_cast<const uint32_t*>(settlement + 0xf90u);
-  auto get_bldg = GameFn<uint8_t* (*)(void*, uint32_t)>(0x1001c9e90ULL);
+  auto get_bldg = GameFn<uint8_t* (*)(const void*, uint32_t)>(0x1001c9e90ULL);
   auto get_weight = GameFn<uint32_t (*)(void*)>(0x100220cc0ULL);
   for (uint32_t i = 0u; i < num_bldgs; ++i) {
     uint8_t* bldg = get_bldg(settlement + 0x790u, i);
@@ -2181,6 +2549,12 @@ void HookedSettlementUpdateInfluence(uint8_t* settlement) {
   for (uint32_t f = 0u; f < 64u; ++f) {
     packed[f] = static_cast<uint8_t>(std::min(scores[f], 100u));
   }
+  return packed;
+}
+
+void HookedSettlementUpdateInfluence(uint8_t* settlement) {
+  if (!settlement) return;
+  const std::array<uint8_t, 64> packed = ComputeSettlementInfluence(settlement);
   std::memcpy(settlement + 0x27cu, packed.data(), 31u);
   std::lock_guard<std::mutex> lock(g_settlement_influence_mu);
   g_settlement_influence[reinterpret_cast<uintptr_t>(settlement)] = packed;
@@ -3132,6 +3506,313 @@ HookStats ApplyExtendedFactionsPatches() {
                          sizeof(kPreBattleAllianceContainsOrHasRoom),
                          reinterpret_cast<void*>(&HookedBattleAllianceContainsOrHasRoom),
                          nullptr, "BATTLE::alliance_contains_or_has_room"));
+
+    // BATTLE::StartBattle (0x100132990) player-participation loop tests alliance->faction_mask
+    // with 32-bit `testl`, leaving player->is_participating=0 for fid>=32 and skipping deployment.
+    g_mfmtw_ret_battle_players_participating = GameAddr(0x100132b1dULL);
+    static constexpr uint8_t kMidBattlePlayersPart[20] = {
+        0x48, 0x8d, 0xb3, 0x40, 0x10, 0x01, 0x00,
+        0x8b, 0xbb, 0xa4, 0x00, 0x00, 0x00,
+        0x4c, 0x8d, 0x83, 0x84, 0x22, 0x00, 0x00};
+    record(InstallMidFunctionJump(0x100132a1cULL, sizeof(kMidBattlePlayersPart),
+                                  kMidBattlePlayersPart,
+                                  reinterpret_cast<void*>(&StubBattlePlayersParticipating),
+                                  "BATTLE::StartBattle_players_participating64"));
+  }
+
+  // 7. Crusades, diplomacy deals and scouting for factions 32..63.
+  {
+    auto jump_to = [](void (*target)()) {
+      std::array<uint8_t, 16> s{0x50, 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0x48, 0x87, 0x04, 0x24, 0xc3};
+      const auto p = reinterpret_cast<uintptr_t>(target);
+      std::memcpy(s.data() + 3, &p, sizeof(p));
+      return s;
+    };
+    {
+      static constexpr uint8_t kOld_b77476[7] = {0x41, 0x85, 0x85, 0x90, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeJoinedR13);
+      record(InstallCallPatch(0x100b77476ULL, sizeof(kOld_b77476), kOld_b77476, kStub.data(), kStub.size(), "CrusadeJoinedR13_b77476"));
+    }
+    {
+      static constexpr uint8_t kOld_b774ab[9] = {0x41, 0x8b, 0x85, 0x98, 0x01, 0x00, 0x00, 0x21, 0xd0};
+      const auto kStub = jump_to(&StubCrusadeField198);
+      record(InstallCallPatch(0x100b774abULL, sizeof(kOld_b774ab), kOld_b774ab, kStub.data(), kStub.size(), "CrusadeField198_b774ab"));
+    }
+    {
+      static constexpr uint8_t kOld_b774bc[7] = {0x41, 0x23, 0x95, 0x9c, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeField19cEdx);
+      record(InstallCallPatch(0x100b774bcULL, sizeof(kOld_b774bc), kOld_b774bc, kStub.data(), kStub.size(), "CrusadeField19cEdx_b774bc"));
+    }
+    {
+      static constexpr uint8_t kOld_b778c3[6] = {0x85, 0x83, 0x9c, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeField19cRbx);
+      record(InstallCallPatch(0x100b778c3ULL, sizeof(kOld_b778c3), kOld_b778c3, kStub.data(), kStub.size(), "CrusadeField19cRbx_b778c3"));
+    }
+    {
+      static constexpr uint8_t kOld_b77939[6] = {0x09, 0x83, 0x9c, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeOr19c);
+      record(InstallCallPatch(0x100b77939ULL, sizeof(kOld_b77939), kOld_b77939, kStub.data(), kStub.size(), "CrusadeOr19c_b77939"));
+    }
+    {
+      static constexpr uint8_t kOld_b77953[7] = {0x83, 0xbb, 0x94, 0x01, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeAny194);
+      record(InstallCallPatch(0x100b77953ULL, sizeof(kOld_b77953), kOld_b77953, kStub.data(), kStub.size(), "CrusadeAny194_b77953"));
+    }
+    {
+      static constexpr uint8_t kOld_b77a36[7] = {0x83, 0xbb, 0x94, 0x01, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeAny194);
+      record(InstallCallPatch(0x100b77a36ULL, sizeof(kOld_b77a36), kOld_b77a36, kStub.data(), kStub.size(), "CrusadeAny194_b77a36"));
+    }
+    {
+      static constexpr uint8_t kOld_b779b4[19] = {0x41, 0x0f, 0xb6, 0x8e, 0x68, 0x01, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x48, 0xd3, 0xe0, 0x41, 0x85, 0x07};
+      const auto kStub = jump_to(&StubCrusadeTestR15);
+      record(InstallCallPatch(0x100b779b4ULL, sizeof(kOld_b779b4), kOld_b779b4, kStub.data(), kStub.size(), "CrusadeTestR15_b779b4"));
+    }
+    {
+      static constexpr uint8_t kOld_b77980[21] = {0x41, 0x0f, 0xb6, 0x8e, 0x68, 0x01, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00, 0x48, 0xd3, 0xe0, 0xf7, 0xd0, 0x41, 0x21, 0x07};
+      const auto kStub = jump_to(&StubCrusadeClearR15);
+      record(InstallCallPatch(0x100b77980ULL, sizeof(kOld_b77980), kOld_b77980, kStub.data(), kStub.size(), "CrusadeClearR15_b77980"));
+    }
+    {
+      static constexpr uint8_t kOld_b77a48[8] = {0x41, 0x83, 0x3f, 0x00, 0x44, 0x8b, 0x75, 0xd4};
+      const auto kStub = jump_to(&StubCrusadeAnyR15);
+      record(InstallCallPatch(0x100b77a48ULL, sizeof(kOld_b77a48), kOld_b77a48, kStub.data(), kStub.size(), "CrusadeAnyR15_b77a48"));
+    }
+    {
+      static constexpr uint8_t kOld_b77a8b[7] = {0x41, 0xc7, 0x07, 0x00, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeZeroR15);
+      record(InstallCallPatch(0x100b77a8bULL, sizeof(kOld_b77a8b), kOld_b77a8b, kStub.data(), kStub.size(), "CrusadeZeroR15_b77a8b"));
+    }
+    {
+      static constexpr uint8_t kOld_b77c12[19] = {0x8b, 0x83, 0x90, 0x01, 0x00, 0x00, 0xba, 0x01, 0x00, 0x00, 0x00, 0x44, 0x89, 0xe9, 0x48, 0xd3, 0xe2, 0x85, 0xc2};
+      const auto kStub = jump_to(&StubCrusadeAlreadyJoined);
+      record(InstallCallPatch(0x100b77c12ULL, sizeof(kOld_b77c12), kOld_b77c12, kStub.data(), kStub.size(), "CrusadeAlreadyJoined_b77c12"));
+    }
+    {
+      static constexpr uint8_t kOld_b77c2b[14] = {0x09, 0xd0, 0x89, 0x83, 0x90, 0x01, 0x00, 0x00, 0x09, 0x93, 0x94, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeJoin);
+      record(InstallCallPatch(0x100b77c2bULL, sizeof(kOld_b77c2b), kOld_b77c2b, kStub.data(), kStub.size(), "CrusadeJoin_b77c2b"));
+    }
+    {
+      static constexpr uint8_t kOld_b76e41[7] = {0x0f, 0x11, 0x87, 0x90, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeReset);
+      record(InstallCallPatch(0x100b76e41ULL, sizeof(kOld_b76e41), kOld_b76e41, kStub.data(), kStub.size(), "CrusadeReset_b76e41"));
+    }
+    {
+      static constexpr uint8_t kOld_b78c92[7] = {0x0f, 0x11, 0x87, 0x90, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeReset);
+      record(InstallCallPatch(0x100b78c92ULL, sizeof(kOld_b78c92), kOld_b78c92, kStub.data(), kStub.size(), "CrusadeReset_b78c92"));
+    }
+    {
+      static constexpr uint8_t kOld_b79b23[7] = {0x0f, 0x11, 0x87, 0x90, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusadeReset);
+      record(InstallCallPatch(0x100b79b23ULL, sizeof(kOld_b79b23), kOld_b79b23, kStub.data(), kStub.size(), "CrusadeReset_b79b23"));
+    }
+    {
+      static constexpr uint8_t kOld_654285[7] = {0x41, 0x85, 0x86, 0x10, 0x07, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade710R14);
+      record(InstallCallPatch(0x100654285ULL, sizeof(kOld_654285), kOld_654285, kStub.data(), kStub.size(), "Crusade710R14_654285"));
+    }
+    {
+      static constexpr uint8_t kOld_8e0a5c[7] = {0x41, 0x85, 0x86, 0x10, 0x07, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade710R14);
+      record(InstallCallPatch(0x1008e0a5cULL, sizeof(kOld_8e0a5c), kOld_8e0a5c, kStub.data(), kStub.size(), "Crusade710R14_8e0a5c"));
+    }
+    {
+      static constexpr uint8_t kOld_8e0a01[7] = {0x41, 0x85, 0x86, 0xd0, 0x08, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade8d0R14);
+      record(InstallCallPatch(0x1008e0a01ULL, sizeof(kOld_8e0a01), kOld_8e0a01, kStub.data(), kStub.size(), "Crusade8d0R14_8e0a01"));
+    }
+    {
+      static constexpr uint8_t kOld_8e2170[7] = {0x41, 0x85, 0x85, 0xd0, 0x08, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade8d0R13);
+      record(InstallCallPatch(0x1008e2170ULL, sizeof(kOld_8e2170), kOld_8e2170, kStub.data(), kStub.size(), "Crusade8d0R13_8e2170"));
+    }
+    {
+      static constexpr uint8_t kOld_8e21b6[7] = {0x41, 0x85, 0x85, 0x10, 0x07, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade710R13);
+      record(InstallCallPatch(0x1008e21b6ULL, sizeof(kOld_8e21b6), kOld_8e21b6, kStub.data(), kStub.size(), "Crusade710R13_8e21b6"));
+    }
+    {
+      static constexpr uint8_t kOld_bfded6[6] = {0x85, 0x93, 0x10, 0x07, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade710RbxEdx);
+      record(InstallCallPatch(0x100bfded6ULL, sizeof(kOld_bfded6), kOld_bfded6, kStub.data(), kStub.size(), "Crusade710RbxEdx_bfded6"));
+    }
+    {
+      static constexpr uint8_t kOld_bfdeff[6] = {0x85, 0x83, 0xd0, 0x08, 0x00, 0x00};
+      const auto kStub = jump_to(&StubCrusade8d0RbxEax);
+      record(InstallCallPatch(0x100bfdeffULL, sizeof(kOld_bfdeff), kOld_bfdeff, kStub.data(), kStub.size(), "Crusade8d0RbxEax_bfdeff"));
+    }
+    {
+      static constexpr uint8_t kOld_4836d5[7] = {0x44, 0x85, 0xab, 0xe0, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealApplyHasB);
+      record(InstallCallPatch(0x1004836d5ULL, sizeof(kOld_4836d5), kOld_4836d5, kStub.data(), kStub.size(), "DealApplyHasB_4836d5"));
+    }
+    {
+      static constexpr uint8_t kOld_4836e9[8] = {0x42, 0x8b, 0x84, 0xbb, 0x60, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealApplyValueB);
+      record(InstallCallPatch(0x1004836e9ULL, sizeof(kOld_4836e9), kOld_4836e9, kStub.data(), kStub.size(), "DealApplyValueB_4836e9"));
+    }
+    {
+      static constexpr uint8_t kOld_4836ff[7] = {0x44, 0x85, 0xab, 0xdc, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealApplyHasA);
+      record(InstallCallPatch(0x1004836ffULL, sizeof(kOld_4836ff), kOld_4836ff, kStub.data(), kStub.size(), "DealApplyHasA_4836ff"));
+    }
+    {
+      static constexpr uint8_t kOld_48371a[8] = {0x42, 0x8b, 0x84, 0xbb, 0xe4, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealApplyValueA);
+      record(InstallCallPatch(0x10048371aULL, sizeof(kOld_48371a), kOld_48371a, kStub.data(), kStub.size(), "DealApplyValueA_48371a"));
+    }
+    {
+      static constexpr uint8_t kOld_1d6397[6] = {0x85, 0x98, 0xe0, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealListHasB);
+      record(InstallCallPatch(0x1001d6397ULL, sizeof(kOld_1d6397), kOld_1d6397, kStub.data(), kStub.size(), "DealListHasB_1d6397"));
+    }
+    {
+      static constexpr uint8_t kOld_1d63a3[8] = {0x47, 0x8b, 0xac, 0xbe, 0x60, 0x01, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealListValueB);
+      record(InstallCallPatch(0x1001d63a3ULL, sizeof(kOld_1d63a3), kOld_1d63a3, kStub.data(), kStub.size(), "DealListValueB_1d63a3"));
+    }
+    {
+      static constexpr uint8_t kOld_1d63f6[6] = {0x85, 0x98, 0xdc, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealListHasA);
+      record(InstallCallPatch(0x1001d63f6ULL, sizeof(kOld_1d63f6), kOld_1d63f6, kStub.data(), kStub.size(), "DealListHasA_1d63f6"));
+    }
+    {
+      static constexpr uint8_t kOld_1d6406[8] = {0x43, 0x8b, 0x9c, 0xbe, 0xe4, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealListValueA);
+      record(InstallCallPatch(0x1001d6406ULL, sizeof(kOld_1d6406), kOld_1d6406, kStub.data(), kStub.size(), "DealListValueA_1d6406"));
+    }
+    {
+      static constexpr uint8_t kOld_47d8e2[6] = {0x85, 0x83, 0xdc, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealAllowedA);
+      record(InstallCallPatch(0x10047d8e2ULL, sizeof(kOld_47d8e2), kOld_47d8e2, kStub.data(), kStub.size(), "DealAllowedA_47d8e2"));
+    }
+    {
+      static constexpr uint8_t kOld_47d8ff[6] = {0x85, 0x83, 0xe0, 0x00, 0x00, 0x00};
+      const auto kStub = jump_to(&StubDealAllowedB);
+      record(InstallCallPatch(0x10047d8ffULL, sizeof(kOld_47d8ff), kOld_47d8ff, kStub.data(), kStub.size(), "DealAllowedB_47d8ff"));
+    }
+    {
+      static constexpr uint8_t kOld_bc63d0[6] = {0x42, 0xc6, 0x44, 0x38, 0x20, 0xff};
+      const auto kStub = jump_to(&StubSpyResetUnitRaxR15);
+      record(InstallCallPatch(0x100bc63d0ULL, sizeof(kOld_bc63d0), kOld_bc63d0, kStub.data(), kStub.size(), "SpyResetUnitRaxR15_bc63d0"));
+    }
+    {
+      static constexpr uint8_t kOld_bc649b[5] = {0xc6, 0x44, 0x0e, 0x20, 0xff};
+      const auto kStub = jump_to(&StubSpyResetUnitRsiRcx);
+      record(InstallCallPatch(0x100bc649bULL, sizeof(kOld_bc649b), kOld_bc649b, kStub.data(), kStub.size(), "SpyResetUnitRsiRcx_bc649b"));
+    }
+    {
+      static constexpr uint8_t kOld_bc675d[7] = {0x44, 0x89, 0xf1, 0x88, 0x44, 0x0b, 0x20};
+      const auto kStub = jump_to(&StubSpySetArmyRbxR14);
+      record(InstallCallPatch(0x100bc675dULL, sizeof(kOld_bc675d), kOld_bc675d, kStub.data(), kStub.size(), "SpySetArmyRbxR14_bc675d"));
+    }
+    {
+      static constexpr uint8_t kOld_bc68ad[5] = {0x41, 0x88, 0x5c, 0x06, 0x20};
+      const auto kStub = jump_to(&StubSpySetArmyR14Rax);
+      record(InstallCallPatch(0x100bc68adULL, sizeof(kOld_bc68ad), kOld_bc68ad, kStub.data(), kStub.size(), "SpySetArmyR14Rax_bc68ad"));
+    }
+    {
+      static constexpr uint8_t kOld_bc6a79[6] = {0x44, 0x0f, 0xbe, 0x6c, 0x07, 0x20};
+      const auto kStub = jump_to(&StubSpyGetArmyRdiRax);
+      record(InstallCallPatch(0x100bc6a79ULL, sizeof(kOld_bc6a79), kOld_bc6a79, kStub.data(), kStub.size(), "SpyGetArmyRdiRax_bc6a79"));
+    }
+    {
+      static constexpr uint8_t kOld_0b8e17[9] = {0x41, 0x80, 0xbc, 0x04, 0xf0, 0x01, 0x00, 0x00, 0xff};
+      const auto kStub = jump_to(&StubSpyUnknownSettlement);
+      record(InstallCallPatch(0x1000b8e17ULL, sizeof(kOld_0b8e17), kOld_0b8e17, kStub.data(), kStub.size(), "SpyUnknownSettlement_b8e17"));
+    }
+    {
+      static constexpr uint8_t kOld_0b8e49[9] = {0x41, 0x80, 0xbc, 0x04, 0x30, 0x01, 0x00, 0x00, 0xff};
+      const auto kStub = jump_to(&StubSpyUnknownFort);
+      record(InstallCallPatch(0x1000b8e49ULL, sizeof(kOld_0b8e49), kOld_0b8e49, kStub.data(), kStub.size(), "SpyUnknownFort_b8e49"));
+    }
+    static constexpr uint8_t kOld1fR15[4] = {0x49, 0x83, 0xff, 0x1f};
+    static constexpr uint8_t kNew40R15[4] = {0x49, 0x83, 0xff, 0x40};
+    record(PatchBytes(0x1004836c3ULL, kOld1fR15, kNew40R15, 4u, "DealApplyLoop64"));
+    record(PatchBytes(0x1001d637eULL, kOld1fR15, kNew40R15, 4u, "DealListLoop64"));
+
+    static constexpr uint8_t kPreDealTerm[14] = {0x55, 0x48, 0x89, 0xe5, 0x89, 0xf1, 0xb8,
+                                                 0x01, 0x00, 0x00, 0x00, 0x48, 0xd3, 0xe0};
+    record(InstallDetour(0x100481af0ULL, 14, kPreDealTerm, sizeof(kPreDealTerm),
+                         reinterpret_cast<void*>(&HookedDealSetB), nullptr, "Deal::SetTermB"));
+    record(InstallDetour(0x100481b20ULL, 14, kPreDealTerm, sizeof(kPreDealTerm),
+                         reinterpret_cast<void*>(&HookedDealClearB), nullptr, "Deal::ClearTermB"));
+    record(InstallDetour(0x100481b50ULL, 14, kPreDealTerm, sizeof(kPreDealTerm),
+                         reinterpret_cast<void*>(&HookedDealSetA), nullptr, "Deal::SetTermA"));
+    record(InstallDetour(0x100481b80ULL, 14, kPreDealTerm, sizeof(kPreDealTerm),
+                         reinterpret_cast<void*>(&HookedDealClearA), nullptr, "Deal::ClearTermA"));
+
+    static constexpr uint8_t kPreCrusade198[17] = {0x55, 0x48, 0x89, 0xe5, 0x0f, 0xb6, 0x8e, 0x68, 0x01,
+                                                   0x00, 0x00, 0x8b, 0x87, 0x98, 0x01, 0x00, 0x00};
+    record(InstallDetour(0x100b77bb0ULL, 17, kPreCrusade198, sizeof(kPreCrusade198),
+                         reinterpret_cast<void*>(&HookedCrusadeSetField198), nullptr, "Crusade::SetField198"));
+    static constexpr uint8_t kPreBldSpyReset[16] = {0x55, 0x48, 0x89, 0xe5, 0x89, 0xf0, 0xc6, 0x44,
+                                                    0x07, 0x08, 0xff, 0x5d, 0xc3, 0x0f, 0x1f, 0x00};
+    record(InstallDetour(0x100220100ULL, 16, kPreBldSpyReset, sizeof(kPreBldSpyReset),
+                         reinterpret_cast<void*>(&HookedBuildingSpyReset), nullptr, "BUILDING::SpyReset"));
+
+    {
+      static constexpr uint8_t kPre_2b7600[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x58};
+      record(InstallDetour(0x1002b7600ULL, 17, kPre_2b7600, sizeof(kPre_2b7600), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpyUnit>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpyUnit]), "Unit::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_2b6a10[20] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xf8, 0x00, 0x00, 0x00};
+      record(InstallDetour(0x1002b6a10ULL, 20, kPre_2b6a10, sizeof(kPre_2b6a10), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpyUnit>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpyUnit]), "Unit::Load_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_69d410[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x78};
+      record(InstallDetour(0x10069d410ULL, 17, kPre_69d410, sizeof(kPre_69d410), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpySettlement>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpySettlement]), "Settlement::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_69e290[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68};
+      record(InstallDetour(0x10069e290ULL, 17, kPre_69e290, sizeof(kPre_69e290), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpySettlement>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpySettlement]), "Settlement::Load_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_8a8380[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68};
+      record(InstallDetour(0x1008a8380ULL, 17, kPre_8a8380, sizeof(kPre_8a8380), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpyCharacter>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpyCharacter]), "Character::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_8a8f90[20] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
+      record(InstallDetour(0x1008a8f90ULL, 20, kPre_8a8f90, sizeof(kPre_8a8f90), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpyCharacter>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpyCharacter]), "Character::Load_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_9b57c0[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x58};
+      record(InstallDetour(0x1009b57c0ULL, 17, kPre_9b57c0, sizeof(kPre_9b57c0), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpyFort>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpyFort]), "Fort::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_9b5360[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38};
+      record(InstallDetour(0x1009b5360ULL, 17, kPre_9b5360, sizeof(kPre_9b5360), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpyFort>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpyFort]), "Fort::Load_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_bceda0[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68};
+      record(InstallDetour(0x100bceda0ULL, 17, kPre_bceda0, sizeof(kPre_bceda0), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpyArmy>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpyArmy]), "Army::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_bce540[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x48};
+      record(InstallDetour(0x100bce540ULL, 17, kPre_bce540, sizeof(kPre_bce540), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpyArmy>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpyArmy]), "Army::Load_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_2207c0[15] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x50};
+      record(InstallDetour(0x1002207c0ULL, 15, kPre_2207c0, sizeof(kPre_2207c0), reinterpret_cast<void*>(&HookedSpyOwnerSave<kSpyBuilding>),
+                           reinterpret_cast<void**>(&g_orig_spy_save[kSpyBuilding]), "Building::Save_late_scouting"));
+    }
+    {
+      static constexpr uint8_t kPre_220160[17] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38};
+      record(InstallDetour(0x100220160ULL, 17, kPre_220160, sizeof(kPre_220160), reinterpret_cast<void*>(&HookedSpyOwnerLoad<kSpyBuilding>),
+                           reinterpret_cast<void**>(&g_orig_spy_load[kSpyBuilding]), "Building::Load_late_scouting"));
+    }
   }
 
   // 6. Uncovered 31-faction UI & MP table overflows (Tables 4 & 5; Tables 1/3 are in 1c, Table 2 in hooks_limits)

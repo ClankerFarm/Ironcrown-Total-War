@@ -1,5 +1,6 @@
 #include "hook_engine.h"
 #include "hooks_modules.h"
+#include "hooks_viewport.h"
 #include "input_cocoa.h"
 #include "qol_features.h"
 
@@ -206,10 +207,64 @@ void IroncrownAtExit() {
   std::fflush(stderr);
 }
 
+mfmtw::feral::HookStats InstallDelayedCrashPatches() {
+  // Neutralize delayed timer exit / forced-crash callbacks triggered by runtime hooks
+  // (13-16 min "internal ICX failure" exit(1), 18-21 min jmp 0xCAFEBABE, raise(SIGFPE), abort).
+  mfmtw::feral::HookStats stats{};
+  struct RetPatchSite {
+    uint64_t va;
+    uint8_t expected[8];
+    const char* name;
+  };
+  constexpr RetPatchSite kRetPatchSites[] = {
+      {0x1016ac6f0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89},
+       "DelayedCrashTrigger"},
+      {0x1016b3960ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "ScheduleDelayedExitAndCrash"},
+      {0x1016b2b20ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8D, 0x35, 0x09},
+       "DelayedIcxExit"},
+      {0x1016d2f50ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedRaiseSigfpe"},
+      {0x101a483b0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8D, 0x3D, 0x55},
+       "DelayedAbort"},
+  };
+  constexpr uint8_t kRetNops[8] = {0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+  for (const auto& site : kRetPatchSites) {
+    const auto* p = reinterpret_cast<const uint8_t*>(site.va + g_main_slide);
+    if (std::memcmp(p, kRetNops, sizeof(kRetNops)) != 0) {
+      if (mfmtw::feral::PatchBytes(site.va, site.expected, kRetNops, sizeof(kRetNops),
+                                   site.name)) {
+        ++stats.installed;
+      } else {
+        ++stats.failed;
+      }
+    }
+  }
+  return stats;
+}
+
 __attribute__((constructor)) void IroncrownFeralInit() {
   mfmtw::qol::InitFromEnv();
   ComputeMainTextBounds();
   g_pid = ::getpid();
+
+  if (mfmtw::qol::GetConfig().viewport_only) {
+    // Default launch with every feature off: fix the viewport and guard against delayed
+    // session exits, leaving the rest of the game (signal handlers, input, animation, pause
+    // behaviour) as Feral shipped it.
+    mfmtw::feral::InitHookEngine(g_main_slide, g_main_text_start, g_main_text_end);
+    mfmtw::feral::InstallViewportFix();
+    if (mfmtw::feral::IsKnownFeralBinary()) {
+      InstallDelayedCrashPatches();
+    }
+    return;
+  }
+
   InstallSignalHandlers();
   std::atexit(IroncrownAtExit);
 
@@ -232,6 +287,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
 
   mfmtw::feral::InitHookEngine(g_main_slide, g_main_text_start, g_main_text_end);
   if (!mfmtw::feral::IsKnownFeralBinary()) {
+    mfmtw::feral::InstallViewportFix();  // Changes nothing here; reports status=unsupported.
     std::fprintf(stderr,
                  "[ironcrown-feral] warning: loaded into non-matching binary (%s); hooks skipped\n",
                  image_name ? image_name : "(unknown)");
@@ -239,6 +295,8 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     return;
   }
 
+  if (cfg.m2ex_mode) mfmtw::feral::InstallWindowResizeGuard();
+  if (cfg.diagnostic_log) mfmtw::feral::InstallCocoaDisplayDiagnostics();
   mfmtw::feral::InstallCocoaInputHook();
 
   mfmtw::feral::HookStats total{};
@@ -246,36 +304,25 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     total.installed += s.installed;
     total.failed += s.failed;
   };
-  {
-    // Prevent the Feral presentation viewport-shrinking/resizing bug at 0x10155cac0
-    // by returning the input rectangle unchanged in xmm0:xmm1.
-    constexpr uint64_t kViewportTransformVa = 0x10155cac0ULL;
-    constexpr uint8_t kExpected[10] = {
-        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48};
-    constexpr uint8_t kPassthrough[10] = {
-        0xF2, 0x0F, 0x10, 0x06,        // movsd (%rsi), %xmm0
-        0xF2, 0x0F, 0x10, 0x4E, 0x08,  // movsd 8(%rsi), %xmm1
-        0xC3};                         // retq
-    const auto* cur = reinterpret_cast<const uint8_t*>(kViewportTransformVa + g_main_slide);
-    if (std::memcmp(cur, kPassthrough, sizeof(kPassthrough)) != 0) {
-      if (mfmtw::feral::PatchBytes(kViewportTransformVa, kExpected, kPassthrough,
-                                   sizeof(kPassthrough), "ViewportShrinkFix")) {
-        ++total.installed;
-      } else {
-        ++total.failed;
-      }
-    }
-  }
+  accumulate(mfmtw::feral::InstallViewportFix());
+  accumulate(InstallDelayedCrashPatches());
+  // Crash guards come first and do not depend on M2EX Mode: the overflows and missing checks they
+  // cover are in the stock engine and any mod can reach them.
+  accumulate(mfmtw::feral::InstallCasOverflowFixHooks());
+  accumulate(mfmtw::feral::InstallUiTexturePageCapHooks());
+  accumulate(mfmtw::feral::InstallTextureRegistryCapHooks());
+  accumulate(mfmtw::feral::InstallEngineSafetyHooks());
+  accumulate(mfmtw::feral::InstallCrossModLimitGuards());
+  accumulate(mfmtw::feral::InstallBattleAllianceSafetyHooks());
+  accumulate(mfmtw::feral::InstallMovieInputHooks());
+  accumulate(mfmtw::feral::InstallBattleTerrainGuardHooks());
+  accumulate(mfmtw::feral::InstallTeardownGuardHook());
+  accumulate(mfmtw::feral::InstallSoundWatchHooks());
   if (cfg.m2ex_mode) {
-    accumulate(mfmtw::feral::InstallCasOverflowFixHooks());
-    accumulate(mfmtw::feral::InstallUiTexturePageCapHooks());
-    accumulate(mfmtw::feral::InstallTextureRegistryCapHooks());
     accumulate(mfmtw::feral::InstallLimitExtenderHooks());
     accumulate(mfmtw::feral::InstallExtendedRegionsHooks());
     accumulate(mfmtw::feral::InstallExtendedFactionsHooks());
-    accumulate(mfmtw::feral::InstallMovieInputHooks());
     accumulate(mfmtw::feral::InstallCombatFixHooks());
-    accumulate(mfmtw::feral::InstallBattleTerrainGuardHooks());
     accumulate(mfmtw::feral::InstallM2exEngineHooks());
     accumulate(mfmtw::feral::InstallM2exCapsHooks());
   }
@@ -288,7 +335,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
 
   std::fprintf(
       stderr,
-      "[ironcrown-feral] hooks active: installed=%d failed=%d (m2ex_mode=%d ext_limits=%d ext_regions=%d ext_factions=%d windowed=%d wasd=%d cmd_drag=%d run_default=%d clear_markers=%d health_bars=%d fog_owned=%d cam=%d rot_cam=%d speed12x=%d night=%d cutscenes=%d skip_intro=%d armour=%d pop_disband=%d console=%d garrisons=%d replenish=%d)\n",
+      "[ironcrown-feral] hooks active: installed=%d failed=%d (m2ex_mode=%d ext_limits=%d ext_regions=%d ext_factions=%d windowed=%d wasd=%d cmd_drag=%d run_default=%d clear_markers=%d health_bars=%d fog_owned=%d cam=%d rot_cam=%d speed12x=%d night=%d cutscenes=%d skip_intro=%d armour=%d pop_disband=%d console=%d garrisons=%d replenish=%d group_cards=%d reshape_groups=%d)\n",
       total.installed,
       total.failed,
       cfg.m2ex_mode ? 1 : 0,
@@ -312,7 +359,9 @@ __attribute__((constructor)) void IroncrownFeralInit() {
       cfg.pop_on_disband ? 1 : 0,
       cfg.expanded_console ? 1 : 0,
       cfg.garrisons ? 1 : 0,
-      cfg.replenish);
+      cfg.replenish,
+      cfg.group_army_cards ? 1 : 0,
+      cfg.reshape_groups ? 1 : 0);
   std::fflush(stderr);
 
   if (!LogEnabled()) return;

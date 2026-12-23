@@ -12,6 +12,8 @@ final class IroncrownViewModel: ObservableObject {
     @Published var activeModCompatibility: ModCompatibilityReport?
     @Published var isRunning: Bool = false
     @Published var launchError: String?
+    /// How the picture-size fix went on the previous launch, from its log.
+    let lastViewportFix = ViewportFixReport.load(from: AppConstants.latestLaunchLogURL)
 
     // Feral game install & default mod state
     @Published var gameInputPath: String {
@@ -834,7 +836,8 @@ final class IroncrownViewModel: ObservableObject {
             settings.makeLaunchInput(
                 hasActiveMod: !modDir.isEmpty,
                 modCompatibility: launchCompat
-            )
+            ),
+            savedFullscreen: settings.displayMode == .feralDefault ? FeralPreferencesStore.savedFullscreen() : nil
         )
 
         let campaignAIURL = plan.shouldStageAIOverrides
@@ -921,6 +924,7 @@ final class IroncrownViewModel: ObservableObject {
                             enableEventMovies: false
                         )
                     )
+                    appliedFeralPrefs = true
                 }
                 args = FeralPreferencesStore.buildLaunchArguments(
                     FeralPreferencesStore.LaunchArgumentsOptions(
@@ -972,27 +976,29 @@ final class IroncrownViewModel: ObservableObject {
                     )
                     appliedFeralPrefs = true
                 }
+            }
 
-                if plan.needsExtender {
-                    for (key, value) in plan.extenderEnvironment {
-                        env[key] = value
-                    }
-                    if let campaignAIURL {
-                        env["MFMTW_CAMPAIGN_AI_XML"] = campaignAIURL.path
-                    }
-                    if let formationsAIURL, let pathfindingURL {
-                        env["MFMTW_FORMATIONS_AI_TXT"] = formationsAIURL.path
-                        env["MFMTW_PATHFINDING_TXT"] = pathfindingURL.path
-                    }
-                    if let descrDifficultyURL {
-                        env["MFMTW_DESCR_DIFFICULTY_TXT"] = descrDifficultyURL.path
-                    }
-                    if let stagedModResult {
-                        env["MFMTW_MOD_DIR"] = stagedModResult.stageDir.path
-                    }
-                    if let extenderURL {
-                        env["DYLD_INSERT_LIBRARIES"] = extenderURL.path
-                    }
+            if plan.loadsExtenderLibrary {
+                for (key, value) in plan.extenderEnvironment {
+                    env[key] = value
+                }
+                if let extenderURL {
+                    env["DYLD_INSERT_LIBRARIES"] = extenderURL.path
+                }
+            }
+            if plan.needsExtender {
+                if let campaignAIURL {
+                    env["MFMTW_CAMPAIGN_AI_XML"] = campaignAIURL.path
+                }
+                if let formationsAIURL, let pathfindingURL {
+                    env["MFMTW_FORMATIONS_AI_TXT"] = formationsAIURL.path
+                    env["MFMTW_PATHFINDING_TXT"] = pathfindingURL.path
+                }
+                if let descrDifficultyURL {
+                    env["MFMTW_DESCR_DIFFICULTY_TXT"] = descrDifficultyURL.path
+                }
+                if let stagedModResult {
+                    env["MFMTW_MOD_DIR"] = stagedModResult.stageDir.path
                 }
             }
 
@@ -1008,7 +1014,7 @@ final class IroncrownViewModel: ObservableObject {
                 appVersion: bundledVersion,
                 feralVersion: validation.feralVersion ?? "unknown",
                 feralAppPath: validation.appBundleURL?.path ?? "",
-                extenderDylibPath: (plan.needsExtender ? extenderURL?.path : nil) ?? "",
+                extenderDylibPath: (plan.loadsExtenderLibrary ? extenderURL?.path : nil) ?? "",
                 launchMode: settings.launchMode.rawValue,
                 gameDir: validation.resolvedInstallDir,
                 modDir: modDir,
@@ -1050,11 +1056,12 @@ final class IroncrownViewModel: ObservableObject {
                 "=== Ironcrown Launch ===",
                 "Timestamp (UTC): \(launchedAt)",
                 "Launcher Version: \(bundledVersion) | Feral Version: \(validation.feralVersion ?? "unknown")",
-                "Resolved Mode: \(plan.resolvedMode.rawValue) | M2EX Mode: \(plan.m2exMode ? "ON" : "off") | Active Extras: \(extrasList) | Extender: \((plan.needsExtender && extenderURL != nil) ? "ON" : "off")",
+                "Resolved Mode: \(plan.resolvedMode.rawValue) | M2EX Mode: \(plan.m2exMode ? "ON" : "off") | Active Extras: \(extrasList) | Extender: \((plan.loadsExtenderLibrary && extenderURL != nil) ? (plan.needsExtender ? "ON" : "viewport fix only") : "off")",
                 "Target: \(settings.launchMode.rawValue) | Extended Limits: \(plan.extendedLimits ? "ON" : "off") | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
                 "Binary: \(executableURL.path)",
                 "Data Dir: \(dataDirURL.path)",
-                "Extender Dylib: \((plan.needsExtender ? extenderURL?.path : nil) ?? "(not loaded)")",
+                "Extender Dylib: \((plan.loadsExtenderLibrary ? extenderURL?.path : nil) ?? "(not loaded)")",
+                plan.viewportFix ? ViewportFixReport.requestedHeader : "Viewport Fix: off",
                 "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",
                 "Mod Cfg: \((modDir.isEmpty || activeModCfg.isEmpty) ? "(none)" : activeModCfg)",
                 "VFS Mod Name: \(stagedModResult?.vfsModName ?? "(none)")",
@@ -1062,6 +1069,7 @@ final class IroncrownViewModel: ObservableObject {
                 "Translated Cfg: \(stagedModResult?.translatedCfgURL.path ?? "(none)")",
                 "VFS Override XML: \(vfsOverridePath ?? "(stock vfs-config.xml)")",
                 "VFS Override Key: \(vfsOverridePath != nil ? "HKCU\\Software\\Original Developer\\Medieval II Total War\\Setup\\VFSConfigPrefsOverride" : "(none)")",
+                "Display: \(settings.displayMode.rawValue) | Windowed cursor hooks: \(plan.extenderEnvironment["MFMTW_WINDOWED"] == "1" ? "on" : "off")",
                 "Feral Prefs Updated: \(appliedFeralPrefs ? AppConstants.feralPreferencesDataURL.path : "(untouched)")",
                 cacheLine,
                 "AI Overrides: campaignAI=\(aiCampaignStatus) | battleAI=\(aiBattleStatus)",

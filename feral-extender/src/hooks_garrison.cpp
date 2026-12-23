@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +91,11 @@ RetrainUnitFn g_orig_retrain_unit = nullptr;
 DetachPrimaryArmyFn g_orig_detach_primary_army = nullptr;
 BattleRegisterArmyFn g_orig_battle_register_army = nullptr;
 ArmyMergeFn g_orig_army_merge = nullptr;
+using ArmyDoMergeFn = void (*)(void* target, void* source);
+using ArmyCanTakeUnitsFn = uint8_t (*)(void* target, void* unit_list);
+ArmyDoMergeFn g_orig_army_do_merge = nullptr;
+ArmyCanTakeUnitsFn g_orig_army_can_take_units_a = nullptr;
+ArmyCanTakeUnitsFn g_orig_army_can_take_units_b = nullptr;
 ArmyMoveFn g_orig_army_move1 = nullptr;
 ArmyMoveFn g_orig_army_move2 = nullptr;
 ArmyMoveFn g_orig_army_move3 = nullptr;
@@ -1298,8 +1304,56 @@ void HookedDetachPrimaryArmy(void* residence) {
   }
 }
 
+using ArmyCountMenForSideFn = uint32_t (*)(void*, int32_t);
+ArmyCountMenForSideFn g_orig_army_count_men_for_side = nullptr;
+
+uint32_t HookedArmyCountMenForSide(void* army, int32_t viewer_fid) {
+  // Return exact soldier count for land armies (eliminates fog-of-war random fuzzing
+  // and the out-of-bounds unit+0x20[viewer_fid] read when viewer_fid >= 32).
+  if (army && *reinterpret_cast<const uint8_t*>(static_cast<const uint8_t*>(army) + 0xc4u) == 0u) {
+    return GameFn<uint32_t (*)(void*)>(addr::kFnArmyCountMen)(army);
+  }
+  return g_orig_army_count_men_for_side(army, viewer_fid);
+}
+
+bool BattleAlreadyHasArmy(void* battle, void* army) {
+  if (!battle || !army) return false;
+  auto* b = static_cast<const uint8_t*>(battle);
+  const uint32_t num_alliances = *reinterpret_cast<const uint32_t*>(b + 0x1101cu);
+  const uint32_t a_count = num_alliances < 8u ? num_alliances : 8u;
+  for (uint32_t a = 0u; a < a_count; ++a) {
+    const uint8_t* alliance = b + 0xa0u + static_cast<size_t>(a) * 0x21e0u;
+    const uint32_t n_primary = *reinterpret_cast<const uint32_t*>(alliance + 0x2080u);
+    const uint32_t n_reinf = *reinterpret_cast<const uint32_t*>(alliance + 0x21b0u);
+    const uint32_t total = (n_primary + n_reinf < 64u) ? (n_primary + n_reinf) : 64u;
+    for (uint32_t j = 0u; j < total; ++j) {
+      void* existing = *reinterpret_cast<void* const*>(alliance + 0x80u + static_cast<size_t>(j) * 0x80u + 0x08u);
+      if (existing == army) return true;
+    }
+  }
+  return false;
+}
+
 void HookedBattleRegisterArmy(void* battle, void* primary) {
-  if (!battle || !primary || !mfmtw::qol::GetConfig().garrisons) {
+  if (!battle || !primary) {
+    g_orig_battle_register_army(battle, primary);
+    return;
+  }
+
+  // Prevent duplicate ARMY* registration (fixes inflated pre-battle soldier totals).
+  if (BattleAlreadyHasArmy(battle, primary)) {
+    mfmtw::qol::DiagLog("battle", "skipped duplicate Battle::RegisterArmy for army %p", primary);
+    return;
+  }
+
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.diagnostic_log) {
+    const uint32_t men = GameFn<uint32_t (*)(void*)>(addr::kFnArmyCountMen)(primary);
+    const uint32_t units = *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(primary) + 0x8cu);
+    mfmtw::qol::DiagLog("battle", "RegisterArmy army=%p units=%u men=%u", primary, units, men);
+  }
+
+  if (!cfg.garrisons) {
     g_orig_battle_register_army(battle, primary);
     return;
   }
@@ -1310,8 +1364,11 @@ void HookedBattleRegisterArmy(void* battle, void* primary) {
     void** rvt = *reinterpret_cast<void***>(residence);
     if (rvt) sett = reinterpret_cast<void* (*)(void*)>(rvt[0x40 / 8])(residence);
   }
+  void* sett_owner = sett ? *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x270) : nullptr;
+  const bool allow_garrison = cfg.garrison_all || (sett_owner && sett_owner == LookupPlayerFaction());
   void* reserve =
-      (sett && *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) == primary)
+      (allow_garrison && sett &&
+       *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) == primary)
           ? DetachedGarrison(sett)
           : nullptr;
 
@@ -1340,12 +1397,82 @@ void HookedBattleRegisterArmy(void* battle, void* primary) {
 
   g_orig_battle_register_army(battle, primary);
 
-  if (reserve && ensure_captain(reserve)) {
+  if (reserve && !BattleAlreadyHasArmy(battle, reserve) && ensure_captain(reserve)) {
     std::fprintf(stderr,
                  "[ironcrown-feral] garrison: registering siege reserve %p alongside primary %p\n",
                  reserve, primary);
     g_orig_battle_register_army(battle, reserve);
   }
+}
+
+// The settlement whose main army slot holds nothing but its automatic garrison, or nullptr. The
+// engine then treats that garrison as the army a newcomer joins, so it counted against the 20-unit
+// limit and a full army was refused.
+void* GarrisonOnlySettlement(void* army) {
+  if (!mfmtw::qol::GetConfig().garrisons || !army || !IsDefenderArmy(army)) return nullptr;
+  void* residence = *reinterpret_cast<void* const*>(static_cast<const char*>(army) + 0x168);
+  if (!residence) return nullptr;
+  void** vt = *reinterpret_cast<void***>(residence);
+  if (!vt) return nullptr;
+  void* sett = reinterpret_cast<void* (*)(void*)>(vt[0x40 / 8])(residence);
+  if (!sett || sett != residence ||
+      *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) != army) {
+    return nullptr;
+  }
+  return sett;
+}
+
+// Runs a capacity check with the garrison counted as no units. The checks only read the count.
+template <typename Check>
+uint8_t CheckIgnoringGarrison(void* target, Check&& check) {
+  if (!GarrisonOnlySettlement(target)) return check();
+  auto* count = reinterpret_cast<uint32_t*>(static_cast<char*>(target) + 0x8C);
+  const uint32_t saved = *count;
+  *count = 0u;
+  const uint8_t ok = check();
+  *count = saved;
+  return ok;
+}
+
+uint8_t HookedArmyCanTakeUnitsA(void* target, void* unit_list) {
+  return CheckIgnoringGarrison(target,
+                               [&] { return g_orig_army_can_take_units_a(target, unit_list); });
+}
+
+uint8_t HookedArmyCanTakeUnitsB(void* target, void* unit_list) {
+  return CheckIgnoringGarrison(target,
+                               [&] { return g_orig_army_can_take_units_b(target, unit_list); });
+}
+
+bool IsResidentGarrison(void* army) {
+  return mfmtw::qol::GetConfig().garrisons && army && IsDefenderArmy(army) &&
+         *reinterpret_cast<void* const*>(static_cast<const char*>(army) + 0x168) != nullptr;
+}
+
+// An army arriving where only the garrison stands: the garrison steps aside into its own army, as
+// it already does beside regular troops, and the newcomers join a fresh, empty main army.
+void HookedArmyDoMerge(void* target, void* source) {
+  void* sett = (source && source != target && ArmyUnitCount(source) > 0 && !IsDefenderArmy(source))
+                   ? GarrisonOnlySettlement(target)
+                   : nullptr;
+  if (sett) {
+    g_orig_detach_primary_army(sett);
+    GameFn<void (*)(void*, void*)>(addr::kFnArmySetResidence)(target, sett);
+    void* main_army = GameFn<void* (*)(void*)>(addr::kFnSettlementCreateGarrisonArmy)(sett);
+    if (main_army) {
+      mfmtw::qol::DiagLog("garrison", "army of %u enters sett=%p, garrison of %u kept apart",
+                          ArmyUnitCount(source), sett, ArmyUnitCount(target));
+      target = main_army;
+    } else {
+      GameFn<void (*)(void*, void*)>(addr::kFnSettlementSetArmy)(sett, target);
+    }
+  } else if (IsResidentGarrison(source) || IsResidentGarrison(target)) {
+    // The engine merges armies after a battle without asking first. A garrison never joins a field
+    // army, and regular units never end up inside a garrison.
+    mfmtw::qol::DiagLog("garrison", "skipped merge target=%p source=%p", target, source);
+    return;
+  }
+  g_orig_army_do_merge(target, source);
 }
 
 uint8_t HookedArmyMerge(void* target, void* source, uint32_t flag) {
@@ -1363,7 +1490,7 @@ uint8_t HookedArmyMerge(void* target, void* source, uint32_t flag) {
       return 0u;
     }
   }
-  return g_orig_army_merge(target, source, flag);
+  return CheckIgnoringGarrison(target, [&] { return g_orig_army_merge(target, source, flag); });
 }
 
 uint8_t DispatchGuardedArmyMove(void* army, void* arg1, void* arg2,
@@ -2041,6 +2168,81 @@ void RemoveCardFromList(void* card_list, void* card) {
   }
 }
 
+// Extra -> Group army cards. Reorders the cards of the player's own land army in the campaign army
+// strip; mfmtw::garrison::GroupArmyCards holds the order. Only the widget list changes, never the
+// army itself. Leaves the strip alone if any card is not what it expects.
+void GroupPlayerArmyCards(void* hud, uint32_t tab_idx) {
+  if (tab_idx != 0u || !hud || !mfmtw::qol::GetConfig().group_army_cards) return;
+  auto at = [](void* base, size_t offset) { return static_cast<char*>(base) + offset; };
+  void* card_list = *reinterpret_cast<void**>(at(hud, 0x300));
+  if (!card_list) return;
+  auto** children = *reinterpret_cast<void***>(at(card_list, 0x68));
+  const uint32_t n = *reinterpret_cast<const uint32_t*>(at(card_list, 0x74));
+  if (!children || n < 2u || n > 256u) return;
+
+  void* player = LookupPlayerFaction();
+  if (!player) return;
+  auto unit_ref_valid = GameFn<uint8_t (*)(void*)>(addr::kFnUnitRefValid);
+  auto unit_ref_get = GameFn<void* (*)(void*)>(addr::kFnUnitRefGet);
+  auto unit_strength = GameFn<float (*)(void*)>(addr::kFnUnitStrength);
+
+  void* army = nullptr;
+  std::vector<uint32_t> slots;
+  std::vector<mfmtw::garrison::ArmyCard> cards;
+  for (uint32_t i = 0; i < n; ++i) {
+    void* widget = children[i];
+    if (!IsUnitCardWidget(widget)) continue;
+    void* uref = at(widget, 0x458);
+    if (!unit_ref_valid(uref)) return;
+    void* unit = unit_ref_get(uref);
+    if (!unit) return;
+    void* unit_army = *reinterpret_cast<void**>(at(unit, 0x460));
+    if (!unit_army || (army && unit_army != army)) return;
+    army = unit_army;
+    if (*reinterpret_cast<void**>(at(army, 0x70)) != player) return;
+    void* edu = *reinterpret_cast<void**>(at(unit, 0x480));
+    constexpr uint32_t kCategoryShip = 4u;
+    if (!edu || *reinterpret_cast<const uint32_t*>(at(edu, 0x70)) == kCategoryShip) return;
+
+    mfmtw::garrison::ArmyCard card;
+    card.card = widget;
+    card.strength = unit_strength(unit);
+    if (!std::isfinite(card.strength)) return;
+    if (void* character = *reinterpret_cast<void**>(at(unit, 0x718))) {
+      void* record = *reinterpret_cast<void**>(at(character, 0xc0));
+      const uint8_t flags = record ? *reinterpret_cast<const uint8_t*>(at(record, 0x78)) : 0u;
+      card.rank = (flags & 1u)   ? mfmtw::garrison::CardRank::FactionLeader
+                  : (flags & 2u) ? mfmtw::garrison::CardRank::FactionHeir
+                                 : mfmtw::garrison::CardRank::General;
+    } else if (unit == *reinterpret_cast<void**>(at(army, 0x130))) {
+      card.rank = mfmtw::garrison::CardRank::General;
+    } else {
+      static std::map<std::string, mfmtw::garrison::UnitInfo> units;
+      if (std::string edu_text;
+          units.empty() && ReadGameDataText("export_descr_unit.txt", &edu_text)) {
+        units = mfmtw::garrison::ParseUnits(edu_text);
+      }
+      const auto info = units.find(UnitTypeName(edu));
+      if (info == units.end()) return;
+      card.card_class = info->second.card_class;
+      card.group = info->second.card_group;
+      card.name = info->first;
+    }
+    slots.push_back(i);
+    cards.push_back(std::move(card));
+  }
+  if (cards.size() < 2u) return;
+
+  mfmtw::garrison::GroupArmyCards(&cards);
+  bool changed = false;
+  for (size_t i = 0; i < cards.size(); ++i) {
+    void*& slot = children[slots[i]];
+    changed = changed || slot != cards[i].card;
+    slot = cards[i].card;
+  }
+  if (changed) GameFn<void (*)(void*)>(addr::kFnCampaignHudLayoutCards)(hud);
+}
+
 void StripGarrisonCardsFromHud(void* hud) {
   if (!hud || !mfmtw::qol::GetConfig().garrisons) return;
   void* card_list = *reinterpret_cast<void* const*>(static_cast<const char*>(hud) + 0x300);
@@ -2204,6 +2406,7 @@ void HookedHudBuildForChar(void* hud, uint32_t tab_idx, addr::TrackedRef32 char_
   if (hud && mfmtw::qol::GetConfig().garrisons && tab_idx == 0u) {
     StripGarrisonCardsFromHud(hud);
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_ref) {
@@ -2217,6 +2420,7 @@ void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_
   UnlockAllGarrisonCards();
   if (!hud || !mfmtw::qol::GetConfig().garrisons || tab_idx != 0u) {
     g_orig_hud_build_sett(hud, tab_idx, sett_ref);
+    GroupPlayerArmyCards(hud, tab_idx);
     return;
   }
 
@@ -2255,6 +2459,7 @@ void HookedHudBuildForSett(void* hud, uint32_t tab_idx, addr::TrackedRef32 sett_
       }
     }
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 void HookedHudBuildForFort(void* hud, void* fort_ref, uint32_t tab_idx) {
@@ -2263,6 +2468,7 @@ void HookedHudBuildForFort(void* hud, void* fort_ref, uint32_t tab_idx) {
   if (hud && mfmtw::qol::GetConfig().garrisons && tab_idx == 0u) {
     StripGarrisonCardsFromHud(hud);
   }
+  GroupPlayerArmyCards(hud, tab_idx);
 }
 
 }  // namespace
@@ -2404,6 +2610,22 @@ std::string HandleGarrisonInfo(const std::string& settlement_name) {
     text += "\n  " + std::to_string(count) + "x " + unit;
   }
   return text;
+}
+
+HookStats InstallTeardownGuardHook() {
+  HookStats stats{};
+  static constexpr uint8_t kPreTeardownCleanup[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
+  if (InstallDetour(addr::kFnTeardownCleanupHelper, 17, kPreTeardownCleanup,
+                    sizeof(kPreTeardownCleanup),
+                    reinterpret_cast<void*>(&HookedTeardownCleanupHelper),
+                    reinterpret_cast<void**>(&g_orig_teardown_cleanup), "TeardownCleanupHelper")) {
+    ++stats.installed;
+  } else {
+    ++stats.failed;
+  }
+  return stats;
 }
 
 HookStats InstallGarrisonHooks() {
@@ -2566,15 +2788,6 @@ HookStats InstallGarrisonHooks() {
   }
 
   if (cfg.m2ex_mode) {
-    static constexpr uint8_t kPreTeardownCleanup[17] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
-        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xfb};
-    record(InstallDetour(addr::kFnTeardownCleanupHelper, 17, kPreTeardownCleanup,
-                         sizeof(kPreTeardownCleanup),
-                         reinterpret_cast<void*>(&HookedTeardownCleanupHelper),
-                         reinterpret_cast<void**>(&g_orig_teardown_cleanup),
-                         "TeardownCleanupHelper"));
-
     // Bounds-safe forward basename scan for slashless .cas texture names (M2EX Mode).
     {
       static constexpr uint8_t kOldSlashScan[35] = {
@@ -2655,7 +2868,9 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedHudPerFrameSync),
                          reinterpret_cast<void**>(&g_orig_hud_per_frame_sync),
                          "CAMPAIGN_MAP_HUD::PerFrameSync"));
+  }
 
+  if (cfg.garrisons || cfg.group_army_cards) {
     static constexpr uint8_t kPreBuildChar[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
@@ -2679,7 +2894,21 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedHudBuildForFort),
                          reinterpret_cast<void**>(&g_orig_hud_build_fort),
                          "CAMPAIGN_MAP_HUD::BuildForFort"));
+  }
 
+  // Exact land-army soldier counts in pre-battle & campaign UI (also fixes fid >= 32 OOB intel read).
+  {
+    static constexpr uint8_t kPreCountMenForSide[16] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x89, 0xf3, 0x49, 0x89, 0xfe};
+    record(InstallDetour(addr::kFnArmyCountMenForSide, 16, kPreCountMenForSide,
+                         sizeof(kPreCountMenForSide),
+                         reinterpret_cast<void*>(&HookedArmyCountMenForSide),
+                         reinterpret_cast<void**>(&g_orig_army_count_men_for_side),
+                         "ARMY::CountMenForSide_exact"));
+  }
+
+  if (cfg.garrisons) {
     static constexpr uint8_t kPreBattleReg[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3, 0x49, 0x89, 0xfe};
@@ -2696,6 +2925,27 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedArmyMerge),
                          reinterpret_cast<void**>(&g_orig_army_merge),
                          "Army::Merge"));
+
+    static constexpr uint8_t kPreArmyDoMerge[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x54, 0x53, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb};
+    static constexpr uint8_t kPreArmyCanTakeUnits[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
+    record(InstallDetour(addr::kFnArmyDoMerge, 17, kPreArmyDoMerge, sizeof(kPreArmyDoMerge),
+                         reinterpret_cast<void*>(&HookedArmyDoMerge),
+                         reinterpret_cast<void**>(&g_orig_army_do_merge),
+                         "Army::DoMerge"));
+    record(InstallDetour(addr::kFnArmyCanTakeUnitsA, 17, kPreArmyCanTakeUnits,
+                         sizeof(kPreArmyCanTakeUnits),
+                         reinterpret_cast<void*>(&HookedArmyCanTakeUnitsA),
+                         reinterpret_cast<void**>(&g_orig_army_can_take_units_a),
+                         "Army::CanTakeUnitsA"));
+    record(InstallDetour(addr::kFnArmyCanTakeUnitsB, 17, kPreArmyCanTakeUnits,
+                         sizeof(kPreArmyCanTakeUnits),
+                         reinterpret_cast<void*>(&HookedArmyCanTakeUnitsB),
+                         reinterpret_cast<void**>(&g_orig_army_can_take_units_b),
+                         "Army::CanTakeUnitsB"));
 
     static constexpr uint8_t kPreArmyMove134[17] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
