@@ -37,6 +37,10 @@ void NoteCocoaClickEdge(const mfmtw::qol::ClickEdge& edge);
 void NoteCocoaKeyEdge(uint16_t vk, uint8_t sc, bool ext, bool down);
 // Pointer position with no button held, or nullptr when the pointer is not over the game.
 void NoteCocoaHover(const mfmtw::qol::ClickEdge* edge);
+
+// Pointer position while a formation drag holds the left button. The game never saw that button
+// go down, so it is moved there explicitly once per frame.
+void NoteCocoaFormationDragPointer(const mfmtw::qol::ClickEdge& edge);
 // Battle pause key (P). False when its own rescue is off and NoteCocoaKeyEdge must cover it.
 bool NoteCocoaPauseKey();
 // Escape: presses the game has not seen yet must not land after the player cancelled.
@@ -75,5 +79,7 @@ void SetTacticalZoomHidesHud(bool hidden);
 bool IsBattleHudHidden();
 void SetBattleHudHidden(bool hidden);
 bool ConsumeBattleAiControlToggle();
+// Option+M: mute or unmute the game.
+bool ConsumeMuteToggle();
 
 }  // namespace mfmtw::feral

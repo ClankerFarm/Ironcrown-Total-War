@@ -1314,7 +1314,143 @@ void TestClampBattleRtsCloseZoomLookAt() {
   }
 }
 
+void TestFormationDragSlowRotation() {
+  using namespace mfmtw::qol;
+  InputFilterState st{};
+  st.battle_drag_mode = FormationDragMode::Translate;
+  st.ctrl_left_down = true;
+  InputEvent ev{};
+  ev.kind = EventKind::MouseMotion;
+  ev.motion_frac = 0.25f;
+  for (int i = 0; i < 4; ++i) TransformInputEvent(ev, st, false, true, false, false, false);
+  assert(st.battle_drag_rot_dx == 1.0f);
+  ev.motion_xrel = -1;
+  ev.motion_frac = -0.5f;
+  TransformInputEvent(ev, st, false, true, false, false, false);
+  assert(st.battle_drag_rot_dx == -0.5f);
+}
+
+void TestDragReleaseLost() {
+  using namespace mfmtw::qol;
+  uint64_t up_since = 0;
+  assert(!IsDragReleaseLost(true, 10000, 1000, &up_since));  // Held still for seconds.
+  assert(up_since == 0);
+  assert(!IsDragReleaseLost(false, 10000, 10000, &up_since));  // Release may still be queued.
+  assert(!IsDragReleaseLost(false, 10000 + kDragReleaseLostMs - 1, 10000, &up_since));
+  assert(IsDragReleaseLost(false, 10000 + kDragReleaseLostMs, 10000, &up_since));
+  up_since = 0;
+  assert(!IsDragReleaseLost(false, 20000, 1000, &up_since));  // First frame seen up.
+  // Drag motion is still arriving, so the button is held whatever the poll says.
+  assert(!IsDragReleaseLost(false, 21000, 20900, &up_since));
+}
+
+void TestDragStallDetector() {
+  using namespace mfmtw::qol;
+  DragStallSample s;
+  s.ground_hit = true;
+  s.accepted = true;
+  DragStallDetector d;
+  // A drag that follows the pointer never reports.
+  for (int i = 0; i < 100; ++i) {
+    s.now_ms = 1000 + i * 20;
+    s.pointer_x = i * 10;
+    s.ground_x = static_cast<float>(i);
+    assert(d.Update(s) == DragStall::None);
+  }
+  auto first_report = [](DragStallDetector& det, DragStallSample v, bool pointer_moves) {
+    for (int i = 0; i < 100; ++i) {
+      v.now_ms = 1000 + i * 20;
+      if (pointer_moves) v.pointer_x = i * 10;
+      const DragStall r = det.Update(v);
+      if (r != DragStall::None) {
+        assert(v.now_ms >= 1000 + kDragStallMs);
+        return r;
+      }
+    }
+    return DragStall::None;
+  };
+  d.Reset();
+  s.ground_x = 5.0f;
+  assert(first_report(d, s, false) == DragStall::None);  // Holding the mouse still is fine.
+  // Starting to move after a long still hold is not a stall before the pick can catch up.
+  s.now_ms = 9980;
+  assert(d.Update(s) == DragStall::None);
+  s.now_ms = 10000;
+  s.pointer_x = 500;
+  assert(d.Update(s) == DragStall::None);
+  d.Reset();
+  assert(first_report(d, s, true) == DragStall::PickNotFollowing);
+  d.Reset();
+  s.ground_hit = false;
+  assert(first_report(d, s, true) == DragStall::NoGround);
+  d.Reset();
+  s.ground_hit = true;
+  s.accepted = false;
+  assert(first_report(d, s, true) == DragStall::PlacementRejected);
+  d.Reset();
+  s.position_locked = true;
+  assert(first_report(d, s, true) == DragStall::RotateModifier);
+  // Rate limit.
+  int reports = 0;
+  d.Reset();
+  for (int i = 0; i < 300; ++i) {
+    s.now_ms = 1000 + i * 10;
+    s.pointer_x = i * 10;
+    if (d.Update(s) != DragStall::None) ++reports;
+  }
+  assert(reports == 3);
+}
+
+void TestBlockedShortcutAction() {
+  assert(IsBlockedShortcutAction("toggle_sound"));
+  assert(!IsBlockedShortcutAction("toggle_skirmish"));
+  assert(!IsBlockedShortcutAction("toggle_sound_extra"));
+  assert(!IsBlockedShortcutAction(""));
+  assert(!IsBlockedShortcutAction(nullptr));
+}
+
+void TestFindNearestDragSpot() {
+  using namespace mfmtw::qol;
+  DragSpot out;
+  // Nothing beyond x = 50 fits: stop just short of it, on the line to the pointer.
+  auto wall = [](const DragSpot& p) { return p.x < 50.0f; };
+  assert(FindNearestDragSpot({0, 0}, {100, 0}, true, wall, &out));
+  assert(out.x < 50.0f && out.x > 47.0f && out.z == 0.0f);
+  // Up against the wall it slides along it instead of sticking.
+  assert(FindNearestDragSpot({49.9f, 0}, {100, 40}, true, wall, &out));
+  assert(out.x < 50.0f && out.z > 35.0f);
+  // The far side of an obstacle is reached when the pointer is past it.
+  auto house = [](const DragSpot& p) { return p.x < 40.0f || p.x > 60.0f; };
+  assert(FindNearestDragSpot({0, 0}, {59, 0}, true, house, &out) && out.x < 40.0f);
+  assert(FindNearestDragSpot({0, 0}, {70, 0}, true, house, &out) && out.x > 60.0f);
+  // Turned so it no longer fits where it stands: the closest spot around it.
+  assert(FindNearestDragSpot({0, 0}, {0, 0}, false, [](const DragSpot& p) { return p.z > 7.0f; }, &out));
+  assert(out.z > 7.0f && out.z < 11.0f);
+  // Never away from a spot that already fits, and nothing when nothing fits.
+  assert(!FindNearestDragSpot({0, 0}, {0, 0}, true, wall, &out));
+  int calls = 0;
+  assert(!FindNearestDragSpot({0, 0}, {9, 9}, false,
+                              [&](const DragSpot&) { ++calls; return false; }, &out));
+  assert(calls <= 50);
+}
+
+void TestFindNearestDragAngle() {
+  using namespace mfmtw::qol;
+  uint16_t out = 0;
+  assert(FindNearestDragAngle(100, 900, [](uint16_t) { return true; }, &out) && out == 900);
+  assert(FindNearestDragAngle(0, 800, [](uint16_t a) { return a <= 450; }, &out) && out == 400);
+  // Across north, the short way round.
+  assert(FindNearestDragAngle(65000, 264, [](uint16_t a) { return a > 60000; }, &out));
+  assert(out > 65000);
+  assert(!FindNearestDragAngle(0, 800, [](uint16_t) { return false; }, &out));
+}
+
 int main() {
+  TestFindNearestDragAngle();
+  TestFindNearestDragSpot();
+  TestFormationDragSlowRotation();
+  TestDragReleaseLost();
+  TestDragStallDetector();
   TestWasdSdlIsolation();
   TestWasdDInputSafetyNet();
   TestCmdDrag();
@@ -1339,6 +1475,7 @@ int main() {
   TestPhase5AndCombatEnvFlags();
   TestM2exConfigParser();
   TestM2exCapsHelpers();
+  TestBlockedShortcutAction();
   std::cout << "qol_features_test: all assertions passed\n";
   return 0;
 }

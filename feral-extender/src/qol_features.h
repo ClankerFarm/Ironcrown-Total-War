@@ -36,7 +36,7 @@ struct Config {
   bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: Z key in-place FOV zoom in battle
   bool free_battle_camera = false;       // MFMTW_FREE_BATTLE_CAMERA: disable wall/gate/building camera collision
   bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
-  bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: U key toggles AI control of player army in battle
+  bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: Command+U toggles AI control of player army in battle
   bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
   bool unlimited_men = false;
   bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
@@ -102,6 +102,7 @@ struct InputEvent {
   uint32_t state = 0;     // SDL_MouseButtonFlags bitmask (bit 0 = L, bit 2 = R)
   uint32_t text_char = 0; // TextInput: the character, if the text is exactly one ASCII one
   int32_t motion_xrel = 0;
+  float motion_frac = 0.0f;  // Sub-point remainder of motion_xrel, so slow rotation is not lost.
   // Modifier state the host reports at the time of the event (SDL_GetModState):
   // reliable even when a modifier's own key event was missed (focus changes).
   // Cocoa mouse buttons carry authoritative modifier flags even after
@@ -195,6 +196,128 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
                          bool campaign_rotate_enabled, bool text_input_active,
                          bool option_rotates = false, bool m2ex_mode = false);
+
+// A formation drag whose button is up with no release event has lost that event. It must be
+// cancelled, never committed. `up_since_ms` is caller-owned state, 0 while nothing is wrong.
+inline constexpr uint64_t kDragReleaseLostMs = 500;
+bool IsDragReleaseLost(bool left_button_down, uint64_t now_ms, uint64_t last_drag_event_ms,
+                       uint64_t* up_since_ms);
+
+struct DragSpot {
+  float x = 0.0f;
+  float z = 0.0f;
+};
+
+// The dragged formation does not fit at `to`. Finds a spot that does, close to it: along the line
+// from `from`, then sliding along whichever axis is free, then (only if the formation no longer
+// fits at `from` either) around `from`. `fits` may draw each spot it accepts. False if none found.
+template <typename Fits>
+bool FindNearestDragSpot(const DragSpot& from, const DragSpot& to, bool fits_at_from, Fits&& fits,
+                         DragSpot* out) {
+  bool found = false;
+  DragSpot best = from;
+  auto advance = [&](const DragSpot& goal, bool try_goal) {
+    const DragSpot start = best;
+    const float dx = goal.x - start.x;
+    const float dz = goal.z - start.z;
+    if (dx * dx + dz * dz < 0.01f) return;
+    auto at = [&](float t) { return DragSpot{start.x + dx * t, start.z + dz * t}; };
+    constexpr float kStep = 0.125f;
+    for (float t = try_goal ? 1.0f : 1.0f - kStep; t > 0.0f; t -= kStep) {
+      if (!fits(at(t))) continue;
+      float good = t;
+      float bad = t + kStep;
+      if (t < 1.0f) {
+        for (int i = 0; i < 3; ++i) {
+          const float mid = 0.5f * (good + bad);
+          if (fits(at(mid))) good = mid;
+          else bad = mid;
+        }
+      }
+      best = at(good);
+      found = true;
+      return;
+    }
+  };
+  advance(to, false);
+  if (found || fits_at_from) {
+    const float ax = to.x > best.x ? to.x - best.x : best.x - to.x;
+    const float az = to.z > best.z ? to.z - best.z : best.z - to.z;
+    const DragSpot along_x{to.x, best.z};
+    const DragSpot along_z{best.x, to.z};
+    const float x_before = best.x;
+    const float z_before = best.z;
+    advance(ax >= az ? along_x : along_z, true);
+    if (best.x == x_before && best.z == z_before) advance(ax >= az ? along_z : along_x, true);
+  } else {
+    constexpr float kDiag = 0.70710678f;
+    constexpr float kDirs[8][2] = {{1, 0},  {-1, 0},         {0, 1},          {0, -1},
+                                   {kDiag, kDiag}, {-kDiag, kDiag}, {kDiag, -kDiag}, {-kDiag, -kDiag}};
+    for (float radius = 5.0f; !found && radius <= 20.0f; radius *= 2.0f) {
+      for (const auto& d : kDirs) {
+        const DragSpot p{from.x + d[0] * radius, from.z + d[1] * radius};
+        if (!fits(p)) continue;
+        best = p;
+        found = true;
+        break;
+      }
+    }
+  }
+  if (found) *out = best;
+  return found;
+}
+
+// The heading closest to `wanted`, on the short way round from `start`, that `fits` accepts.
+template <typename Fits>
+bool FindNearestDragAngle(uint16_t start, uint16_t wanted, Fits&& fits, uint16_t* out) {
+  const int32_t turn = static_cast<int16_t>(static_cast<uint16_t>(wanted - start));
+  for (int32_t step = 8; step > 0; --step) {
+    const auto angle = static_cast<uint16_t>(start + turn * step / 8);
+    if (fits(angle)) {
+      *out = angle;
+      return true;
+    }
+    if (turn == 0) break;
+  }
+  return false;
+}
+
+// Why a formation ghost is not following the pointer.
+enum class DragStall : uint8_t {
+  None = 0,
+  NoGround,           // The engine's ground pick misses (sky, off the map).
+  PickNotFollowing,   // The pointer moves but the engine's ground position does not.
+  PlacementRejected,  // The engine refuses the formation at the picked spot.
+  RotateModifier,     // Position is locked while the rotate modifier is held.
+};
+const char* DragStallName(DragStall s);
+
+struct DragStallSample {
+  uint64_t now_ms = 0;
+  int32_t pointer_x = 0;
+  int32_t pointer_y = 0;
+  bool ground_hit = false;
+  bool accepted = false;
+  bool position_locked = false;
+  float ground_x = 0.0f;
+  float ground_z = 0.0f;
+};
+
+// Reports a stall once it has lasted kDragStallMs while the pointer moved, at most once per
+// kDragStallLogMs.
+inline constexpr uint64_t kDragStallMs = 500;
+inline constexpr uint64_t kDragStallLogMs = 1000;
+inline constexpr int32_t kDragStallPointerPx = 16;
+class DragStallDetector {
+ public:
+  void Reset() { *this = DragStallDetector{}; }
+  DragStall Update(const DragStallSample& s);
+
+ private:
+  DragStall current_ = DragStall::None;
+  DragStallSample since_{};
+  uint64_t last_report_ms_ = 0;
+};
 
 struct ParsedExtraCommand {
   enum class Kind {
@@ -433,5 +556,9 @@ class StuckFrameStateGuard {
 // Sets it to "any player paused" when `player` belongs to the battle. Returns true if it changed
 // something; *previous then holds the old value.
 bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previous);
+
+// True for a keyboard shortcut action that is not allowed to run: "toggle_sound" (Alt+S), which
+// ordinary camera movement with Option held could trigger.
+bool IsBlockedShortcutAction(const char* action);
 
 }  // namespace mfmtw::qol

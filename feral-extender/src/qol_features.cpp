@@ -495,7 +495,7 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
         if (state.battle_drag_mode == FormationDragMode::Translate &&
             (state.rotate_mod_down(option_rotates) ||
              (option_rotates ? ev.mod_alt : ev.mod_ctrl))) {
-          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel);
+          state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel) + ev.motion_frac;
         }
       }
       if (state.strat_mmb_down) {
@@ -524,6 +524,65 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       break;
   }
   return false;
+}
+
+bool IsDragReleaseLost(bool left_button_down, uint64_t now_ms, uint64_t last_drag_event_ms,
+                       uint64_t* up_since_ms) {
+  if (left_button_down) {
+    *up_since_ms = 0;
+    return false;
+  }
+  if (*up_since_ms == 0) *up_since_ms = now_ms;
+  return now_ms >= *up_since_ms + kDragReleaseLostMs &&
+         now_ms >= last_drag_event_ms + kDragReleaseLostMs;
+}
+
+const char* DragStallName(DragStall s) {
+  switch (s) {
+    case DragStall::NoGround: return "no ground under pointer";
+    case DragStall::PickNotFollowing: return "engine ground position not following pointer";
+    case DragStall::PlacementRejected: return "formation does not fit here, held at the nearest spot that does";
+    case DragStall::RotateModifier: return "rotate modifier held, position locked";
+    case DragStall::None: break;
+  }
+  return "none";
+}
+
+DragStall DragStallDetector::Update(const DragStallSample& s) {
+  DragStall cause = DragStall::None;
+  if (s.position_locked) {
+    cause = DragStall::RotateModifier;
+  } else if (!s.ground_hit) {
+    cause = DragStall::NoGround;
+  } else if (!s.accepted) {
+    cause = DragStall::PlacementRejected;
+  } else if (current_ == DragStall::None || current_ == DragStall::PickNotFollowing) {
+    // A healthy drag moves the ground position; one that stays put is only a stall if the
+    // pointer keeps moving.
+    if (std::fabs(s.ground_x - since_.ground_x) < 0.01f &&
+        std::fabs(s.ground_z - since_.ground_z) < 0.01f)
+      cause = DragStall::PickNotFollowing;
+  }
+  if (cause != current_) {
+    current_ = cause;
+    since_ = s;
+    return DragStall::None;
+  }
+  if (cause == DragStall::None) {
+    since_ = s;
+    return DragStall::None;
+  }
+  const bool moved = std::abs(s.pointer_x - since_.pointer_x) >= kDragStallPointerPx ||
+                     std::abs(s.pointer_y - since_.pointer_y) >= kDragStallPointerPx;
+  if (!moved) {
+    since_.now_ms = s.now_ms;  // The clock runs only once the pointer has left the spot.
+    return DragStall::None;
+  }
+  if (s.now_ms < since_.now_ms + kDragStallMs ||
+      (last_report_ms_ != 0 && s.now_ms < last_report_ms_ + kDragStallLogMs))
+    return DragStall::None;
+  last_report_ms_ = s.now_ms;
+  return cause;
 }
 
 float ExtendedBattleSpeedRequest(float requested, float current, bool paused) {
@@ -1088,6 +1147,10 @@ void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float heig
   if (!(horiz_dist >= 0.05f)) return;
   const float max_look_y = eye[1] - horiz_dist * 0.08f;
   if (look[1] > max_look_y) look[1] = max_look_y;
+}
+
+bool IsBlockedShortcutAction(const char* action) {
+  return action && std::strcmp(action, "toggle_sound") == 0;
 }
 
 }  // namespace mfmtw::qol

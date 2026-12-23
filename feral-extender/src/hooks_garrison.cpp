@@ -91,6 +91,11 @@ RetrainUnitFn g_orig_retrain_unit = nullptr;
 DetachPrimaryArmyFn g_orig_detach_primary_army = nullptr;
 BattleRegisterArmyFn g_orig_battle_register_army = nullptr;
 ArmyMergeFn g_orig_army_merge = nullptr;
+using ArmyDoMergeFn = void (*)(void* target, void* source);
+using ArmyCanTakeUnitsFn = uint8_t (*)(void* target, void* unit_list);
+ArmyDoMergeFn g_orig_army_do_merge = nullptr;
+ArmyCanTakeUnitsFn g_orig_army_can_take_units_a = nullptr;
+ArmyCanTakeUnitsFn g_orig_army_can_take_units_b = nullptr;
 ArmyMoveFn g_orig_army_move1 = nullptr;
 ArmyMoveFn g_orig_army_move2 = nullptr;
 ArmyMoveFn g_orig_army_move3 = nullptr;
@@ -1400,6 +1405,76 @@ void HookedBattleRegisterArmy(void* battle, void* primary) {
   }
 }
 
+// The settlement whose main army slot holds nothing but its automatic garrison, or nullptr. The
+// engine then treats that garrison as the army a newcomer joins, so it counted against the 20-unit
+// limit and a full army was refused.
+void* GarrisonOnlySettlement(void* army) {
+  if (!mfmtw::qol::GetConfig().garrisons || !army || !IsDefenderArmy(army)) return nullptr;
+  void* residence = *reinterpret_cast<void* const*>(static_cast<const char*>(army) + 0x168);
+  if (!residence) return nullptr;
+  void** vt = *reinterpret_cast<void***>(residence);
+  if (!vt) return nullptr;
+  void* sett = reinterpret_cast<void* (*)(void*)>(vt[0x40 / 8])(residence);
+  if (!sett || sett != residence ||
+      *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68) != army) {
+    return nullptr;
+  }
+  return sett;
+}
+
+// Runs a capacity check with the garrison counted as no units. The checks only read the count.
+template <typename Check>
+uint8_t CheckIgnoringGarrison(void* target, Check&& check) {
+  if (!GarrisonOnlySettlement(target)) return check();
+  auto* count = reinterpret_cast<uint32_t*>(static_cast<char*>(target) + 0x8C);
+  const uint32_t saved = *count;
+  *count = 0u;
+  const uint8_t ok = check();
+  *count = saved;
+  return ok;
+}
+
+uint8_t HookedArmyCanTakeUnitsA(void* target, void* unit_list) {
+  return CheckIgnoringGarrison(target,
+                               [&] { return g_orig_army_can_take_units_a(target, unit_list); });
+}
+
+uint8_t HookedArmyCanTakeUnitsB(void* target, void* unit_list) {
+  return CheckIgnoringGarrison(target,
+                               [&] { return g_orig_army_can_take_units_b(target, unit_list); });
+}
+
+bool IsResidentGarrison(void* army) {
+  return mfmtw::qol::GetConfig().garrisons && army && IsDefenderArmy(army) &&
+         *reinterpret_cast<void* const*>(static_cast<const char*>(army) + 0x168) != nullptr;
+}
+
+// An army arriving where only the garrison stands: the garrison steps aside into its own army, as
+// it already does beside regular troops, and the newcomers join a fresh, empty main army.
+void HookedArmyDoMerge(void* target, void* source) {
+  void* sett = (source && source != target && ArmyUnitCount(source) > 0 && !IsDefenderArmy(source))
+                   ? GarrisonOnlySettlement(target)
+                   : nullptr;
+  if (sett) {
+    g_orig_detach_primary_army(sett);
+    GameFn<void (*)(void*, void*)>(addr::kFnArmySetResidence)(target, sett);
+    void* main_army = GameFn<void* (*)(void*)>(addr::kFnSettlementCreateGarrisonArmy)(sett);
+    if (main_army) {
+      mfmtw::qol::DiagLog("garrison", "army of %u enters sett=%p, garrison of %u kept apart",
+                          ArmyUnitCount(source), sett, ArmyUnitCount(target));
+      target = main_army;
+    } else {
+      GameFn<void (*)(void*, void*)>(addr::kFnSettlementSetArmy)(sett, target);
+    }
+  } else if (IsResidentGarrison(source) || IsResidentGarrison(target)) {
+    // The engine merges armies after a battle without asking first. A garrison never joins a field
+    // army, and regular units never end up inside a garrison.
+    mfmtw::qol::DiagLog("garrison", "skipped merge target=%p source=%p", target, source);
+    return;
+  }
+  g_orig_army_do_merge(target, source);
+}
+
 uint8_t HookedArmyMerge(void* target, void* source, uint32_t flag) {
   if (mfmtw::qol::GetConfig().garrisons) {
     DetachMixedGarrisonIfResident(source);
@@ -1415,7 +1490,7 @@ uint8_t HookedArmyMerge(void* target, void* source, uint32_t flag) {
       return 0u;
     }
   }
-  return g_orig_army_merge(target, source, flag);
+  return CheckIgnoringGarrison(target, [&] { return g_orig_army_merge(target, source, flag); });
 }
 
 uint8_t DispatchGuardedArmyMove(void* army, void* arg1, void* arg2,
@@ -2850,6 +2925,27 @@ HookStats InstallGarrisonHooks() {
                          reinterpret_cast<void*>(&HookedArmyMerge),
                          reinterpret_cast<void**>(&g_orig_army_merge),
                          "Army::Merge"));
+
+    static constexpr uint8_t kPreArmyDoMerge[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x54, 0x53, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb};
+    static constexpr uint8_t kPreArmyCanTakeUnits[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
+    record(InstallDetour(addr::kFnArmyDoMerge, 17, kPreArmyDoMerge, sizeof(kPreArmyDoMerge),
+                         reinterpret_cast<void*>(&HookedArmyDoMerge),
+                         reinterpret_cast<void**>(&g_orig_army_do_merge),
+                         "Army::DoMerge"));
+    record(InstallDetour(addr::kFnArmyCanTakeUnitsA, 17, kPreArmyCanTakeUnits,
+                         sizeof(kPreArmyCanTakeUnits),
+                         reinterpret_cast<void*>(&HookedArmyCanTakeUnitsA),
+                         reinterpret_cast<void**>(&g_orig_army_can_take_units_a),
+                         "Army::CanTakeUnitsA"));
+    record(InstallDetour(addr::kFnArmyCanTakeUnitsB, 17, kPreArmyCanTakeUnits,
+                         sizeof(kPreArmyCanTakeUnits),
+                         reinterpret_cast<void*>(&HookedArmyCanTakeUnitsB),
+                         reinterpret_cast<void**>(&g_orig_army_can_take_units_b),
+                         "Army::CanTakeUnitsB"));
 
     static constexpr uint8_t kPreArmyMove134[17] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,

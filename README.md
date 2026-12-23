@@ -2,7 +2,7 @@
 
 **Ironcrown** is a macOS launcher and runtime extension library for **Feral Interactive's native macOS version of *Medieval II: Total War***. It makes large Windows total-conversion mods playable on macOS, extends built-in engine limits, fixes common mod crashes, and adds modern quality-of-life features — all without touching your original game or mod folders.
 
-> **Release `0.4.1` — Full Release.** Built on Feral Interactive's native macOS engine, with the viewport shrinking/resizing fix, missile unit ammo bars, and universal keyboard input rescue.
+> **Release `0.4.2` — Full Release.** Built on Feral Interactive's native macOS engine, with AI control of your army in battle, smoother formation dragging, live formation markers, and garrisons that no longer block full armies.
 
 ## Upgrading from `0.3.3` or Earlier?
 
@@ -25,7 +25,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.4.1-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.4.2-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
@@ -61,7 +61,9 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Unit Health & Ammo Bars:** Optional unit health bars in battle, plus a half-thickness blue ammo bar above the health bar for missile units.
 - **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) and the battle pause key (`P`) if macOS input delivery stalls.
 - **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
-- **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly.
+- **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly. Over a spot where a unit does not fit, the formation slides to the nearest one that does.
+- **Battle AI Control (`⌘ Command` + `U`):** Optional toggle that hands your whole army to the battle AI so you can watch, and takes it back.
+- **Mute (`⌥ Option` + `M`):** Turns the game's sound off and on when Ironcrown's runtime features are active.
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
 - **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.

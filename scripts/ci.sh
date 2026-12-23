@@ -62,6 +62,12 @@ echo "== Rescue, window guard, pause flag & army card unit test"
   -o "$out/input_window_test"
 "$out/input_window_test"
 
+echo "== Space destination marker selection unit test"
+"${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
+  feral-extender/tests/formation_markers_test.cpp \
+  -o "$out/formation_markers_test"
+"$out/formation_markers_test"
+
 echo "== Granny legacy anim -> GR2 converter unit test"
 "${CXX:-clang++}" -std=c++20 -Wall -Wextra -Werror -I feral-extender/src \
   feral-extender/src/granny_anim_convert.cpp \

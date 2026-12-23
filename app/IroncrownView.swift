@@ -518,8 +518,8 @@ struct IroncrownView: View {
                         feature("Hide battle HUD (K key)",
                                 "Press K in battle to hide or show the entire battle interface.",
                                 isOn: $vm.settings.hideBattleHud)
-                        feature("AI control toggle in battle (U key)",
-                                "Press U during battle to hand control of your army to the battle AI, and press U again to take control back.",
+                        feature("AI control toggle in battle (Command+U)",
+                                "Press Command+U during battle to hand control of your army to the battle AI, and press it again to take control back.",
                                 isOn: $vm.settings.battleAiControl)
                         feature("Remove reinforcement limit",
                                 "Allows all reinforcing armies to enter the battlefield at once.",

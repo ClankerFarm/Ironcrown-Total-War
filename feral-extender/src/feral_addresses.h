@@ -149,6 +149,19 @@ inline constexpr uint64_t kFnDrawDestinationGhostsEnd = 0x1006d9520ULL;
 inline constexpr uint64_t kFnEmitMarkerQuad = 0x1006d8170ULL;         // 17B clean
 inline constexpr uint64_t kFnSetRenderStateFlags = 0x101a3c060ULL;    // 16B clean
 
+// Space destination markers. WAYPOINTS_DISPLAY (vtable 0x101e59f80) builds them once when the key
+// goes down (slot +0x60) and removes them when it goes up (slot +0x68); nothing updates them between.
+inline constexpr uint64_t kFnShowWaypoints = 0x100510760ULL;          // 17B clean
+inline constexpr uint64_t kFnHideWaypoints = 0x100510850ULL;          // 21B clean
+// The army walk kFnShowWaypoints itself does.
+inline constexpr uint64_t kBattleRosterGlobal = 0x103a1fd40ULL;
+inline constexpr uint64_t kFnFindPlayerArmy = 0x100507420ULL;         // (out ref, roster)
+inline constexpr uint64_t kFnArmyRefValid = 0x100393560ULL;
+inline constexpr uint64_t kFnArmyRefGet = 0x100393590ULL;
+inline constexpr uint64_t kFnArmyGetUnit = 0x100bc7f30ULL;
+inline constexpr uint64_t kHighlightCursorFlag = 0x103a92c54ULL;      // cleared by kFnShowWaypoints
+inline constexpr uint64_t kVtClickMarker = 0x101e6be90ULL;            // its marker sits at +8
+
 // ============================================================================
 // Camera, Speed 12x, Cutscenes, Night Fight
 // ============================================================================
@@ -340,6 +353,10 @@ inline constexpr uint64_t kFnArmyGetFaction = 0x100bbe220ULL;
 inline constexpr uint64_t kFnArmyCreateCaptain = 0x100bc5c80ULL;
 inline constexpr uint64_t kFnBattleRegisterArmy = 0x10012dc30ULL;  // 20B clean
 inline constexpr uint64_t kFnArmyMerge = 0x100bcdd70ULL;           // 17B clean
+inline constexpr uint64_t kFnArmyDoMerge = 0x100bce230ULL;         // 17B clean, void(target, source)
+// Can these selected units join `target`? uint8_t(target, unit list); both variants 17B clean.
+inline constexpr uint64_t kFnArmyCanTakeUnitsA = 0x100bcd780ULL;
+inline constexpr uint64_t kFnArmyCanTakeUnitsB = 0x100bcda70ULL;
 inline constexpr uint64_t kFnArmyMove1 = 0x100bcc9f0ULL;           // 17B clean
 inline constexpr uint64_t kFnArmyMove2 = 0x100bccb80ULL;           // 17B clean
 inline constexpr uint64_t kFnArmyMove3 = 0x100bcccc0ULL;           // 17B clean
@@ -748,6 +765,7 @@ inline constexpr uint64_t kAudioManagerPtr = 0x103db9630ULL;           // void**
 inline constexpr uint64_t kSoundEnabled = 0x101faef79ULL;              // uint8_t, 0 = "Mute" ticked
 inline constexpr uint64_t kSoundSystemDisabled = 0x103a0935dULL;       // uint8_t, 1 = no sound system
 inline constexpr uint64_t kFnSetSoundEnabled = 0x10031c040ULL;         // 17B clean, void(uint32_t on)
+inline constexpr uint64_t kFnPreferencesShortcut = 0x1009d2440ULL;      // 14B, RIP fixup; Alt+S toggle_sound
 inline constexpr uint64_t kFnAudioApplyRolloff = 0x1007b5330ULL;       // void (void* mgr)
 inline constexpr uint64_t kFnAudioApplyDoppler = 0x1007b5370ULL;       // void (void* mgr)
 

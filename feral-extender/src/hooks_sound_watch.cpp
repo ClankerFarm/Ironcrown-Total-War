@@ -6,9 +6,13 @@
 #include <cstdio>
 
 #include "feral_addresses.h"
+#include "input_cocoa.h"
+#include "qol_features.h"
 
-// Records when the game's sound is muted and by what. A battle went silent on 2026-12-22 with the
-// "Mute" setting switched on and no known cause. This only reads and logs; it never changes sound.
+// Records when the game's sound is muted and by what, and blocks the Alt+S "toggle_sound" shortcut.
+// With WASD camera on, Option (Alt) stops the S-to-Down remap, so Option held while moving the
+// camera back reached that shortcut and muted a battle. Option+M runs the same action instead. The
+// Audio Options "Mute" box is untouched.
 
 namespace mfmtw::feral {
 namespace {
@@ -56,10 +60,33 @@ void HookedSetSoundEnabled(uint32_t on) {
   if (before != after) LogSound("mute setting changed by the game's own mute function", caller);
 }
 
+// UI::PREFERENCES_SHORTCUTS key action handler. Its only action is toggle_sound, and the keyboard
+// shortcut is its only caller (there is no console command of that name).
+using PreferencesShortcutFn = void (*)(void* self, const char* const* action);
+PreferencesShortcutFn g_orig_preferences_shortcut = nullptr;
+
+void HookedPreferencesShortcut(void* self, const char* const* action) {
+  if (action && mfmtw::qol::IsBlockedShortcutAction(*action)) {
+    LogSound("blocked the Alt+S mute shortcut", 0);
+    return;
+  }
+  g_orig_preferences_shortcut(self, action);
+}
+
+// Runs the game's own toggle on the game thread, where its key handler would have run it.
+void TickMuteShortcut() {
+  if (!ConsumeMuteToggle() || !g_orig_preferences_shortcut) return;
+  if (!*GamePtr<void*>(addr::kAudioManagerPtr)) return;  // Sound not started yet.
+  static const char* const kAction = "toggle_sound";
+  g_orig_preferences_shortcut(nullptr, &kAction);  // It never reads its first argument.
+  LogSound("Option+M pressed", 0);
+}
+
 }  // namespace
 
 void TickSoundWatch() {
   if (!g_installed || g_in_setter.load() != 0) return;
+  TickMuteShortcut();
   const int enabled = SoundEnabled();
   const int disabled = SoundDisabled();
   const int previous = g_last_enabled.exchange(enabled);
@@ -85,6 +112,19 @@ HookStats InstallSoundWatchHooks() {
                               "Sound::SetEnabled_watch");
   if (g_installed) ++stats.installed;
   else ++stats.failed;
+
+  // push rbp; mov rsp,rbp; mov (rsi),rdi; lea "toggle_sound"(rip),rsi
+  static constexpr uint8_t kPrePreferencesShortcut[14] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x3e, 0x48, 0x8d, 0x35, 0x03, 0x00, 0x30, 0x01};
+  static constexpr RipRelFixup kPreferencesShortcutFixup = {10, 14};
+  if (InstallDetourRelocated(addr::kFnPreferencesShortcut, 14, kPrePreferencesShortcut,
+                             sizeof(kPrePreferencesShortcut), &kPreferencesShortcutFixup, 1,
+                             reinterpret_cast<void*>(&HookedPreferencesShortcut),
+                             reinterpret_cast<void**>(&g_orig_preferences_shortcut),
+                             "Sound::MuteShortcut_block"))
+    ++stats.installed;
+  else
+    ++stats.failed;
   return stats;
 }
 

@@ -30,6 +30,7 @@ constexpr unsigned short kVK_ANSI_U = 0x20;
 constexpr unsigned short kVK_ANSI_P = 0x23;
 constexpr unsigned short kVK_ANSI_K = 0x28;
 constexpr unsigned short kVK_ANSI_N = 0x2D;
+constexpr unsigned short kVK_ANSI_M = 0x2E;
 constexpr unsigned short kVK_Space = 0x31;
 constexpr unsigned short kVK_Escape = 0x35;
 constexpr unsigned short kVK_RightCommand = 0x36;
@@ -49,6 +50,8 @@ constexpr unsigned short kVK_UpArrow = 0x7E;
 std::mutex g_input_mu;
 RawInputSnapshot g_raw{};
 bool g_polled_space = false;
+uint64_t g_drag_event_ms = 0;     // Last press or drag motion of a formation drag.
+uint64_t g_drag_up_since_ms = 0;  // See IsDragReleaseLost.
 mfmtw::qol::InputFilterState g_filter{};
 std::atomic<float> g_backing_scale{1.0f};
 bool g_swizzled = false;
@@ -58,6 +61,8 @@ std::atomic<bool> g_tactical_zoom_move_cancel{false};
 std::atomic<bool> g_tactical_zoom_hides_hud{false};
 std::atomic<bool> g_battle_hud_hidden{false};
 std::atomic<bool> g_battle_ai_toggle{false};
+std::atomic<bool> g_mute_toggle{false};
+bool g_swallow_m_up = false;
 bool g_swallow_n_up = false;
 bool g_swallow_k_up = false;
 bool g_swallow_u_up = false;
@@ -224,8 +229,60 @@ void LogGestureDiagnostics(NSEvent* event) {
   }
 }
 
+// Command+U: queues the AI-control toggle for the game thread. Plain U stays the game's own key. Logs the outcome whether or not detailed
+// logging is on; presses outside a battle stay quiet.
+bool HandleBattleAiKey(const mfmtw::qol::InputEvent& ev, bool text_active) {
+  const bool battle_cam = IsBattleCameraActive();
+  const auto* battle = *GamePtr<const uint8_t*>(addr::kBattleStatePtr);
+  const int phase = battle ? *reinterpret_cast<const int32_t*>(battle) : -1;
+  const char* refused = nullptr;
+  if (text_active) refused = "a text box has the keyboard";
+  else if (ev.mod_ctrl || ev.mod_alt || ev.mod_shift) refused = "another modifier key held";
+  else if (!battle_cam || IsStratCameraActive()) refused = "no battle camera";
+  if (!refused) {
+    g_battle_ai_toggle.store(true, std::memory_order_relaxed);
+    std::fprintf(stderr, "[ironcrown-feral][ai] Command+U pressed: phase=%d\n", phase);
+    return true;
+  }
+  if (battle_cam || phase == 5) {
+    std::fprintf(stderr, "[ironcrown-feral][ai] Command+U refused: %s (phase=%d)\n", refused, phase);
+  }
+  return false;
+}
+
+// A Command+U press: true if it was taken. Reached from an event monitor, which runs before AppKit
+// looks for menu shortcuts, and from the window; the second look at one event repeats the answer.
+bool TakeBattleAiShortcut(NSEvent* event) {
+  if (!mfmtw::qol::GetConfig().battle_ai_control || event.type != NSEventTypeKeyDown ||
+      event.keyCode != kVK_ANSI_U || !(event.modifierFlags & NSEventModifierFlagCommand)) {
+    return false;
+  }
+  if (event.isARepeat) return g_swallow_u_up;
+  static NSTimeInterval last_time = -1.0;
+  static bool last_taken = false;
+  if (event.timestamp == last_time) return last_taken;
+  mfmtw::qol::InputEvent ev{};
+  ev.mod_cmd = true;
+  ev.mod_ctrl = (event.modifierFlags & NSEventModifierFlagControl) != 0;
+  ev.mod_alt = (event.modifierFlags & NSEventModifierFlagOption) != 0;
+  ev.mod_shift = (event.modifierFlags & NSEventModifierFlagShift) != 0;
+  last_time = event.timestamp;
+  last_taken = HandleBattleAiKey(ev, IsTextInputActive());
+  g_swallow_u_up = last_taken;
+  return last_taken;
+}
+
 bool ProcessCocoaEvent(NSEvent* event) {
   if (!event) return false;
+  // Added at the first event, when the game's NSApplication is up and running.
+  static bool monitoring = false;
+  if (!monitoring && mfmtw::qol::GetConfig().battle_ai_control) {
+    monitoring = true;
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown
+                                          handler:^NSEvent*(NSEvent* key_event) {
+                                            return TakeBattleAiShortcut(key_event) ? nil : key_event;
+                                          }];
+  }
   if (NSWindow* win = event.window) {
     const double sf = win.backingScaleFactor;
     if (sf > 0.0) {
@@ -336,6 +393,7 @@ bool ProcessCocoaEvent(NSEvent* event) {
     case NSEventTypeOtherMouseDragged:
       ev.kind = mfmtw::qol::EventKind::MouseMotion;
       ev.motion_xrel = static_cast<int32_t>([event deltaX]);
+      ev.motion_frac = static_cast<float>([event deltaX]) - static_cast<float>(ev.motion_xrel);
       track_in_filter = true;
       allow_swallow = true;
       break;
@@ -370,6 +428,23 @@ bool ProcessCocoaEvent(NSEvent* event) {
         static_cast<long>(event.clickCount));
   }
   const bool text_active = IsTextInputActive();
+  // Option+M, anywhere in the game: the mute shortcut, moved off Option+S.
+  if (type == NSEventTypeKeyDown && keycode == kVK_ANSI_M) {
+    if (ev.mod_alt && !ev.mod_cmd && !ev.mod_ctrl && !ev.mod_shift && !text_active) {
+      if (![event isARepeat]) g_mute_toggle.store(true, std::memory_order_relaxed);
+      g_swallow_m_up = true;
+      return true;
+    }
+    g_swallow_m_up = false;
+  } else if (type == NSEventTypeKeyUp && keycode == kVK_ANSI_M && g_swallow_m_up) {
+    g_swallow_m_up = false;
+    return true;
+  }
+  if (type == NSEventTypeKeyDown && keycode == kVK_ANSI_U) {
+    if (TakeBattleAiShortcut(event)) return true;
+    // AppKit may drop the release of a key pressed with Command, so a new press clears it.
+    g_swallow_u_up = false;
+  }
   if ((type == NSEventTypeKeyDown || type == NSEventTypeKeyUp) && !text_active) {
     const bool no_mods = !ev.mod_cmd && !ev.mod_ctrl && !ev.mod_alt;
     const bool in_battle = IsBattleCameraActive() && !IsStratCameraActive();
@@ -385,11 +460,6 @@ bool ProcessCocoaEvent(NSEvent* event) {
           g_battle_hud_hidden.store(next, std::memory_order_relaxed);
           mfmtw::qol::DiagLog("ui", "battle HUD %s (K key)", next ? "hidden" : "shown");
           g_swallow_k_up = true;
-          return true;
-        }
-        if (cfg.battle_ai_control && keycode == kVK_ANSI_U) {
-          g_battle_ai_toggle.store(true, std::memory_order_relaxed);
-          g_swallow_u_up = true;
           return true;
         }
       }
@@ -450,10 +520,31 @@ bool ProcessCocoaEvent(NSEvent* event) {
         mfmtw::qol::DiagLog("input", "cleared stale strat_mmb_down on LMB down");
       }
 
+      const auto drag_before = g_filter.battle_drag_mode;
       const bool consumed = mfmtw::qol::TransformInputEvent(
           ev, g_filter, cfg.wasd, cfg.cmd_drag, cfg.campaign_rotate_camera,
           text_active, cfg.drag_rotate_option, cfg.m2ex_mode);
       swallow = allow_swallow && consumed;
+      if (drag_before != mfmtw::qol::FormationDragMode::None &&
+          g_filter.battle_drag_mode == mfmtw::qol::FormationDragMode::None) {
+        mfmtw::qol::DiagLog("input", "formation drag cancelled: %s",
+                            type == NSEventTypeKeyDown ? "Escape"
+                            : is_right_edge           ? "right click"
+                                                      : "new left press without drag modifier");
+      }
+      if (g_filter.battle_drag_mode != mfmtw::qol::FormationDragMode::None &&
+          !g_filter.battle_drag_release_pending &&
+          (type == NSEventTypeLeftMouseDown || type == NSEventTypeLeftMouseDragged)) {
+        g_drag_event_ms = SteadyMs();
+        g_drag_up_since_ms = 0;
+        mfmtw::qol::ClickEdge p;
+        if (ReadContentPoint(event, &p, /*allow_outside=*/true)) {
+          p.x = std::clamp(p.x, 0, p.view_w - 1);
+          p.y = std::clamp(p.y, 0, p.view_h - 1);
+          p.mk = ModifierMk(ev);
+          NoteCocoaFormationDragPointer(p);
+        }
+      }
       if (is_left_edge) {
         NoteMouseEdgeForRescue(event, mfmtw::qol::ClickButton::Left,
                                type == NSEventTypeLeftMouseDown, swallow, ev);
@@ -586,6 +677,9 @@ void HandleFocusLost() {
   std::lock_guard<std::mutex> lock(g_input_mu);
   g_raw = {};
   g_polled_space = false;
+  if (g_filter.battle_drag_mode != mfmtw::qol::FormationDragMode::None) {
+    mfmtw::qol::DiagLog("input", "formation drag cancelled: focus lost");
+  }
   mfmtw::qol::InputEvent ev{};
   ev.kind = mfmtw::qol::EventKind::FocusLost;
   const auto& cfg = mfmtw::qol::GetConfig();
@@ -760,6 +854,15 @@ void ConsumeBattleDragState(mfmtw::qol::FormationDragMode* out_mode,
                             bool* out_shift,
                             float* out_rot_dx) {
   std::lock_guard<std::mutex> lock(g_input_mu);
+  if (g_filter.battle_drag_mode != mfmtw::qol::FormationDragMode::None &&
+      !g_filter.battle_drag_release_pending &&
+      mfmtw::qol::IsDragReleaseLost(([NSEvent pressedMouseButtons] & 1u) != 0, SteadyMs(),
+                                    g_drag_event_ms, &g_drag_up_since_ms)) {
+    g_filter.battle_drag_mode = mfmtw::qol::FormationDragMode::None;
+    g_filter.battle_drag_cancel_pending = true;
+    g_drag_up_since_ms = 0;
+    mfmtw::qol::DiagLog("input", "formation drag cancelled: left button up, release never arrived");
+  }
   if (out_mode) *out_mode = g_filter.battle_drag_mode;
   if (out_release) {
     *out_release = g_filter.battle_drag_release_pending;
@@ -821,6 +924,8 @@ bool IsBattleHudHidden() {
 void SetBattleHudHidden(bool hidden) {
   g_battle_hud_hidden.store(hidden, std::memory_order_relaxed);
 }
+
+bool ConsumeMuteToggle() { return g_mute_toggle.exchange(false, std::memory_order_relaxed); }
 
 bool ConsumeBattleAiControlToggle() {
   return g_battle_ai_toggle.exchange(false, std::memory_order_relaxed);

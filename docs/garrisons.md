@@ -42,7 +42,8 @@ the garrison are present, and its units.
 
 **Unit cap.** A settlement with a regular army raises defenders in a
 separate native army. The field army retains its 20-unit limit, and the
-defender roster follows the settlement tier.
+defender roster follows the settlement tier. A full army can enter a settlement
+that holds only its garrison.
 
 ## Replenishment
 

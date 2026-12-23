@@ -58,7 +58,7 @@ HookStats InstallCampaignHeaderChecks();
 HookStats InstallBattleAllianceSafetyHooks();
 // Crash guards that do not depend on M2EX Mode or on a mod exceeding the stock caps.
 HookStats InstallEngineSafetyHooks();       // hooks_engine_safety.cpp
-HookStats InstallSoundWatchHooks();         // hooks_sound_watch.cpp: log only
+HookStats InstallSoundWatchHooks();         // hooks_sound_watch.cpp: mute log, Alt+S block
 HookStats InstallCrossModLimitGuards();     // hooks_limits.cpp: atlas vector, siege engine lookup
 HookStats InstallTeardownGuardHook();       // hooks_garrison.cpp
 HookStats InstallMovieInputHooks();
