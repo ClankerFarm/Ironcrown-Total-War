@@ -9,23 +9,20 @@ Starting with **`0.4.0`**, Ironcrown is built directly on **Feral Interactive's 
 If you are updating from `0.3.3` or earlier, you will need the native macOS version of the game installed:
 
 - **Steam:** *Total War: MEDIEVAL II – Definitive Edition*
-- **Mac App Store:** *Medieval II: Total War Collection*
 
 Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary native port source code is preserved in [`native-port-edition/`](native-port-edition/).
 
 ## What You Need
 
 - **An Apple silicon Mac** running **macOS 14 (Sonoma)** or later (with Rosetta 2 available for Feral's x86_64 game binary).
-- **Feral Interactive's native macOS *Medieval II: Total War***:
-  - *Total War: MEDIEVAL II – Definitive Edition* on **Steam**, or
-  - *Medieval II: Total War Collection* on the **Mac App Store**.
+- **Feral Interactive's native macOS *Medieval II: Total War*** (*Total War: MEDIEVAL II – Definitive Edition* on **Steam**).
 - **Any total-conversion mod** you want to play (optional — you can also play the **Base Game**).
 
 ## Getting Started
 
 1. Download `Ironcrown-v0.4.4-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
-3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
+3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
 
 Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Application Support/ironcrown-feral/`. Your original game installation and mod folders on disk are never modified — Ironcrown applies its runtime patches in memory at launch.
