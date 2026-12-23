@@ -39,7 +39,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files.
 - **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, and expanded mod configuration support.
-- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, the only thing Ironcrown changes in the running game is the 10-byte picture size fix. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown changes only two things in the running game: the 10-byte picture size fix, and five timed checks in Feral's engine that could otherwise quit or crash a long session. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
 
 ## Features
 
@@ -50,7 +50,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Base Game & Mod Switcher:** Switch freely between the Base Game and any installed mod from the **Play** tab.
 
 ### Campaign & Gameplay Extras
-- **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn ([docs/garrisons.md](docs/garrisons.md)).
+- **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn, without counting toward your army's 20-unit limit ([docs/garrisons.md](docs/garrisons.md)).
 - **No Fog of War in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
 - **Group Army Cards:** Sorts your army's unit cards: faction leader, heir, other generals by unit strength, then matching troops together, with melee infantry before ranged infantry and cavalry.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
@@ -67,7 +67,10 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
 - **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
-- **Clear Formation Markers**, **Disable Battle Cutscenes**, and **Unlimited Battlefield Reinforcements**.
+- **Tactical Zoom (`N`)**, **Free Battle Camera**, and **Hide Battle HUD (`K`)** toggles.
+- **Always Allow Battle Deployment:** Gives you a deployment phase even when you are ambushed.
+- **Steady Destination Markers:** Hold `Space` to see where your units are going. Markers follow new orders while you hold it.
+- **Skip Battle Cutscenes** and **Remove Reinforcement Limit**.
 
 ### Display, Performance & Diagnostics
 - **Display Mode & Frame Rate Limit:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable an optional on-screen FPS counter.
