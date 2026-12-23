@@ -26,6 +26,7 @@ void InstallCocoaDisplayDiagnostics();
 bool IsTextInputActive();
 bool IsStratCameraActive();
 bool IsBattleCameraActive();
+bool IsRtsBattleCameraActive();
 bool IsBattleFpsKeysetActive();
 
 // Implemented in hooks_input_battle.cpp to gate formation drag start cleanly.

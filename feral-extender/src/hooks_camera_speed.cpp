@@ -407,6 +407,24 @@ uint8_t HookedRtsComputeEyeAndLook(const float target_xyz[3], uint16_t yaw_u16,
                                    float out_eye[3], float out_look[3], float height) {
   const uint8_t clamped =
       g_orig_rts_compute_eye_look(target_xyz, yaw_u16, out_eye, out_look, height);
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if (cfg.m2ex_mode && cfg.no_camera_tilt && out_eye && out_look) {
+    float eye_xz[2] = {};
+    if (mfmtw::qol::ComputeBattleRtsNoTiltEyeXz(out_eye, out_look, height, eye_xz)) {
+      auto clamp_xz = GameFn<void (*)(float*)>(addr::kFnBattleClampMapXz);
+      auto get_ground_y =
+          GameFn<float (*)(uint32_t, float, float)>(addr::kFnBattleGetGroundHeight);
+      clamp_xz(eye_xz);
+      const float ground_y =
+          get_ground_y(cfg.free_battle_camera ? 0u : 1u, eye_xz[0], eye_xz[1]);
+      if (std::isfinite(ground_y)) {
+        out_eye[0] = eye_xz[0];
+        out_eye[1] = ground_y + std::max(0.1f, height);
+        out_eye[2] = eye_xz[1];
+        mfmtw::qol::ApplyBattleRtsNoTiltLookY(out_eye, out_look);
+      }
+    }
+  }
   mfmtw::qol::ClampBattleRtsCloseZoomLookAt(out_eye, out_look, height);
   return clamped;
 }
@@ -504,15 +522,6 @@ bool InstallImprovedCameraPatches(HookStats* stats) {
                                 reinterpret_cast<void*>(&HookedStratOverlaySetZBias),
                                 reinterpret_cast<void**>(&g_orig_strat_overlay_zbias),
                                 "StratOverlaySetZBias"));
-
-  static constexpr uint8_t kPreRtsComputeEyeAndLook[15] = {
-      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
-      0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x50};
-  record(InstallDetour(addr::kFnRtsCamComputeEyeAndLook, 15,
-                       kPreRtsComputeEyeAndLook, sizeof(kPreRtsComputeEyeAndLook),
-                       reinterpret_cast<void*>(&HookedRtsComputeEyeAndLook),
-                       reinterpret_cast<void**>(&g_orig_rts_compute_eye_look),
-                       "CAM_CONTROLLER_RTS::ComputeEyeAndLook"));
   return true;
 }
 
@@ -614,6 +623,11 @@ struct TacticalZoomState {
   bool interp_active = false;
   float base_fov = 0.0f;
   float cur_fov = 0.0f;
+  bool has_target_pan = false;
+  bool pan_active = false;
+  float base_target[3] = {};
+  float aim_target[3] = {};
+  float cur_target[3] = {};
 };
 TacticalZoomState g_tactical_zoom{};
 
@@ -646,13 +660,32 @@ void HookedCamMgrUpdate(void* cam_mgr, float dt) {
         g_tactical_zoom.base_fov = cur;
         g_tactical_zoom.cur_fov = cur;
       }
+      g_tactical_zoom.has_target_pan = false;
+      g_tactical_zoom.pan_active = false;
+      if (IsRtsBattleCameraActive()) {
+        auto* rts_target = GamePtr<float>(addr::kBattleRtsTargetXyz);
+        float cursor_xyz[3] = {};
+        float aim_xyz[3] = {};
+        if (rts_target && GetBattleCursorGroundPos(cursor_xyz) &&
+            mfmtw::qol::ClampTacticalZoomCursorTarget(rts_target, cursor_xyz, aim_xyz)) {
+          for (int i = 0; i < 3; ++i) {
+            g_tactical_zoom.base_target[i] = rts_target[i];
+            g_tactical_zoom.cur_target[i] = rts_target[i];
+            g_tactical_zoom.aim_target[i] = aim_xyz[i];
+          }
+          g_tactical_zoom.has_target_pan = true;
+          g_tactical_zoom.pan_active = true;
+        }
+      }
       g_tactical_zoom.zoomed = true;
       g_tactical_zoom.interp_active = true;
       SetTacticalZoomHidesHud(true);
-      mfmtw::qol::DiagLog("camera", "tactical zoom ON (base_fov=%.3f)", g_tactical_zoom.base_fov);
+      mfmtw::qol::DiagLog("camera", "tactical zoom ON (base_fov=%.3f cursor_aim=%d)",
+                          g_tactical_zoom.base_fov, g_tactical_zoom.has_target_pan ? 1 : 0);
     } else {
       g_tactical_zoom.zoomed = false;
       g_tactical_zoom.interp_active = true;
+      g_tactical_zoom.pan_active = g_tactical_zoom.has_target_pan && IsRtsBattleCameraActive();
       SetTacticalZoomHidesHud(false);
       mfmtw::qol::DiagLog("camera", "tactical zoom OFF (N)");
     }
@@ -661,6 +694,9 @@ void HookedCamMgrUpdate(void* cam_mgr, float dt) {
   if (ConsumeTacticalZoomMoveCancel() && g_tactical_zoom.zoomed) {
     g_tactical_zoom.zoomed = false;
     g_tactical_zoom.interp_active = true;
+    // Never snap camera target back when the player moves the camera manually.
+    g_tactical_zoom.has_target_pan = false;
+    g_tactical_zoom.pan_active = false;
     SetTacticalZoomHidesHud(false);
     mfmtw::qol::DiagLog("camera", "tactical zoom OFF (movement)");
   }
@@ -675,11 +711,43 @@ void HookedCamMgrUpdate(void* cam_mgr, float dt) {
     const float clamped_dt = (dt > 0.0f && dt < 0.1f) ? dt : 0.016f;
     const float alpha = 1.0f - std::exp(-14.0f * clamped_dt);
     g_tactical_zoom.cur_fov += (target - g_tactical_zoom.cur_fov) * alpha;
+    bool fov_done = false;
     if (std::fabs(g_tactical_zoom.cur_fov - target) < 0.002f) {
       g_tactical_zoom.cur_fov = target;
-      g_tactical_zoom.interp_active = false;
+      fov_done = true;
     }
     set_fov(cam_mgr, g_tactical_zoom.cur_fov);
+
+    bool pan_done = true;
+    if (g_tactical_zoom.pan_active && IsRtsBattleCameraActive()) {
+      auto* rts_target = GamePtr<float>(addr::kBattleRtsTargetXyz);
+      if (rts_target) {
+        const float* goal =
+            g_tactical_zoom.zoomed ? g_tactical_zoom.aim_target : g_tactical_zoom.base_target;
+        float max_err = 0.0f;
+        for (int i = 0; i < 3; ++i) {
+          g_tactical_zoom.cur_target[i] += (goal[i] - g_tactical_zoom.cur_target[i]) * alpha;
+          max_err = std::max(max_err, std::fabs(goal[i] - g_tactical_zoom.cur_target[i]));
+        }
+        if (max_err < 0.05f) {
+          for (int i = 0; i < 3; ++i) g_tactical_zoom.cur_target[i] = goal[i];
+          g_tactical_zoom.pan_active = false;
+        } else {
+          pan_done = false;
+        }
+        float xz[2] = {g_tactical_zoom.cur_target[0], g_tactical_zoom.cur_target[2]};
+        GameFn<void (*)(float*)>(addr::kFnBattleClampMapXz)(xz);
+        rts_target[0] = xz[0];
+        rts_target[1] = g_tactical_zoom.cur_target[1];
+        rts_target[2] = xz[1];
+      } else {
+        g_tactical_zoom.pan_active = false;
+      }
+    }
+
+    if (fov_done && pan_done) {
+      g_tactical_zoom.interp_active = false;
+    }
   }
 }
 
@@ -741,6 +809,17 @@ HookStats InstallCameraSpeedHooks() {
 
   if (cfg.m2ex_mode && cfg.improved_camera) {
     InstallImprovedCameraPatches(&stats);
+  }
+
+  if (cfg.m2ex_mode && (cfg.improved_camera || cfg.no_camera_tilt)) {
+    static constexpr uint8_t kPreRtsComputeEyeAndLook[15] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+        0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x50};
+    record(InstallDetour(addr::kFnRtsCamComputeEyeAndLook, 15,
+                         kPreRtsComputeEyeAndLook, sizeof(kPreRtsComputeEyeAndLook),
+                         reinterpret_cast<void*>(&HookedRtsComputeEyeAndLook),
+                         reinterpret_cast<void**>(&g_orig_rts_compute_eye_look),
+                         "CAM_CONTROLLER_RTS::ComputeEyeAndLook"));
   }
 
   static constexpr uint8_t kExpSetPlayerPausedCall[5] = {0xe8, 0xda, 0x46, 0xc3, 0xff};

@@ -720,7 +720,17 @@ inline constexpr uint64_t kFnSettlementAfterCapture = 0x10070f6f0ULL;
 inline constexpr uint64_t kScriptCounterTablePtrPtr = 0x1038cd7a8ULL;
 // Battle camera height global (float) written by CAM_CONTROLLER_RTS at 0x100392324/0x100392339.
 inline constexpr uint64_t kBattleCamHeight = 0x101faf29cULL;
-inline constexpr uint64_t kInsnRtsStoreMaxHeight = 0x100392339ULL;  // 10B movl $40.0f, height(%rip)
+inline constexpr uint64_t kBattleRtsTargetXyz = 0x103a69d68ULL;      // float[3] RTS camera focus target
+inline constexpr uint64_t kFnBattleClampMapXz = 0x1009a7f90ULL;      // void (float xz[2])
+inline constexpr uint64_t kFnBattleGetGroundHeight = 0x1009edf20ULL; // float (u32 include_buildings, float x, float z)
+inline constexpr uint64_t kInsnRtsStoreMaxHeight = 0x100392339ULL;   // 10B movl $40.0f, height(%rip)
+
+// Battle weather & Base Game faction unlock
+inline constexpr uint64_t kFnWeatherSelectPattern = 0x100260e50ULL;          // 17B clean: WEATHER_PATTERN* (WEATHER_DB*, u32 season, u32 climate, void* rng)
+inline constexpr uint64_t kFnFeralPrefsGetBool = 0x1016725c0ULL;             // 17B clean: u8 (FeralPrefs*, NString* key)
+inline constexpr uint64_t kRetWorldInfoUnlockAllFactions = 0x1005c952fULL;   // return site in WorldInfoReadPlayable
+inline constexpr uint64_t kRetCampaignPreviewUnlockAllFactions = 0x100bed82dULL;  // return site in CampaignPreview
+inline constexpr uint64_t kPatchCampaignLoaderUnlockMask = 0x100bef7feULL;   // 6B movl -0x90(%rbp), %edx -> -0x118(%rbp)
 
 // ── M2EX-CAPS (CAPS-02): caps/difficulty/clock/population/replenish-cost sites ──
 // Battle fatigue difficulty scale: leaq table(%rip),%rcx (7B, disp@3) -> float[4] @0x101b83b80

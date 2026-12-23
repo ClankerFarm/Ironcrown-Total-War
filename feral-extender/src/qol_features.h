@@ -21,9 +21,13 @@ struct Config {
   bool group_army_cards = false;  // MFMTW_GROUP_ARMY_CARDS: sort the player's army strip, like troops together
   bool reshape_groups = false;    // MFMTW_RESHAPE_GROUPS: right-drag redraws grouped units without ungrouping
   bool health_bars = false;    // MFMTW_HEALTH_BARS=1 turns on unit card health bars
+  bool unit_kill_counts = false;  // MFMTW_UNIT_KILL_COUNTS: live kills & prisoners on battle unit cards
+  bool no_heavy_fog = false;      // MFMTW_NO_HEAVY_FOG: replace heavy fog with other season/climate weather
   bool owned_territory_vision = false;
   bool no_adoption_offers = false;  // MFMTW_NO_ADOPTION_OFFERS: never offer the player an adoption
   bool improved_camera = false;
+  bool no_camera_tilt = false;      // MFMTW_NO_CAMERA_TILT: keep battle RTS camera pitch steady while zooming
+  bool unlock_all_factions = false; // MFMTW_UNLOCK_ALL_FACTIONS: unlock base-game playable factions under M2EX Mode
   bool improved_campaign_ai = false;
   std::string campaign_ai_xml;
   bool improved_battle_ai = false;
@@ -412,6 +416,22 @@ void ComputeRotatedFormationFrontLeft(float anchor_x, float anchor_z,
 // Clamps the battle RTS camera look-at Y coordinate slightly below the eye
 // when zoomed very close to the ground (height < 3.0f) so the horizon stays visible.
 void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float height);
+
+// No Camera Tilt: compute constant-pitch eye XZ pullback behind out_look from camera height
+// (returns true if out_eye_xz was computed), and apply constant pitch to out_look[1] after
+// ground height at out_eye_xz is resolved.
+bool ComputeBattleRtsNoTiltEyeXz(const float orig_eye[3], const float look[3], float height,
+                                 float out_eye_xz[2]);
+void ApplyBattleRtsNoTiltLookY(const float eye[3], float look[3]);
+
+// Tactical Zoom (`N`): validate and clamp a cursor ground point relative to the current RTS
+// camera target so off-map or extreme horizon raycasts never fling the camera away.
+bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],
+                                   float out_aim[3]);
+
+// No Heavy Fog: returns true for heavy/dense/thick fog pattern IDs (case-insensitive) while
+// leaving light fog, rain, storm, snow, blizzard, dusty, cloudy, and clear untouched.
+bool IsHeavyFogWeatherName(const char* name);
 
 // Computes squared pixel drag threshold for right-click formation drags,
 // clamping logical threshold to [10, 200] px and backing scale to [1, 4].

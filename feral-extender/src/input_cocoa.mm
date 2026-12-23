@@ -815,6 +815,13 @@ bool IsBattleCameraActive() {
   return false;
 }
 
+bool IsRtsBattleCameraActive() {
+  void* top = TopCameraController();
+  if (!top) return false;
+  const uint64_t vt = *reinterpret_cast<const uint64_t*>(top);
+  return vt == GameAddr(addr::kVtBattleCams[0]);
+}
+
 bool IsBattleFpsKeysetActive() {
   auto* keyset = GamePtr<uint32_t>(addr::kActiveKeyset);
   return keyset != nullptr && *keyset == 1;

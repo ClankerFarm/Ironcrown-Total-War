@@ -87,4 +87,7 @@ float M2exRightClickDragPixels();
 // Step battle speed using M2EX 9-point preset table (hooks_camera_speed.cpp).
 void TriggerBattleSpeedStep(bool accel, bool fine_step);
 
+// Current battlefield ground point under the mouse cursor (hooks_input_battle.cpp).
+bool GetBattleCursorGroundPos(float out_xyz[3]);
+
 }  // namespace mfmtw::feral

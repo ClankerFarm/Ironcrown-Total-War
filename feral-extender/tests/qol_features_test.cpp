@@ -1445,6 +1445,55 @@ void TestFindNearestDragAngle() {
   assert(!FindNearestDragAngle(0, 800, [](uint16_t) { return false; }, &out));
 }
 
+void TestBatch1Helpers() {
+  using namespace mfmtw::qol;
+  // No Camera Tilt keeps a constant pitch ratio across heights.
+  const float orig_eye[3] = {0.0f, 30.0f, -40.0f};
+  const float look_base[3] = {0.0f, 10.0f, 0.0f};
+  float prev_slope = -1.0f;
+  for (float h : {3.0f, 12.0f, 40.0f, 95.0f}) {
+    float eye_xz[2] = {};
+    assert(ComputeBattleRtsNoTiltEyeXz(orig_eye, look_base, h, eye_xz));
+    float eye[3] = {eye_xz[0], 10.0f + h, eye_xz[1]};
+    float look[3] = {look_base[0], look_base[1], look_base[2]};
+    ApplyBattleRtsNoTiltLookY(eye, look);
+    const float d = std::hypot(look[0] - eye[0], look[2] - eye[2]);
+    const float slope = (eye[1] - look[1]) / d;
+    if (prev_slope > 0.0f) {
+      assert(std::fabs(slope - prev_slope) < 0.001f);
+    }
+    prev_slope = slope;
+    assert(std::fabs(look[1] - 10.0f) < 0.01f);
+  }
+
+  // Mouse-aimed Tactical Zoom target validation & clamp.
+  const float base[3] = {100.0f, 10.0f, 100.0f};
+  const float near_cur[3] = {140.0f, 12.0f, 130.0f};
+  float aim[3] = {};
+  assert(ClampTacticalZoomCursorTarget(base, near_cur, aim));
+  assert(aim[0] == 140.0f && aim[1] == 12.0f && aim[2] == 130.0f);
+  const float far_cur[3] = {1100.0f, 10.0f, 100.0f};  // 1000m away -> clamped to 600m
+  assert(ClampTacticalZoomCursorTarget(base, far_cur, aim));
+  assert(std::fabs(aim[0] - 700.0f) < 0.01f && std::fabs(aim[2] - 100.0f) < 0.01f);
+  const float crazy_cur[3] = {5000.0f, 10.0f, 100.0f};  // >2000m -> rejected
+  assert(!ClampTacticalZoomCursorTarget(base, crazy_cur, aim));
+
+  // Heavy fog weather filter: catches heavy/dense/thick fog only.
+  assert(IsHeavyFogWeatherName("heavy fog"));
+  assert(IsHeavyFogWeatherName("heavy fog winter"));
+  assert(IsHeavyFogWeatherName("DENSE_FOG"));
+  assert(IsHeavyFogWeatherName("Thick Fog"));
+  assert(!IsHeavyFogWeatherName("light fog"));
+  assert(!IsHeavyFogWeatherName("light fog winter"));
+  assert(!IsHeavyFogWeatherName("clear"));
+  assert(!IsHeavyFogWeatherName("rain"));
+  assert(!IsHeavyFogWeatherName("storm"));
+  assert(!IsHeavyFogWeatherName("snow"));
+  assert(!IsHeavyFogWeatherName("blizzard"));
+  assert(!IsHeavyFogWeatherName(nullptr));
+  assert(!IsHeavyFogWeatherName(""));
+}
+
 int main() {
   TestFindNearestDragAngle();
   TestFindNearestDragSpot();
@@ -1467,6 +1516,7 @@ int main() {
   TestStratCullingRadii();
   TestComputeRotatedFormationFrontLeft();
   TestClampBattleRtsCloseZoomLookAt();
+  TestBatch1Helpers();
   TestConsoleParser();
   TestFactionsAndHistory();
   TestGarrison();
