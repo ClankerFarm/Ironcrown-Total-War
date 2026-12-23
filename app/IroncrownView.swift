@@ -485,6 +485,9 @@ struct IroncrownView: View {
                         feature("Keep regions you control visible",
                                 "Removes fog of war across regions whose settlements you control.",
                                 isOn: $vm.settings.ownedTerritoryVision)
+                        feature("Disable adoption offers",
+                                "Stops the pop-ups asking you to adopt a man into your family. Your family then grows only through births and marriages.",
+                                isOn: $vm.settings.disableAdoptionOffers)
                         feature("Group army cards",
                                 "Faction leader first, then heir and other generals by unit strength. Matching troops stay together, with melee infantry before ranged infantry and cavalry.",
                                 isOn: $vm.settings.groupArmyCards)
@@ -624,6 +627,12 @@ struct IroncrownView: View {
                         "Detailed logging",
                         "Turn on before retrying a problem. Then export the log.",
                         isOn: $vm.settings.diagnosticLogging
+                    )
+                    Divider().opacity(0.55)
+                    settingsSwitchRow(
+                        "Show session timer",
+                        "Shows elapsed session time in the top-right corner while playing.",
+                        isOn: $vm.settings.showSessionTimer
                     )
                     Divider().opacity(0.55)
                     logTools

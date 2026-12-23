@@ -23,7 +23,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.4.2-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.4.3-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam and `/Applications` installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
@@ -37,7 +37,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files.
 - **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, and expanded mod configuration support.
-- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown changes only two things in the running game: the 10-byte picture size fix, and five timed checks in Feral's engine that could otherwise quit or crash a long session. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown applies only the picture size fix and long-session crash guards. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
 
 ## Features
 
@@ -50,6 +50,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 ### Campaign & Gameplay Extras
 - **Automatic Garrisons:** Settlements raise and maintain tier-based local defense forces and replace lost slots each turn, without counting toward your army's 20-unit limit ([docs/garrisons.md](docs/garrisons.md)).
 - **No Fog of War in Owned Territory:** Keeps regions whose settlements you control visible on the campaign map.
+- **Disable Adoption Offers:** Stops turn-start adoption offers and Man of the Hour adoption pop-ups for the player so your family grows only through births and marriages (AI factions still adopt).
 - **Group Army Cards:** Sorts your army's unit cards: faction leader, heir, other generals by unit strength, then matching troops together, with melee infantry before ranged infantry and cavalry.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
 - **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, and more ([docs/console-commands.md](docs/console-commands.md)).
@@ -71,7 +72,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Skip Battle Cutscenes** and **Remove Reinforcement Limit**.
 
 ### Display, Performance & Diagnostics
-- **Display Mode & Frame Rate Limit:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable an optional on-screen FPS counter.
+- **Display Mode, Frame Rate Limit & Overlays:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable optional on-screen FPS counter and session timer overlays.
 - **Keep Picture at Full Size:** Stops Feral's engine from shrinking the game picture inside its window. On by default in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
 - **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).

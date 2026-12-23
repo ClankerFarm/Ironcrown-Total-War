@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.2"
+    static let defaultVersion = "0.4.3"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -714,6 +714,7 @@ struct LauncherSettings: Codable, Equatable {
     var expandedConsole: Bool = false
     var unitHealthBars: Bool = false
     var ownedTerritoryVision: Bool = false
+    var disableAdoptionOffers: Bool = false
     var groupArmyCards: Bool = false
     var reshapeGroups: Bool = false
     var autoGarrisons: Bool = false
@@ -725,6 +726,7 @@ struct LauncherSettings: Codable, Equatable {
     // Advanced (Launch & Diagnostics)
     var skipFeralLauncher: Bool = true
     var diagnosticLogging: Bool = false
+    var showSessionTimer: Bool = false
     var extraArgs: String = ""
     var hasSeenFeralMigrationNotice: Bool = false
     var enableBetaUpdates: Bool = false
@@ -767,6 +769,7 @@ struct LauncherSettings: Codable, Equatable {
         expandedConsole = try c.decodeIfPresent(Bool.self, forKey: .expandedConsole) ?? false
         unitHealthBars = try c.decodeIfPresent(Bool.self, forKey: .unitHealthBars) ?? false
         ownedTerritoryVision = try c.decodeIfPresent(Bool.self, forKey: .ownedTerritoryVision) ?? false
+        disableAdoptionOffers = try c.decodeIfPresent(Bool.self, forKey: .disableAdoptionOffers) ?? false
         groupArmyCards = try c.decodeIfPresent(Bool.self, forKey: .groupArmyCards) ?? false
         reshapeGroups = try c.decodeIfPresent(Bool.self, forKey: .reshapeGroups) ?? false
         autoGarrisons = try c.decodeIfPresent(Bool.self, forKey: .autoGarrisons) ?? false
@@ -777,6 +780,7 @@ struct LauncherSettings: Codable, Equatable {
 
         skipFeralLauncher = try c.decodeIfPresent(Bool.self, forKey: .skipFeralLauncher) ?? true
         diagnosticLogging = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogging) ?? false
+        showSessionTimer = try c.decodeIfPresent(Bool.self, forKey: .showSessionTimer) ?? false
         extraArgs = try c.decodeIfPresent(String.self, forKey: .extraArgs) ?? ""
         hasSeenFeralMigrationNotice = try c.decodeIfPresent(Bool.self, forKey: .hasSeenFeralMigrationNotice) ?? false
         enableBetaUpdates = try c.decodeIfPresent(Bool.self, forKey: .enableBetaUpdates) ?? false
@@ -805,6 +809,7 @@ struct LauncherSettings: Codable, Equatable {
                 autoGarrisons = false
                 replenishEnabled = false
                 ownedTerritoryVision = false
+                disableAdoptionOffers = false
                 groupArmyCards = false
                 reshapeGroups = false
                 unitHealthBars = false
@@ -822,6 +827,7 @@ struct LauncherSettings: Codable, Equatable {
                 expandedConsole = false
                 fpsLimit = .off
                 showFpsOverlay = false
+                showSessionTimer = false
                 skipIntroMovies = false
             }
         } else {
@@ -856,6 +862,7 @@ struct LauncherSettings: Codable, Equatable {
             replenish: replenish,
             replenishScope: replenishScope,
             ownedTerritoryVision: ownedTerritoryVision,
+            disableAdoptionOffers: disableAdoptionOffers,
             groupArmyCards: groupArmyCards,
             reshapeGroups: reshapeGroups,
             unitHealthBars: unitHealthBars,
@@ -873,6 +880,7 @@ struct LauncherSettings: Codable, Equatable {
             expandedConsole: expandedConsole,
             skipIntroMovies: skipIntroMovies,
             showFpsOverlay: showFpsOverlay,
+            showSessionTimer: showSessionTimer,
             fpsLimit: fpsLimit,
             modCompatibility: modCompatibility
         )

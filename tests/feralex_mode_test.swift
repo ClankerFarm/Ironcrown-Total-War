@@ -255,10 +255,14 @@ struct M2exModeTests {
     }
 
     private static func testRestoredFeatures() {
-        expect(!LauncherSettings().groupArmyCards && !LauncherSettings().reshapeGroups, "both must default to off")
+        expect(!LauncherSettings().groupArmyCards && !LauncherSettings().reshapeGroups
+            && !LauncherSettings().disableAdoptionOffers && !LauncherSettings().showSessionTimer,
+            "all must default to off")
         let cases: [(WritableKeyPath<LauncherSettings, Bool>, IroncrownExtra, String, String)] = [
             (\.groupArmyCards, .groupArmyCards, "groupArmyCards", "MFMTW_GROUP_ARMY_CARDS"),
             (\.reshapeGroups, .reshapeGroups, "reshapeGroups", "MFMTW_RESHAPE_GROUPS"),
+            (\.disableAdoptionOffers, .disableAdoptionOffers, "disableAdoptionOffers", "MFMTW_NO_ADOPTION_OFFERS"),
+            (\.showSessionTimer, .showSessionTimer, "showSessionTimer", "MFMTW_SESSION_TIMER"),
         ]
         for (path, extra, key, env) in cases {
             // Settings file written by the 0.4.1 app.

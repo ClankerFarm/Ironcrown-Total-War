@@ -124,6 +124,7 @@ void InitFromEnv() {
   g_cfg.drag_rotate_option = EnvFlag("MFMTW_DRAG_ROTATE_OPTION");
   g_cfg.expanded_console = EnvFlag("MFMTW_EXPANDED_CONSOLE");
   g_cfg.fps_overlay = EnvFlag("MFMTW_FPS_OVERLAY");
+  g_cfg.session_timer = EnvFlag("MFMTW_SESSION_TIMER");
   g_cfg.fps_limit = 0;
   if (const char* v = std::getenv("MFMTW_FPS_LIMIT"); v && *v) {
     const int n = std::atoi(v);
@@ -140,6 +141,7 @@ void InitFromEnv() {
   g_cfg.battle_speed_12x = EnvFlag("MFMTW_BATTLE_SPEED_12X");
   g_cfg.clear_formation_markers = EnvFlag("MFMTW_CLEAR_FORMATION_MARKERS");
   g_cfg.no_event_cutscenes = EnvFlag("MFMTW_NO_EVENT_CUTSCENES");
+  g_cfg.no_adoption_offers = EnvFlag("MFMTW_NO_ADOPTION_OFFERS");
   g_cfg.always_allow_deployment = EnvFlag("MFMTW_ALWAYS_ALLOW_DEPLOYMENT");
   g_cfg.tactical_zoom = EnvFlag("MFMTW_TACTICAL_ZOOM");
   g_cfg.free_battle_camera = EnvFlag("MFMTW_FREE_BATTLE_CAMERA");
@@ -250,7 +252,7 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
@@ -261,7 +263,8 @@ void InitFromEnv() {
                g_cfg.hide_battle_hud ? "on" : "off",
                g_cfg.battle_ai_control ? "on" : "off",
                g_cfg.skip_intro_movies ? "on" : "off",
-               g_cfg.unlimited_men ? "on" : "off");
+               g_cfg.unlimited_men ? "on" : "off",
+               g_cfg.no_adoption_offers ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
                g_cfg.clear_formation_markers ? "on" : "off",

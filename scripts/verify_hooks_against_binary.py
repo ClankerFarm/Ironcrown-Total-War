@@ -566,27 +566,47 @@ def collect_checks_from_sources(src_dir: Path) -> Tuple[List[CheckItem], List[st
                 elif fn == "PatchBytes":
                     va_expr = args[0].strip()
                     if va_expr == "site.va":
-                        # Table-driven sites: static constexpr Site kSites[] = {{va, len, {exp}, {rep}}, ...}
+                        # Table-driven sites: static constexpr Site kSites[] or constexpr RetPatchSite kRetPatchSites[]
                         sm = re.search(r"static\s+constexpr\s+Site\s+kSites\[\]\s*=\s*\{", clean)
-                        assert sm is not None
-                        ob = sm.end() - 1
+                        if sm is not None:
+                            ob = sm.end() - 1
+                            cb = find_matching_delim(clean, ob, "{", "}")
+                            base_label = args[4].strip().strip('"')
+                            for idx, item in enumerate(split_top_level(clean[ob + 1 : cb])):
+                                item = item.strip()
+                                if not item:
+                                    continue
+                                cols = split_top_level(item[1:-1])
+                                sva = eval_int_expr(cols[0], scalars)
+                                slen = eval_int_expr(cols[1], scalars)
+                                sexp = bytes(
+                                    eval_int_expr(x, scalars) & 0xFF
+                                    for x in split_top_level(cols[2].strip()[1:-1])
+                                )
+                                assert len(sexp) == slen
+                                checks.append(
+                                    CheckItem(cpp.name, lineno, "PatchBytes", f"{base_label}[{idx}]",
+                                              sva, slen, sexp)
+                                )
+                            continue
+                        rm = re.search(r"constexpr\s+RetPatchSite\s+kRetPatchSites\[\]\s*=\s*\{", clean)
+                        assert rm is not None
+                        ob = rm.end() - 1
                         cb = find_matching_delim(clean, ob, "{", "}")
-                        base_label = args[4].strip().strip('"')
                         for idx, item in enumerate(split_top_level(clean[ob + 1 : cb])):
                             item = item.strip()
                             if not item:
                                 continue
                             cols = split_top_level(item[1:-1])
                             sva = eval_int_expr(cols[0], scalars)
-                            slen = eval_int_expr(cols[1], scalars)
                             sexp = bytes(
                                 eval_int_expr(x, scalars) & 0xFF
-                                for x in split_top_level(cols[2].strip()[1:-1])
+                                for x in split_top_level(cols[1].strip()[1:-1])
                             )
-                            assert len(sexp) == slen
+                            slabel = cols[2].strip().strip('"')
                             checks.append(
-                                CheckItem(cpp.name, lineno, "PatchBytes", f"{base_label}[{idx}]",
-                                          sva, slen, sexp)
+                                CheckItem(cpp.name, lineno, "PatchBytes", slabel,
+                                          sva, len(sexp), sexp)
                             )
                         continue
                     if va_expr == "e.patch_va":
