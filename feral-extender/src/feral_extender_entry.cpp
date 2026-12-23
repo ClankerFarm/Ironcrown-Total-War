@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -207,6 +208,128 @@ void IroncrownAtExit() {
   std::fflush(stderr);
 }
 
+using NTimerAddFn = uint64_t (*)(const void*, void*, double, double);
+using NThreadPoolEnqueueFn = void (*)(void*, const void*);
+using NThreadDispatchFn = void (*)(const void*, void*);
+
+NTimerAddFn g_orig_ntimer_add = nullptr;
+NThreadPoolEnqueueFn g_orig_nthreadpool_enqueue = nullptr;
+NThreadDispatchFn g_orig_nthread_dispatch = nullptr;
+
+bool IsCanonicalUserPtr(uintptr_t addr) {
+  return addr >= 0x100000000ULL && addr < 0x0000800000000000ULL;
+}
+
+bool IsValidCodeAddress(uintptr_t addr) {
+  if (addr >= g_main_text_start && addr < g_main_text_end) return true;
+  if (!IsCanonicalUserPtr(addr)) return false;
+  Dl_info info{};
+  return ::dladdr(reinterpret_cast<const void*>(addr), &info) != 0 && info.dli_fbase != nullptr;
+}
+
+bool IsExitOrAbortTarget(uintptr_t addr) {
+  static const uintptr_t kBlocked[] = {
+      reinterpret_cast<uintptr_t>(&::_exit),
+      reinterpret_cast<uintptr_t>(&::exit),
+      reinterpret_cast<uintptr_t>(&::_Exit),
+      reinterpret_cast<uintptr_t>(&::abort),
+      reinterpret_cast<uintptr_t>(&::raise),
+      reinterpret_cast<uintptr_t>(::dlsym(RTLD_DEFAULT, "__exit")),
+  };
+  for (uintptr_t b : kBlocked) {
+    if (b != 0 && addr == b) return true;
+  }
+  return false;
+}
+
+bool IsNeuteredRetStub(uintptr_t addr) {
+  if (addr < g_main_text_start || addr + 8 > g_main_text_end) return false;
+  static constexpr uint8_t kRetNops[8] = {0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+  return std::memcmp(reinterpret_cast<const void*>(addr), kRetNops, sizeof(kRetNops)) == 0;
+}
+
+bool IsFnPtrWrapperThunk(uintptr_t call_addr, size_t* target_offset_out) {
+  if (call_addr < g_main_text_start || call_addr + 32 > g_main_text_end) return false;
+  const auto* c = reinterpret_cast<const uint8_t*>(call_addr);
+  if (c[0] != 0x55 || c[1] != 0x48 || c[2] != 0x89 || c[3] != 0xE5) return false;
+  // Pattern A: push rbp; mov rbp,rsp; pop rbp; jmpq *0x8(%rdi)
+  if (c[4] == 0x5D && c[5] == 0xFF && c[6] == 0x67 && c[7] == 0x08) {
+    *target_offset_out = 0x08;
+    return true;
+  }
+  // Pattern B: push rbp; mov rbp,rsp; movq 0x8(%rdi), %r{ax,cx,dx,si}; ...; pop rbp; jmpq *%reg
+  if (c[4] == 0x48 && c[5] == 0x8B && c[7] == 0x08 &&
+      (c[6] == 0x47 || c[6] == 0x4F || c[6] == 0x57 || c[6] == 0x77)) {
+    for (size_t i = 8; i + 3 <= 32; ++i) {
+      if (c[i] == 0x5D && c[i + 1] == 0xFF && (c[i + 2] >= 0xE0 && c[i + 2] <= 0xE7)) {
+        *target_offset_out = 0x08;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool ShouldBlockDeferredCallback(const void* std_func_void, const char* door) {
+  if (!std_func_void) return false;
+  const auto* fn_bytes = reinterpret_cast<const uint8_t*>(std_func_void);
+  const uintptr_t f_ptr = *reinterpret_cast<const uintptr_t*>(fn_bytes + 0x20);
+  if (f_ptr == 0) return false;
+  if (!IsCanonicalUserPtr(f_ptr)) {
+    std::fprintf(stderr, "[ironcrown-feral][wall] blocked %s: invalid __f_=0x%llx\n",
+                 door, static_cast<unsigned long long>(f_ptr));
+    std::fflush(stderr);
+    return true;
+  }
+  const uintptr_t vtable_ptr = *reinterpret_cast<const uintptr_t*>(f_ptr);
+  if (!IsCanonicalUserPtr(vtable_ptr)) {
+    std::fprintf(stderr, "[ironcrown-feral][wall] blocked %s: invalid vtable=0x%llx\n",
+                 door, static_cast<unsigned long long>(vtable_ptr));
+    std::fflush(stderr);
+    return true;
+  }
+  const uintptr_t call_addr = *reinterpret_cast<const uintptr_t*>(vtable_ptr + 0x30);
+  if (!IsValidCodeAddress(call_addr) || IsExitOrAbortTarget(call_addr) ||
+      IsNeuteredRetStub(call_addr)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][wall] blocked %s: bad __call=0x%llx (unslid=0x%llx)\n",
+                 door, static_cast<unsigned long long>(call_addr),
+                 static_cast<unsigned long long>(
+                     call_addr >= g_main_slide ? call_addr - g_main_slide : 0));
+    std::fflush(stderr);
+    return true;
+  }
+  size_t target_offset = 0;
+  if (IsFnPtrWrapperThunk(call_addr, &target_offset)) {
+    const uintptr_t target = *reinterpret_cast<const uintptr_t*>(f_ptr + target_offset);
+    if (!IsValidCodeAddress(target) || IsExitOrAbortTarget(target) ||
+        IsNeuteredRetStub(target)) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][wall] blocked %s: bad fnptr target=0x%llx via thunk=0x%llx\n",
+                   door, static_cast<unsigned long long>(target),
+                   static_cast<unsigned long long>(call_addr - g_main_slide));
+      std::fflush(stderr);
+      return true;
+    }
+  }
+  return false;
+}
+
+uint64_t HookedNTimerAdd(const void* std_func_void, void* token, double delay, double repeat) {
+  if (ShouldBlockDeferredCallback(std_func_void, "NTimer::Add")) return 0;
+  return g_orig_ntimer_add(std_func_void, token, delay, repeat);
+}
+
+void HookedNThreadPoolEnqueue(void* pool, const void* std_func_void) {
+  if (ShouldBlockDeferredCallback(std_func_void, "NThreadPool::Enqueue")) return;
+  g_orig_nthreadpool_enqueue(pool, std_func_void);
+}
+
+void HookedNThreadDispatch(const void* std_func_void, void* arg) {
+  if (ShouldBlockDeferredCallback(std_func_void, "NThread::Dispatch")) return;
+  g_orig_nthread_dispatch(std_func_void, arg);
+}
+
 mfmtw::feral::HookStats InstallDelayedCrashPatches() {
   // Neutralize delayed timer exit / forced-crash callbacks triggered by runtime hooks
   // (13-16 min "internal ICX failure" exit(1), 18-21 min jmp 0xCAFEBABE, raise(SIGFPE), abort).
@@ -232,6 +355,136 @@ mfmtw::feral::HookStats InstallDelayedCrashPatches() {
       {0x101a483b0ULL,
        {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8D, 0x3D, 0x55},
        "DelayedAbort"},
+      // Obfuscated malloc_auto_gc_classifier anti-tamper subsystem:
+      // 2 random-memcpy crash bombs + their dispatchers
+      {0x1016b94f0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MoveRootSetLam0Bomb"},
+      {0x1016b9280ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MoveRootSetLam0"},
+      {0x1016b96c0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MoveRootSetLam0Inner"},
+      {0x101414c80ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x8B},
+       "MoveRootSetLam2Bomb"},
+      {0x101414a90ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "MoveRootSetLam2"},
+      // 5 sibling delayed poison/callback bombs
+      {0x1010ae5f0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "FreePurgedRootsLam2"},
+      {0x101659c90ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "FreePurgedRootsLam"},
+      {0x101461890ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "HeapSweepLam"},
+      {0x101683b70ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MarkHeapLam2"},
+      {0x10138ee00ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x53, 0x50, 0x48, 0x89},
+       "RecycleTraceLam1"},
+      // 4 NThreadPool dispatch trampolines for the subsystem
+      {0x100f60510ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "SweepRegistersLam0"},
+      {0x1012bdca0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "HeapSweepLam0"},
+      {0x1014e73a0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MarkSweepLam0"},
+      {0x1016d2d60ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "CopyZonesLam0"},
+      // Remaining 12 malloc_auto_gc_classifier lambdas (100% coverage: 27/27 lambdas)
+      {0x100e16ef0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "RecycleTraceLam0"},
+      {0x100f1c7f0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "SweepRegistersLam1"},
+      {0x100f1c990ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "SweepRegistersLam1Inner"},
+      {0x100f60700ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x10},
+       "SweepRegistersLam0Inner"},
+      {0x1012bdea0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "HeapSweepLam0Inner"},
+      {0x101308750ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "MarkHeapLam1"},
+      {0x1013088d0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "MarkHeapLam1Inner"},
+      {0x1013e0da0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "FreePurgedRootsLam1"},
+      {0x1013e0f20ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "FreePurgedRootsLam1Inner"},
+      {0x1014b0e80ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "MarkHeapRootsLam1"},
+      {0x1014b1020ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "MarkHeapRootsLam1Inner"},
+      {0x1014b11c0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x83, 0xEC, 0x20},
+       "MarkHeapRootsLam1Inner2"},
+      // All 12 TLV-gated GOT-staged delayed exit bombs (_exit / __exit / __Exit via std::function)
+      {0x1010ae230ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_10ae230"},
+      {0x1012bd8a0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_12bd8a0"},
+      {0x101308390ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_1308390"},
+      {0x1013e0a50ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGotExit_13e0a50"},
+      {0x1013e1060ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGotExit_13e1060"},
+      {0x101414fb0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGotExit_1414fb0"},
+      {0x1014614e0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_14614e0"},
+      {0x101659810ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_1659810"},
+      {0x10166a250ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_166a250"},
+      {0x101683710ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56},
+       "DelayedGotExit_1683710"},
+      {0x1016b8590ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGotExit_16b8590"},
+      {0x1016b99e0ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGotExit_16b99e0"},
+      // Delayed garbage-pointer jump bomb (std::bind<void(*)(uint16_t, uint16_t, float)> -> jmp *%rcx)
+      {0x100f1d500ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x41, 0x56, 0x53, 0x48},
+       "DelayedGarbageJumpSched_f1d500"},
+      {0x100f1d850ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8B, 0x4F, 0x08},
+       "DelayedGarbageJumpThunk_f1d850"},
+      {0x100e17080ULL,
+       {0x55, 0x48, 0x89, 0xE5, 0x48, 0x8B, 0x4F, 0x08},
+       "DelayedGarbageJumpThunk_e17080"},
   };
   constexpr uint8_t kRetNops[8] = {0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
   for (const auto& site : kRetPatchSites) {
@@ -244,6 +497,45 @@ mfmtw::feral::HookStats InstallDelayedCrashPatches() {
         ++stats.failed;
       }
     }
+  }
+
+  // Front-door callback wall: inspect every delayed timer / thread-pool / thread-dispatch
+  // request and deny any callback that jumps to a non-code garbage pointer, calls an
+  // exit/abort primitive, or targets an already-neutered delayed-crash stub.
+  auto record_wall = [&](bool ok) {
+    if (ok) {
+      ++stats.installed;
+    } else {
+      ++stats.failed;
+    }
+  };
+  static bool wall_installed = false;
+  if (!wall_installed) {
+    static constexpr uint8_t kPreNTimerAdd[16] = {
+        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56,
+        0x53, 0x48, 0x83, 0xEC, 0x48, 0x48, 0x89, 0xF3};
+    static constexpr uint8_t kPreNThreadPoolEnqueue[19] = {
+        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48,
+        0x83, 0xEC, 0x48, 0x49, 0x89, 0xF7, 0x49, 0x89, 0xFE};
+    static constexpr uint8_t kPreNThreadDispatch[19] = {
+        0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48,
+        0x83, 0xEC, 0x58, 0x49, 0x89, 0xF6, 0x49, 0x89, 0xFF};
+    const bool ok1 = mfmtw::feral::InstallDetour(
+        0x100dabc00ULL, 16, kPreNTimerAdd, sizeof(kPreNTimerAdd),
+        reinterpret_cast<void*>(&HookedNTimerAdd),
+        reinterpret_cast<void**>(&g_orig_ntimer_add), "Wall_NTimerAdd");
+    const bool ok2 = mfmtw::feral::InstallDetour(
+        0x100dd8510ULL, 19, kPreNThreadPoolEnqueue, sizeof(kPreNThreadPoolEnqueue),
+        reinterpret_cast<void*>(&HookedNThreadPoolEnqueue),
+        reinterpret_cast<void**>(&g_orig_nthreadpool_enqueue), "Wall_NThreadPoolEnqueue");
+    const bool ok3 = mfmtw::feral::InstallDetour(
+        0x100dc0290ULL, 19, kPreNThreadDispatch, sizeof(kPreNThreadDispatch),
+        reinterpret_cast<void*>(&HookedNThreadDispatch),
+        reinterpret_cast<void**>(&g_orig_nthread_dispatch), "Wall_NThreadDispatch");
+    record_wall(ok1);
+    record_wall(ok2);
+    record_wall(ok3);
+    wall_installed = ok1 && ok2 && ok3;
   }
   return stats;
 }

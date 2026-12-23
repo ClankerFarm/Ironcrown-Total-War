@@ -16,11 +16,13 @@ struct Config {
   bool drag_rotate_option = false;
   bool expanded_console = false;
   bool fps_overlay = false;
+  bool session_timer = false;  // MFMTW_SESSION_TIMER: show elapsed session timer overlay
   int fps_limit = 0;           // MFMTW_FPS_LIMIT: frame rate cap (0 = off/uncapped, else 30/60/120)
   bool group_army_cards = false;  // MFMTW_GROUP_ARMY_CARDS: sort the player's army strip, like troops together
   bool reshape_groups = false;    // MFMTW_RESHAPE_GROUPS: right-drag redraws grouped units without ungrouping
   bool health_bars = false;    // MFMTW_HEALTH_BARS=1 turns on unit card health bars
   bool owned_territory_vision = false;
+  bool no_adoption_offers = false;  // MFMTW_NO_ADOPTION_OFFERS: never offer the player an adoption
   bool improved_camera = false;
   bool improved_campaign_ai = false;
   std::string campaign_ai_xml;

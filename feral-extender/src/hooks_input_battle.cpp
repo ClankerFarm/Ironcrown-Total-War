@@ -2141,9 +2141,9 @@ HookStats InstallInputBattleHooks() {
 
   const auto& cfg = mfmtw::qol::GetConfig();
 
-  if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.fps_limit > 0 ||
-      cfg.clear_formation_markers || cfg.unlimited_men || cfg.no_event_cutscenes ||
-      cfg.battle_ai_control || cfg.diagnostic_log) {
+  if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.session_timer ||
+      cfg.fps_limit > 0 || cfg.clear_formation_markers || cfg.unlimited_men ||
+      cfg.no_event_cutscenes || cfg.battle_ai_control || cfg.diagnostic_log) {
     static constexpr uint8_t kPreGetKeyboardState[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,

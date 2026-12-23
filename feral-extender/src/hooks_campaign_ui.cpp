@@ -994,6 +994,21 @@ HookStats InstallCampaignUiHooks() {
                          "CHARACTER::DebitMp"));
   }
 
+  if (cfg.no_adoption_offers) {
+    // Both sites are reached only for the human player's faction (faction+0x1a0 == 1), so AI
+    // factions still adopt. Nothing is created, so there is no pending offer to answer or save.
+    // Turn start (0x100203620): the marriage half runs as usual, then `je 0x1002036c3` would
+    // enter the adoption half (event 0x4e); falling through instead reaches the epilogue.
+    static constexpr uint8_t kOldAdoptGate[7] = {0x48, 0x83, 0x7b, 0x08, 0x00, 0x74, 0x57};
+    static constexpr uint8_t kNewAdoptGate[7] = {0x48, 0x83, 0x7b, 0x08, 0x00, 0x90, 0x90};
+    record(PatchBytes(0x100203665ULL, kOldAdoptGate, kNewAdoptGate, 7u, "FamilyOffers_no_adoption"));
+    // Man of the Hour (0x10020a2d0, event 0x4d): return at once, the captain stays a captain.
+    // Both callers ignore the result.
+    static constexpr uint8_t kOldManOfHour[4] = {0x55, 0x48, 0x89, 0xe5};
+    static constexpr uint8_t kNewManOfHour[4] = {0xc3, 0x90, 0x90, 0x90};
+    record(PatchBytes(0x10020a2d0ULL, kOldManOfHour, kNewManOfHour, 4u, "ManOfTheHour_no_offer"));
+  }
+
   return stats;
 }
 

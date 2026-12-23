@@ -4,6 +4,7 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case autoGarrisons
     case replenish
     case ownedTerritoryVision
+    case disableAdoptionOffers
     case groupArmyCards
     case reshapeGroups
     case unitHealthBars
@@ -20,6 +21,7 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case expandedConsole
     case skipIntroMovies
     case showFpsOverlay
+    case showSessionTimer
     case fpsLimit
 
     var id: String { rawValue }
@@ -53,6 +55,7 @@ struct EffectiveLaunchInput: Equatable {
     var replenish: ReplenishOption
     var replenishScope: GarrisonScopeOption
     var ownedTerritoryVision: Bool
+    var disableAdoptionOffers: Bool
     var groupArmyCards: Bool
     var reshapeGroups: Bool
     var unitHealthBars: Bool
@@ -70,6 +73,7 @@ struct EffectiveLaunchInput: Equatable {
     var expandedConsole: Bool
     var skipIntroMovies: Bool
     var showFpsOverlay: Bool
+    var showSessionTimer: Bool
     var fpsLimit: FpsLimitOption
     var modCompatibility: ModCompatibilityReport?
 
@@ -88,6 +92,7 @@ struct EffectiveLaunchInput: Equatable {
         replenish: ReplenishOption = .normal,
         replenishScope: GarrisonScopeOption = .player,
         ownedTerritoryVision: Bool = false,
+        disableAdoptionOffers: Bool = false,
         groupArmyCards: Bool = false,
         reshapeGroups: Bool = false,
         unitHealthBars: Bool = false,
@@ -105,6 +110,7 @@ struct EffectiveLaunchInput: Equatable {
         expandedConsole: Bool = false,
         skipIntroMovies: Bool = false,
         showFpsOverlay: Bool = false,
+        showSessionTimer: Bool = false,
         fpsLimit: FpsLimitOption = .off,
         modCompatibility: ModCompatibilityReport? = nil
     ) {
@@ -122,6 +128,7 @@ struct EffectiveLaunchInput: Equatable {
         self.replenish = replenish
         self.replenishScope = replenishScope
         self.ownedTerritoryVision = ownedTerritoryVision
+        self.disableAdoptionOffers = disableAdoptionOffers
         self.groupArmyCards = groupArmyCards
         self.reshapeGroups = reshapeGroups
         self.unitHealthBars = unitHealthBars
@@ -139,6 +146,7 @@ struct EffectiveLaunchInput: Equatable {
         self.expandedConsole = expandedConsole
         self.skipIntroMovies = skipIntroMovies
         self.showFpsOverlay = showFpsOverlay
+        self.showSessionTimer = showSessionTimer
         self.fpsLimit = fpsLimit
         self.modCompatibility = modCompatibility
     }
@@ -181,6 +189,7 @@ struct EffectiveLaunchPlan: Equatable {
         if input.autoGarrisons { extras.append(.autoGarrisons) }
         if input.replenishEnabled { extras.append(.replenish) }
         if input.ownedTerritoryVision { extras.append(.ownedTerritoryVision) }
+        if input.disableAdoptionOffers { extras.append(.disableAdoptionOffers) }
         if input.groupArmyCards { extras.append(.groupArmyCards) }
         if input.reshapeGroups { extras.append(.reshapeGroups) }
         if input.unitHealthBars { extras.append(.unitHealthBars) }
@@ -197,6 +206,7 @@ struct EffectiveLaunchPlan: Equatable {
         if input.expandedConsole { extras.append(.expandedConsole) }
         if input.skipIntroMovies { extras.append(.skipIntroMovies) }
         if input.showFpsOverlay { extras.append(.showFpsOverlay) }
+        if input.showSessionTimer { extras.append(.showSessionTimer) }
         if input.fpsLimit != .off { extras.append(.fpsLimit) }
         extras.sort()
 
@@ -268,6 +278,7 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_REPLENISH"] = input.replenishEnabled ? String(input.replenish.rawValue) : "0"
             env["MFMTW_REPLENISH_SCOPE"] = input.replenishScope.rawValue
             env["MFMTW_OWNED_TERRITORY_VISION"] = input.ownedTerritoryVision ? "1" : "0"
+            env["MFMTW_NO_ADOPTION_OFFERS"] = input.disableAdoptionOffers ? "1" : "0"
             env["MFMTW_GROUP_ARMY_CARDS"] = input.groupArmyCards ? "1" : "0"
             env["MFMTW_RESHAPE_GROUPS"] = input.reshapeGroups ? "1" : "0"
             env["MFMTW_HEALTH_BARS"] = input.unitHealthBars ? "1" : "0"
@@ -284,6 +295,7 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_EXPANDED_CONSOLE"] = input.expandedConsole ? "1" : "0"
             env["MFMTW_SKIP_INTRO_MOVIES"] = input.skipIntroMovies ? "1" : "0"
             env["MFMTW_FPS_OVERLAY"] = input.showFpsOverlay ? "1" : "0"
+            env["MFMTW_SESSION_TIMER"] = input.showSessionTimer ? "1" : "0"
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
 
             env["MFMTW_VIEWPORT_FIX"] = input.viewportFix ? "1" : "0"
