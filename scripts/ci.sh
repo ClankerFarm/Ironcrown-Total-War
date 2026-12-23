@@ -162,7 +162,7 @@ echo "   $dylib_arch"
 
 if command -v swiftc >/dev/null 2>&1; then
   echo "== Swift Phase 2 translator & preferences unit test"
-  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+  swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$out/swift-modcache" \
     app/AppModels.swift \
     app/ESTWAddOns.swift \
@@ -176,7 +176,7 @@ if command -v swiftc >/dev/null 2>&1; then
   "$out/phase2_translator_test"
 
   echo "== Swift M2EX mode, migration & stock-launch test"
-  swiftc -O -parse-as-library -target arm64-apple-macosx14.0 \
+  swiftc -O -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path "$out/swift-modcache" \
     app/AppModels.swift \
     app/ESTWAddOns.swift \
