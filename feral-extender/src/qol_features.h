@@ -41,6 +41,7 @@ struct Config {
   bool always_allow_deployment = false;  // MFMTW_ALWAYS_ALLOW_DEPLOYMENT: always allow pre-battle deployment phase
   bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: Z key in-place FOV zoom in battle
   bool free_battle_camera = false;       // MFMTW_FREE_BATTLE_CAMERA: disable wall/gate/building camera collision
+  bool free_look = false;                // MFMTW_FREE_LOOK: hold the middle mouse button to turn and tilt the camera
   bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
   bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: Command+U toggles AI control of player army in battle
   bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
@@ -109,6 +110,8 @@ struct InputEvent {
   uint32_t text_char = 0; // TextInput: the character, if the text is exactly one ASCII one
   int32_t motion_xrel = 0;
   float motion_frac = 0.0f;  // Sub-point remainder of motion_xrel, so slow rotation is not lost.
+  float motion_dy = 0.0f;    // Vertical motion in points, positive when the mouse moves down.
+  uint64_t time_ms = 0;      // Mouse buttons: when the event arrived. Free look tells a tap by it.
   // Modifier state the host reports at the time of the event (SDL_GetModState):
   // reliable even when a modifier's own key event was missed (focus changes).
   // Cocoa mouse buttons carry authoritative modifier flags even after
@@ -123,6 +126,8 @@ struct InputEvent {
   bool strat_camera_active = false;
   bool battle_camera_active = false;
   bool battle_fps_keyset = false;
+  // The camera on screen is one free look can turn: campaign map, RTS or Total War battle camera.
+  bool free_look_camera = false;
 };
 
 // SDL3 scancode/button constants used by TransformInputEvent (verified via static_assert).
@@ -179,6 +184,15 @@ struct InputFilterState {
   float strat_mmb_dx = 0.0f;
   bool strat_reset_yaw = false;
 
+  // Free look (middle mouse button held).
+  bool free_look_held = false;
+  float free_look_dx = 0.0f;
+  float free_look_dy = 0.0f;
+  bool free_look_reset = false;       // Double-click: back to the normal view.
+  uint64_t free_look_press_ms = 0;
+  uint64_t free_look_tap_ms = 0;      // End of the last press that was a tap, 0 if none.
+  float free_look_travel = 0.0f;      // Motion since the press.
+
   uint8_t wasd_remapped_mask = 0;  // bit 0=W, 1=A, 2=S, 3=D
   uint32_t wasd_remapped_scancode[4] = {};  // exact scancode emitted on key-down for stuck-free key-up
   uint8_t battle_qe_mask = 0;      // bit 0=Q, 1=E sent as Left/Right (battle camera rotate)
@@ -201,7 +215,17 @@ struct InputFilterState {
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
                          bool campaign_rotate_enabled, bool text_input_active,
-                         bool option_rotates = false, bool m2ex_mode = false);
+                         bool option_rotates = false, bool m2ex_mode = false,
+                         bool free_look_enabled = false);
+
+// A middle press this short and still is a tap, not a look around. Two taps this close together
+// restore the normal view. The pointer is frozen while looking, so clickCount cannot tell.
+inline constexpr uint64_t kFreeLookTapMs = 250;
+inline constexpr uint64_t kFreeLookDoubleTapMs = 400;
+inline constexpr float kFreeLookTapTravel = 4.0f;
+
+// Ends a free look whose release never arrived. The view keeps its direction.
+void EndFreeLook(InputFilterState& state);
 
 // A formation drag whose button is up with no release event has lost that event. It must be
 // cancelled, never committed. `up_since_ms` is caller-owned state, 0 while nothing is wrong.
@@ -424,6 +448,49 @@ void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float heig
 bool ComputeBattleRtsNoTiltEyeXz(const float orig_eye[3], const float look[3], float height,
                                  float out_eye_xz[2]);
 void ApplyBattleRtsNoTiltLookY(const float eye[3], float look[3]);
+
+// Where a panel of panel_w x panel_h goes beside the pointer: right and below it, on the other side
+// where that would leave the view, always fully inside if it fits. The origin of the view and of
+// the panel is the bottom left, as in AppKit.
+struct PanelSpot {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+PanelSpot PlacePanelAtPointer(float pointer_x, float pointer_y, float panel_w, float panel_h,
+                              float view_w, float view_h);
+
+// ---- Free look ----
+// Angles are radians. Pitch is negative looking down. Yaw turns right as it grows, for both the
+// battle cameras and the campaign map.
+inline constexpr float kFreeLookMinPitch = -1.40f;  // about 80 degrees down
+inline constexpr float kFreeLookMaxPitch = 0.44f;   // about 25 degrees up
+
+float WrapAngle(float rad);  // to [-pi, pi]
+float ViewPitch(const float eye[3], const float look[3]);
+
+// Adds dyaw/dpitch to the view direction, keeping the eye and the look distance.
+void RotateView(const float eye[3], float look[3], float dyaw, float dpitch);
+// Tilts the view to an absolute pitch, keeping heading and look distance.
+void SetViewPitch(const float eye[3], float look[3], float pitch);
+
+// Ground distance from the RTS battle camera to its focus, as the engine computes it from the
+// camera height, or as No Camera Tilt does.
+float BattleRtsFocusDistance(float height, bool no_tilt);
+// Moves the RTS focus so that turning from one engine heading to another keeps the eye in place.
+void PivotBattleRtsFocus(float target_xyz[3], uint16_t from_yaw, uint16_t to_yaw, float distance);
+
+// One frame of easing back to the normal view. Returns true once it has arrived.
+bool EaseFreeLookHome(float* yaw_left, float* pitch_left, float dt);
+
+// Campaign map: the lowest camera elevation (radians above the horizon) that shows no ground
+// farther than `radius` tiles from the map focus. eye_z / look_z are relative to that focus.
+// Never above the elevation the game itself uses.
+float CampaignMinElevation(float eye_y, float eye_z, float look_z, float fov_y, float aspect,
+                           float radius);
+// Tilts the campaign camera around the point it looks at, limited by CampaignMinElevation.
+// *offset is the wanted change of elevation and is written back limited when `store` is set.
+void TiltCampaignView(float* eye_y, float* eye_z, float look_z, float fov_y, float aspect,
+                      float radius, bool store, float* offset);
 
 // Tactical Zoom (`N`): validate and clamp a cursor ground point relative to the current RTS
 // camera target so off-map or extreme horizon raycasts never fling the camera away.

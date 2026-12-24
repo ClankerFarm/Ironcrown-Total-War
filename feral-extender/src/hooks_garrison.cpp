@@ -1,3 +1,4 @@
+#include "stability.h"
 #include "hooks_modules.h"
 
 #include <algorithm>
@@ -306,12 +307,14 @@ class WatchdogScope {
         }
         const uint64_t hb = g_watchdog_heartbeat_ms.load(std::memory_order_relaxed);
         if (hb != last_seen_hb) {
+          if (dumps_for_stall > 0) ironstats::Record(ironstats::Resumed);
           last_seen_hb = hb;
           dumps_for_stall = 0;
           continue;
         }
         const uint64_t now = MonotonicNowMs();
         if (now >= hb && (now - hb) >= 45000ULL && dumps_for_stall < 3) {
+          if (dumps_for_stall == 0) ironstats::Record(ironstats::Stalls);
           ++dumps_for_stall;
           (void)::pthread_kill(g_watchdog_target_thread, SIGUSR2);
           if (dumps_for_stall == 1) {
@@ -1779,6 +1782,7 @@ int32_t HookedD3dxCreateTexFromMemEx(void* device, const void* src_data, uint32_
     void* fb = nullptr;
     if (CreateFallbackD3dTexture(device, false, &fb)) {
       *out_texture = fb;
+      ironstats::Record(ironstats::TextureRecovered);
       if (g_dds_fb_logged.fetch_add(1, std::memory_order_relaxed) < 40u) {
         std::fprintf(stderr,
                      "[ironcrown-feral][dds-fallback] D3DXCreateTextureFromFileInMemoryEx failed "
@@ -1799,6 +1803,7 @@ int32_t HookedD3dxCreateCubeTexFromMem(void* device, const void* src_data, uint3
     void* fb = nullptr;
     if (CreateFallbackD3dTexture(device, true, &fb)) {
       *out_cube = fb;
+      ironstats::Record(ironstats::TextureRecovered);
       if (g_cube_fb_logged.fetch_add(1, std::memory_order_relaxed) < 40u) {
         std::fprintf(stderr,
                      "[ironcrown-feral][dds-fallback] D3DXCreateCubeTextureFromFileInMemory failed "
@@ -1912,10 +1917,12 @@ int32_t HookedGameMain(void* a, void* b) {
   try {
     return g_orig_game_main(a, b);
   } catch (const std::exception& e) {
+    ironstats::Record(ironstats::Exceptions);
     std::fprintf(stderr, "[ironcrown-feral][std-exception] %s\n", e.what());
     std::fflush(stderr);
     throw;
   } catch (...) {
+    ironstats::Record(ironstats::Exceptions);
     std::fprintf(stderr,
                  "[ironcrown-feral][uncaught-exception] non-std::exception escaping GameMain\n");
     std::fflush(stderr);
@@ -2496,6 +2503,7 @@ __attribute__((used)) uint8_t MfmtwEnsureGfxTexFallback(uint8_t* tex_wrapper, co
   if (created) {
     *reinterpret_cast<void**>(tex_wrapper + 0x80u) = fb;
   }
+  ironstats::Record(created ? ironstats::TextureRecovered : ironstats::TextureSkipped);
   if (g_gfx_tex_fail_logged.fetch_add(1, std::memory_order_relaxed) < 60u) {
     std::fprintf(stderr,
                  "[ironcrown-feral][gfx-tex] load failed name='%s' type=%u flags=0x%x "

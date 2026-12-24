@@ -815,6 +815,18 @@ void TestCompatMode() {
   InitFromEnv();
   assert(GetConfig().extended_compat == true);
 
+  // The fixed camera angle has its own switch, with or without M2EX Mode.
+  for (const char* m2ex : {"0", "1"}) {
+    setenv("MFMTW_M2EX_MODE", m2ex, 1);
+    unsetenv("MFMTW_NO_CAMERA_TILT");
+    InitFromEnv();
+    assert(!GetConfig().no_camera_tilt);
+    setenv("MFMTW_NO_CAMERA_TILT", "1", 1);
+    InitFromEnv();
+    assert(GetConfig().no_camera_tilt);
+  }
+  unsetenv("MFMTW_NO_CAMERA_TILT");
+
   unsetenv("MFMTW_M2EX_MODE");
   unsetenv("MFMTW_COMPAT_MODE");
   unsetenv("MFMTW_EXTENDED_LIMITS");
@@ -1513,7 +1525,221 @@ void TestBatch1Helpers() {
   assert(!IsHeavyFogWeatherName(""));
 }
 
+bool Near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+void TestFreeLookInput() {
+  InputFilterState st;
+  auto button = [&](EventKind kind, uint64_t ms, bool camera = true, bool enabled = true,
+                    bool text = false, bool strat = false, bool rotate = false) {
+    InputEvent ev{};
+    ev.kind = kind;
+    ev.button = kMouseButtonMiddle;
+    ev.free_look_camera = camera;
+    ev.strat_camera_active = strat;
+    ev.time_ms = ms;
+    return TransformInputEvent(ev, st, false, false, rotate, text, false, false, enabled);
+  };
+  auto move = [&](int dx, float dy) {
+    InputEvent ev{};
+    ev.kind = EventKind::MouseMotion;
+    ev.motion_xrel = dx;
+    ev.motion_frac = dx ? 0.25f : 0.0f;
+    ev.motion_dy = dy;
+    return TransformInputEvent(ev, st, false, false, false, false, false, false, true);
+  };
+
+  // Off, on another camera, or while typing: the game keeps its middle button.
+  assert(!button(EventKind::MouseButtonDown, 1000, true, false));
+  assert(!button(EventKind::MouseButtonDown, 1000, false));
+  assert(!button(EventKind::MouseButtonDown, 1000, true, true, true));
+  assert(!st.free_look_held);
+  assert(!button(EventKind::MouseButtonUp, 1010));
+  assert(!move(5, 5.0f));
+
+  // Hold and move turns; motion after the release does nothing.
+  assert(button(EventKind::MouseButtonDown, 2000));
+  assert(move(10, -4.5f));
+  assert(move(2, 1.0f));
+  assert(Near(st.free_look_dx, 12.5f) && Near(st.free_look_dy, -3.5f));
+  assert(button(EventKind::MouseButtonUp, 2100));
+  assert(!st.free_look_held && !st.free_look_reset);
+  assert(!move(50, 50.0f));
+  assert(Near(st.free_look_dx, 12.5f));
+
+  // Quick drags one after the other are not a double-click.
+  for (uint64_t t : {2200u, 2400u, 2600u}) {
+    assert(button(EventKind::MouseButtonDown, t));
+    move(6, 0.0f);
+    assert(button(EventKind::MouseButtonUp, t + 80));
+    assert(!st.free_look_reset);
+  }
+  // A drag then a tap is not one either; a second tap is.
+  assert(button(EventKind::MouseButtonDown, 2750));
+  assert(button(EventKind::MouseButtonUp, 2800));
+  assert(!st.free_look_reset);
+  assert(button(EventKind::MouseButtonDown, 2900));
+  assert(button(EventKind::MouseButtonUp, 2950));
+  assert(st.free_look_reset);
+  st.free_look_reset = false;
+  // A third tap starts over, and two slow taps are not a double-click.
+  button(EventKind::MouseButtonDown, 3050);
+  button(EventKind::MouseButtonUp, 3100);
+  assert(!st.free_look_reset);
+  button(EventKind::MouseButtonDown, 4000);
+  button(EventKind::MouseButtonUp, 4050);
+  assert(!st.free_look_reset);
+  // A long still press is not a tap.
+  button(EventKind::MouseButtonDown, 4100);
+  button(EventKind::MouseButtonUp, 4900);
+  assert(!st.free_look_reset);
+
+  // On the campaign map it replaces the older middle-button rotation, and only when switched on.
+  st = {};
+  assert(button(EventKind::MouseButtonDown, 5000, true, true, false, true, true));
+  assert(st.free_look_held && !st.strat_mmb_down);
+  st = {};
+  assert(button(EventKind::MouseButtonDown, 5000, false, false, false, true, true));
+  assert(!st.free_look_held && st.strat_mmb_down);
+
+  // Losing focus or the release ends it. A formation drag is never interrupted.
+  st = {};
+  button(EventKind::MouseButtonDown, 6000);
+  InputEvent lost{};
+  lost.kind = EventKind::FocusLost;
+  TransformInputEvent(lost, st, false, false, false, false);
+  assert(!st.free_look_held);
+  button(EventKind::MouseButtonDown, 6000);
+  EndFreeLook(st);
+  assert(!st.free_look_held);
+  st.battle_drag_mode = FormationDragMode::Translate;
+  assert(button(EventKind::MouseButtonDown, 7000));
+  assert(!st.free_look_held && st.battle_drag_mode == FormationDragMode::Translate);
+}
+
+void TestFreeLookBattleMath() {
+  constexpr float kPi = 3.14159265f;
+  assert(Near(WrapAngle(3.0f * kPi / 2.0f), -kPi / 2.0f));
+  assert(WrapAngle(NAN) == 0.0f);
+
+  // Turning keeps the eye, the distance and (without dpitch) the tilt.
+  const float eye[3] = {100.0f, 20.0f, -50.0f};
+  float look[3] = {100.0f, 10.0f, -30.0f};
+  const float d = std::hypot(0.0f, 10.0f, 20.0f);
+  const float pitch = ViewPitch(eye, look);
+  RotateView(eye, look, kPi / 2.0f, 0.0f);
+  assert(Near(look[0], 120.0f) && Near(look[1], 10.0f) && Near(look[2], -50.0f));
+  RotateView(eye, look, 0.0f, 9.0f);
+  assert(Near(ViewPitch(eye, look), kFreeLookMaxPitch));
+  RotateView(eye, look, 0.0f, -9.0f);
+  assert(Near(ViewPitch(eye, look), kFreeLookMinPitch));
+  assert(Near(std::hypot(look[0] - eye[0], look[1] - eye[1], look[2] - eye[2]), d));
+  SetViewPitch(eye, look, pitch);
+  assert(Near(look[0], 120.0f) && Near(look[1], 10.0f) && Near(look[2], -50.0f));
+  float same[3] = {100.0f, 20.0f, -50.0f};
+  RotateView(eye, same, 1.0f, 1.0f);  // Looking at itself: left alone, no NaN.
+  assert(same[0] == 100.0f && same[1] == 20.0f && same[2] == -50.0f);
+
+  // Focus distance: the engine's own curve, and the fixed slope of No Camera Tilt.
+  assert(Near(BattleRtsFocusDistance(1.0f, false), 1.0f));
+  assert(Near(BattleRtsFocusDistance(40.0f, false), 54.2f, 0.01f));
+  assert(Near(BattleRtsFocusDistance(40.0f, true), 69.28f, 0.01f));
+
+  // Eye = focus - distance * heading stays put through a full turn in many small steps.
+  float target[3] = {500.0f, 3.0f, -200.0f};
+  const float dist = 69.28f;
+  uint16_t yaw = 65000;
+  auto eye_x = [&] { return target[0] - dist * std::sin(yaw * 2.0f * kPi / 65536.0f); };
+  auto eye_z = [&] { return target[2] - dist * std::cos(yaw * 2.0f * kPi / 65536.0f); };
+  const float ex = eye_x();
+  const float ez = eye_z();
+  for (int i = 0; i < 700; ++i) {
+    const auto next = static_cast<uint16_t>(yaw + 97);
+    PivotBattleRtsFocus(target, yaw, next, dist);
+    yaw = next;
+    assert(Near(eye_x(), ex, 0.05f) && Near(eye_z(), ez, 0.05f));
+  }
+  assert(target[1] == 3.0f);
+
+  // Going home takes the short way round, never overshoots and finishes quickly.
+  float yaw_left = 1.9f * kPi;
+  float pitch_left = -0.8f;
+  int frames = 0;
+  while (!EaseFreeLookHome(&yaw_left, &pitch_left, 0.0167f)) {
+    assert(yaw_left <= 0.0f && pitch_left <= 0.0f);
+    assert(++frames < 60);
+  }
+}
+
+void TestFreeLookCampaignMath() {
+  constexpr float kFov = 0.7853982f;
+  constexpr float kAspect = 1.6f;
+  // The game's own view at zoom 0.2, 1.08 and 1.8: eye height, eye z, look z from the focus.
+  const float views[3][3] = {{4.8f, -16.5f, -7.7f}, {33.3f, -22.7f, 0.2f}, {60.7f, -13.8f, -0.4f}};
+  auto corner = [&](float y, float ez, float lz) {
+    const float e = std::atan2(y, lz - ez);
+    const float t = std::tan(kFov / 2.0f);
+    const float down = std::sin(e) - std::cos(e) * t;
+    if (down <= 0.0f) return 1e9f;
+    const float k = y / down;
+    return std::hypot(k * t * kAspect, ez + k * (std::cos(e) + std::sin(e) * t));
+  };
+  for (const auto& v : views) {
+    const float reach = std::hypot(v[0], v[2] - v[1]);
+    const float normal = std::atan2(v[0], v[2] - v[1]);
+    for (float want : {-3.0f, -0.4f, -0.1f, 0.0f, 0.1f, 3.0f}) {
+      float y = v[0];
+      float z = v[1];
+      float offset = want;
+      TiltCampaignView(&y, &z, v[2], kFov, kAspect, 60.0f, true, &offset);
+      assert(y > 0.0f && Near(std::hypot(y, v[2] - z), reach, 0.01f));
+      assert(corner(y, z, v[2]) <= 60.1f);  // Never past the drawn map.
+      assert(std::fabs(offset) <= std::fabs(want) + 1e-4f);
+      if (want == 0.0f) assert(Near(y, v[0], 0.01f) && Near(z, v[1], 0.01f));
+      if (want == 3.0f) assert(Near(normal + offset, 1.48f, 0.01f));
+    }
+    // A limit reached by zooming only limits the picture; the wanted tilt is kept.
+    float y = v[0];
+    float z = v[1];
+    float offset = -3.0f;
+    TiltCampaignView(&y, &z, v[2], kFov, kAspect, 60.0f, false, &offset);
+    assert(offset == -3.0f);
+  }
+  // A window so wide that the normal view already shows the edge is not tilted lower still.
+  assert(Near(CampaignMinElevation(60.7f, -13.8f, -0.4f, kFov, 4.0f, 60.0f),
+              std::atan2(60.7f, 13.4f)));
+  // Useful range at the ordinary zoom.
+  assert(CampaignMinElevation(33.3f, -22.7f, 0.2f, kFov, kAspect, 60.0f) < 0.85f);
+}
+
+void TestPlacePanelAtPointer() {
+  auto inside = [](const PanelSpot& s, float w, float h) {
+    return s.x >= 4.0f && s.y >= 4.0f && s.x + w <= 1276.0f && s.y + h <= 796.0f;
+  };
+  // Middle of a 1280 x 800 view: right of the pointer and below it.
+  PanelSpot s = PlacePanelAtPointer(640, 400, 300, 200, 1280, 800);
+  assert(s.x == 658.0f && s.y == 182.0f);
+  // Right edge and bottom edge: the other side of the pointer.
+  s = PlacePanelAtPointer(1200, 100, 300, 200, 1280, 800);
+  assert(s.x == 882.0f && s.y == 118.0f);
+  // Anywhere, also just outside the view: fully visible and never under the pointer.
+  for (float x = -20.0f; x <= 1300.0f; x += 20.0f) {
+    for (float y = -20.0f; y <= 820.0f; y += 20.0f) {
+      s = PlacePanelAtPointer(x, y, 420, 330, 1280, 800);
+      assert(inside(s, 420, 330));
+      const bool over = x >= s.x && x <= s.x + 420.0f && y >= s.y && y <= s.y + 330.0f;
+      assert(!over);
+    }
+  }
+  // Taller than the view: the top lines stay readable.
+  s = PlacePanelAtPointer(640, 400, 300, 900, 1280, 800);
+  assert(s.y + 900.0f == 796.0f);
+}
+
 int main() {
+  TestPlacePanelAtPointer();
+  TestFreeLookInput();
+  TestFreeLookBattleMath();
+  TestFreeLookCampaignMath();
   TestFindNearestDragAngle();
   TestFindNearestDragSpot();
   TestFormationDragSlowRotation();

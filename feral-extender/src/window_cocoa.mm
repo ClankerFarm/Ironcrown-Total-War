@@ -1,3 +1,4 @@
+#include "stability.h"
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
@@ -72,6 +73,7 @@ void ReleaseStuckFrameState(NSWindow* window) {
   }
   if (!guard.Update(state, LeftMouseButtonDown(), window.inLiveResize, UptimeSeconds())) return;
 
+  ironstats::Record(ironstats::FrameRelease);
   const bool drag = state == mfmtw::qol::kFrameStateLiveDrag;
   std::fprintf(stderr, "[ironcrown-feral][display] ended stuck Feral live %s (mFrameState=%d)\n",
                drag ? "drag" : "resize", state);
@@ -147,6 +149,12 @@ void InstallWindowResizeGuard() {
                             current.h, next.w, next.h, eligible ? 1 : 0);
       }
       if (guard.ShouldSuppress(current, next, UptimeSeconds(), eligible)) {
+        const auto total = ironstats::Record(ironstats::ResizeSuppressed);
+        // Keep the first event even on a forced quit. Sample repeated loop requests.
+        if ((total & (total - 1)) == 0) {
+          std::fprintf(stderr, "[ironcrown-feral][resize] blocked %dx%d -> %dx%d total=%llu\n",
+                       current.w, current.h, next.w, next.h, static_cast<unsigned long long>(total));
+        }
         mfmtw::qol::DiagLog("display", "suppressed repeated window shrink to %.0fx%.0f",
                             frame.size.width, frame.size.height);
         return;

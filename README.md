@@ -20,7 +20,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.4.5-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.4.6-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
@@ -33,7 +33,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 
 - **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files (while preserving custom mod formations and faction AI profiles).
-- **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom without automatic tilt, 360° campaign camera, base-game unlock all factions, and expanded mod configuration support.
+- **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, base-game unlock all factions, and expanded mod configuration support.
 - **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown applies only the picture size fix and engine crash guards. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
 
 ## Features
@@ -64,6 +64,8 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
 - **Tactical Zoom (`N`)** (zooms toward your cursor), **Free Battle Camera**, and **Hide Battle HUD (`K`)** toggles.
+- **Free Look (middle mouse button):** Optional toggle. Hold the middle button and move the mouse to turn and tilt the camera in battle and on the campaign map. The pointer is hidden until you let go, and the view stays where you leave it; double-click the button to return to the normal view.
+- **Fixed Battle Camera Angle:** Optional toggle that keeps the battle camera at the same tilt at every zoom level.
 - **Skip Heavy Fog in Battles** and **Unit Kill and Prisoner Counts** on battle unit cards.
 - **Always Allow Battle Deployment:** Gives you a deployment phase even when you are ambushed.
 - **Steady Destination Markers:** Hold `Space` to see where your units are going. Markers follow new orders while you hold it.

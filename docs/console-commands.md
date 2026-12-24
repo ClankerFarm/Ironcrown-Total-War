@@ -20,7 +20,7 @@ many of those routines when you type them yourself; the commands below work.
 
 | Command | Does |
 | --- | --- |
-| `tdebug [on\|off]` | Shows a panel at the top left that describes whatever the mouse points at. Without an argument it switches. |
+| `tdebug [on\|off]` | Shows a panel beside the mouse pointer that describes whatever the mouse points at. Without an argument it switches. |
 
 | Point at | The panel shows |
 | --- | --- |

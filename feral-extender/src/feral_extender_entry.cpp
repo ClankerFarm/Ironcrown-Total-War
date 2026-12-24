@@ -1,3 +1,4 @@
+#include "stability.h"
 #include "hook_engine.h"
 #include "hooks_modules.h"
 #include "hooks_viewport.h"
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <mach-o/dyld.h>
@@ -179,6 +181,17 @@ void CrashSignalHandler(int sig, siginfo_t* info, void* ucontext) {
     WriteStr("\n");
   }
 
+  // Stay on the existing signal-safe integer writer. No stdio or locks.
+  ironstats::Record(ironstats::Fatal);
+  WriteStr("[ironcrown-feral][stability] fatal individual_hits=unmeasured");
+  for (size_t i = 0; i < ironstats::Count; ++i) {
+    WriteStr(" ");
+    WriteStr(ironstats::labels[i]);
+    WriteStr("=");
+    WriteDec(ironstats::events[i].load(std::memory_order_relaxed));
+  }
+  WriteStr("\n");
+
   // Handler was installed with SA_RESETHAND, so unblocking and re-raising invokes
   // default termination and lets ReportCrash record the crash report.
   sigset_t unblock;
@@ -270,12 +283,20 @@ bool IsFnPtrWrapperThunk(uintptr_t call_addr, size_t* target_offset_out) {
   return false;
 }
 
+void CountWall(const char* door, ironstats::Event reason, uintptr_t target = 0) {
+  const auto kind = std::strcmp(door, "NTimer::Add") == 0 ? ironstats::Timer :
+                    std::strcmp(door, "NThreadPool::Enqueue") == 0 ? ironstats::Pool :
+                    ironstats::Dispatch;
+  ironstats::Wall(kind, reason, target);
+}
+
 bool ShouldBlockDeferredCallback(const void* std_func_void, const char* door) {
   if (!std_func_void) return false;
   const auto* fn_bytes = reinterpret_cast<const uint8_t*>(std_func_void);
   const uintptr_t f_ptr = *reinterpret_cast<const uintptr_t*>(fn_bytes + 0x20);
   if (f_ptr == 0) return false;
   if (!IsCanonicalUserPtr(f_ptr)) {
+    CountWall(door, ironstats::InvalidObject);
     std::fprintf(stderr, "[ironcrown-feral][wall] blocked %s: invalid __f_=0x%llx\n",
                  door, static_cast<unsigned long long>(f_ptr));
     std::fflush(stderr);
@@ -283,6 +304,7 @@ bool ShouldBlockDeferredCallback(const void* std_func_void, const char* door) {
   }
   const uintptr_t vtable_ptr = *reinterpret_cast<const uintptr_t*>(f_ptr);
   if (!IsCanonicalUserPtr(vtable_ptr)) {
+    CountWall(door, ironstats::InvalidTable);
     std::fprintf(stderr, "[ironcrown-feral][wall] blocked %s: invalid vtable=0x%llx\n",
                  door, static_cast<unsigned long long>(vtable_ptr));
     std::fflush(stderr);
@@ -291,6 +313,7 @@ bool ShouldBlockDeferredCallback(const void* std_func_void, const char* door) {
   const uintptr_t call_addr = *reinterpret_cast<const uintptr_t*>(vtable_ptr + 0x30);
   if (!IsValidCodeAddress(call_addr) || IsExitOrAbortTarget(call_addr) ||
       IsNeuteredRetStub(call_addr)) {
+    CountWall(door, ironstats::BadCall, call_addr);
     std::fprintf(stderr,
                  "[ironcrown-feral][wall] blocked %s: bad __call=0x%llx (unslid=0x%llx)\n",
                  door, static_cast<unsigned long long>(call_addr),
@@ -304,6 +327,7 @@ bool ShouldBlockDeferredCallback(const void* std_func_void, const char* door) {
     const uintptr_t target = *reinterpret_cast<const uintptr_t*>(f_ptr + target_offset);
     if (!IsValidCodeAddress(target) || IsExitOrAbortTarget(target) ||
         IsNeuteredRetStub(target)) {
+      CountWall(door, ironstats::BadWrapped, target);
       std::fprintf(stderr,
                    "[ironcrown-feral][wall] blocked %s: bad fnptr target=0x%llx via thunk=0x%llx\n",
                    door, static_cast<unsigned long long>(target),
@@ -328,6 +352,40 @@ void HookedNThreadPoolEnqueue(void* pool, const void* std_func_void) {
 void HookedNThreadDispatch(const void* std_func_void, void* arg) {
   if (ShouldBlockDeferredCallback(std_func_void, "NThread::Dispatch")) return;
   g_orig_nthread_dispatch(std_func_void, arg);
+}
+
+// Only the background poller owns its previous snapshot. Exit reads a fresh
+// one independently, including interventions since the last ten-second poll.
+void ReportStability(const char* phase, const ironstats::Snapshot& snap,
+                     const ironstats::Snapshot* previous = nullptr) {
+  char line[1536];
+  int used = std::snprintf(line, sizeof(line),
+      "[ironcrown-feral][stability] %s firewall=%llu individual_hits=unmeasured "
+      "viewport_passthrough_preventions=unmeasured", phase,
+      static_cast<unsigned long long>(snap.Firewall()));
+  for (size_t i = 0; i < ironstats::Count && used >= 0 && size_t(used) < sizeof(line); ++i) {
+    used += std::snprintf(line + used, sizeof(line) - used, " %s=%llu", ironstats::labels[i],
+                          static_cast<unsigned long long>(snap.values[i]));
+  }
+  std::fprintf(stderr, "%s\n", line);
+  for (size_t i = 0; i < ironstats::site_count; ++i) {
+    if (!snap.blocks[i] || (previous && previous->blocks[i] == snap.blocks[i])) continue;
+    const auto& site = ironstats::sites[i];
+    std::fprintf(stderr, "[ironcrown-feral][wall-total] %s unslid=0x%llx blocked=%llu\n",
+                 site.name, static_cast<unsigned long long>(site.address - g_main_slide),
+                 static_cast<unsigned long long>(snap.blocks[i]));
+  }
+}
+
+void PollStability(void*) {
+  static ironstats::Snapshot previous{};
+  const auto snap = ironstats::Read();
+  if (snap != previous) {
+    ReportStability("cumulative", snap, &previous);
+    previous = snap;
+  }
+  dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0), nullptr, PollStability);
 }
 
 mfmtw::feral::HookStats InstallDelayedCrashPatches() {
@@ -487,6 +545,14 @@ mfmtw::feral::HookStats InstallDelayedCrashPatches() {
        "DelayedGarbageJumpThunk_e17080"},
   };
   constexpr uint8_t kRetNops[8] = {0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+  static_assert(sizeof(kRetPatchSites) / sizeof(*kRetPatchSites) <= ironstats::capacity);
+  if (ironstats::site_count == 0) {
+    for (const auto& entry : kRetPatchSites) {
+      auto& slot = ironstats::sites[ironstats::site_count++];
+      slot.address = entry.va + g_main_slide;
+      slot.name = entry.name;
+    }
+  }
   for (const auto& site : kRetPatchSites) {
     const auto* p = reinterpret_cast<const uint8_t*>(site.va + g_main_slide);
     if (std::memcmp(p, kRetNops, sizeof(kRetNops)) != 0) {
@@ -537,6 +603,13 @@ mfmtw::feral::HookStats InstallDelayedCrashPatches() {
     record_wall(ok3);
     wall_installed = ok1 && ok2 && ok3;
   }
+  std::fprintf(stderr, "[ironcrown-feral][stability] listed_targets=%zu wall_ready=%d "
+                       "m2ex_mode=%d viewport_only=%d diagnostics=%d\n",
+               ironstats::site_count, wall_installed, mfmtw::qol::GetConfig().m2ex_mode,
+               mfmtw::qol::GetConfig().viewport_only, mfmtw::qol::GetConfig().diagnostic_log);
+  std::atexit([] { ReportStability("final", ironstats::Read()); });
+  ReportStability("start", ironstats::Read());
+  PollStability(nullptr);
   return stats;
 }
 

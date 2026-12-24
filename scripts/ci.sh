@@ -83,6 +83,13 @@ echo "== tdebug text file readers unit test"
   -o "$out/tdebug_data_test"
 "$out/tdebug_data_test"
 
+echo "== Stability counters unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/stability_test.cpp \
+  -o "$out/stability_test"
+"$out/stability_test"
+
 echo "== Engine safety helpers unit test"
 "${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
   -I feral-extender/src \

@@ -36,6 +36,7 @@
 #include "feral_addresses.h"
 #include "hook_engine.h"
 #include "qol_features.h"
+#include "stability.h"
 
 namespace mfmtw::feral {
 namespace {
@@ -148,6 +149,7 @@ void TakeSnapshot(uint8_t* geo) {
     std::memcpy(g_snap[i].records, c + kRecordsOff, kRecordsBytes);
     std::memcpy(g_snap[i].bilinear, c + kBilinearOff, kBilinearBytes);
   }
+  if (clamped > 0) ironstats::Record(ironstats::BoundsGuard, static_cast<uint64_t>(clamped));
   g_snap_geo = geo;
   g_snap_ok = true;
   std::fprintf(stderr, "[ironcrown-feral][terrain] geography guard armed (12 climates, %d bad "
@@ -226,6 +228,7 @@ int ClimateIndexFromPtr(uint8_t* geo, const uint8_t* clim) {
 void ClampColumn(int32_t* v, const char* what) {
   if (!v) return;
   if (*v < 0 || *v > kMaxColumn) {
+    ironstats::Record(ironstats::BoundsGuard);
     if (TakeLogBudget()) {
       std::fprintf(stderr, "[ironcrown-feral][terrain] %s index %d out of range -> 0\n", what, *v);
     }
@@ -244,6 +247,7 @@ int32_t HookedGeoCellIndices(uint8_t* clim, const uint32_t* key, int32_t* a, int
   uint8_t* geo = LiveGeography();
   int idx = ClimateIndexFromPtr(geo, clim);
   if (geo && idx < 0) {
+    ironstats::Record(ironstats::BoundsGuard);
     const int fb = FallbackClimate();
     if (TakeLogBudget()) {
       std::fprintf(stderr, "[ironcrown-feral][terrain] cell lookup with invalid climate ptr %p "
@@ -266,6 +270,7 @@ void* HookedGeoCellBlend(void* out, void* p2, const uint32_t* key, uint32_t seas
   const uint32_t* use_key = key;
   int idx = static_cast<int>(local_key & 0xffu);
   if (key && idx >= kNumClimates) {
+    ironstats::Record(ironstats::BoundsGuard);
     const int fb = FallbackClimate();
     if (TakeLogBudget()) {
       std::fprintf(stderr, "[ironcrown-feral][terrain] blend key 0x%08x has climate %d -> %d\n",
@@ -275,7 +280,10 @@ void* HookedGeoCellBlend(void* out, void* p2, const uint32_t* key, uint32_t seas
     local_key = (local_key & ~0xffu) | static_cast<uint32_t>(fb);
     use_key = &local_key;
   }
-  if (season > 1u) season = 1u;
+  if (season > 1u) {
+    ironstats::Record(ironstats::BoundsGuard);
+    season = 1u;
+  }
   return g_orig_cell_blend(out, p2, use_key, season);
 }
 
@@ -284,6 +292,7 @@ void HookedCellIllumination(uint8_t* cell) {
   const uint8_t orig = cell[0];
   int idx = orig;
   if (idx >= kNumClimates) {
+    ironstats::Record(ironstats::BoundsGuard);
     idx = FallbackClimate();
     if (TakeLogBudget()) {
       std::fprintf(stderr, "[ironcrown-feral][terrain] cell %p key 0x%08x has climate %u -> %d\n",
@@ -298,6 +307,7 @@ float HookedClimateBilinear(const float* tbl, uint32_t row, uint32_t c0, uint32_
                             uint32_t c3, float fx, float fy) {
   const uint32_t max_c = static_cast<uint32_t>(kMaxColumn);
   if (row > kMaxBilinearRow || c0 > max_c || c1 > max_c || c2 > max_c || c3 > max_c) {
+    ironstats::Record(ironstats::BoundsGuard);
     if (TakeLogBudget()) {
       std::fprintf(stderr, "[ironcrown-feral][terrain] lighting lookup row %u cols %u/%u/%u/%u "
                            "out of range -> clamped\n", row, c0, c1, c2, c3);
@@ -475,6 +485,7 @@ uint32_t ChainLevelCount(const void* chain) {
 }
 
 void LogBadLevel(const char* where, const void* chain, uint32_t lvl, uint32_t count, void* caller) {
+  ironstats::Record(ironstats::BoundsGuard);
   if (g_chain_level_logs.fetch_add(1, std::memory_order_relaxed) < 20) {
     std::fprintf(stderr, "[ironcrown-feral][buildings] %s: level %u of chain %p (has %u levels) "
                          "-> guarded (caller %p)\n",

@@ -417,6 +417,11 @@ std::string TdebugPanelText() { return BuildPanel(); }
 
 void TickTdebug() {
   if (!g_on) return;
+  // Every frame, unlike the text. The game keeps its pointer on a 1024 x 768 grid at any window
+  // size, and also knows it where the system does not (fullscreen).
+  const char* cursor = GamePtr<const char>(addr::kSpecialMode);  // CURSOR_MANAGER
+  MoveTdebugPanel(static_cast<float>(Field<int32_t>(cursor, 0x0C)) / 1024.0f,
+                  static_cast<float>(Field<int32_t>(cursor, 0x10)) / 768.0f);
   using Clock = std::chrono::steady_clock;
   static Clock::time_point next{};
   const auto now = Clock::now();

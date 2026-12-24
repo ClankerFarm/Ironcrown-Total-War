@@ -13,7 +13,9 @@ void TickFpsOverlay();
 // sleeps so frames are at least 1/N s apart (launcher "Frame rate limit": 30/60/120/off).
 void TickFrameLimiter();
 
-// Shows `text` in the tdebug panel at the top left of the game window; empty text removes it.
+// Shows `text` in the tdebug panel beside the game's mouse pointer; empty text removes it.
 void PublishTdebugPanel(const std::string& text);
+// Moves the panel with the pointer, given as fractions of the picture from its top left.
+void MoveTdebugPanel(float pointer_x, float pointer_y);
 
 }  // namespace mfmtw::feral

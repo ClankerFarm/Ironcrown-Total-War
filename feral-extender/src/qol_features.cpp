@@ -149,6 +149,8 @@ void InitFromEnv() {
   g_cfg.always_allow_deployment = EnvFlag("MFMTW_ALWAYS_ALLOW_DEPLOYMENT");
   g_cfg.tactical_zoom = EnvFlag("MFMTW_TACTICAL_ZOOM");
   g_cfg.free_battle_camera = EnvFlag("MFMTW_FREE_BATTLE_CAMERA");
+  g_cfg.free_look = EnvFlag("MFMTW_FREE_LOOK");
+  g_cfg.no_camera_tilt = EnvFlag("MFMTW_NO_CAMERA_TILT");
   g_cfg.hide_battle_hud = EnvFlag("MFMTW_HIDE_BATTLE_HUD");
   g_cfg.battle_ai_control = EnvFlag("MFMTW_BATTLE_AI_CONTROL");
   g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
@@ -181,7 +183,6 @@ void InitFromEnv() {
     g_cfg.fix_two_handers = false;
     g_cfg.fix_gunpowder = false;
     g_cfg.improved_camera = false;
-    g_cfg.no_camera_tilt = false;
     g_cfg.unlock_all_factions = false;
     g_cfg.campaign_rotate_camera = false;
     g_cfg.improved_campaign_ai = false;
@@ -211,7 +212,6 @@ void InitFromEnv() {
     g_cfg.fix_two_handers = EnvFlagDefault("MFMTW_FIX_TWO_HANDERS", true);
     g_cfg.fix_gunpowder = EnvFlagDefault("MFMTW_FIX_GUNPOWDER", true);
     g_cfg.improved_camera = EnvFlagDefault("MFMTW_IMPROVED_CAMERA", true);
-    g_cfg.no_camera_tilt = EnvFlagDefault("MFMTW_NO_CAMERA_TILT", true);
     g_cfg.unlock_all_factions = EnvFlagDefault("MFMTW_UNLOCK_ALL_FACTIONS", false);
     g_cfg.campaign_rotate_camera = EnvFlagDefault("MFMTW_CAMPAIGN_ROTATE_CAMERA", true);
     g_cfg.improved_campaign_ai = EnvFlagDefault("MFMTW_IMPROVED_CAMPAIGN_AI", true);
@@ -260,7 +260,7 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s no_heavy_fog=%s kill_counts=%s no_cam_tilt=%s unlock_factions=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s no_heavy_fog=%s kill_counts=%s no_cam_tilt=%s unlock_factions=%s free_look=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
@@ -276,7 +276,8 @@ void InitFromEnv() {
                g_cfg.no_heavy_fog ? "on" : "off",
                g_cfg.unit_kill_counts ? "on" : "off",
                g_cfg.no_camera_tilt ? "on" : "off",
-               g_cfg.unlock_all_factions ? "on" : "off");
+               g_cfg.unlock_all_factions ? "on" : "off",
+               g_cfg.free_look ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
                g_cfg.clear_formation_markers ? "on" : "off",
@@ -348,7 +349,7 @@ void FilterDInputKeyboardState(uint8_t keys[256], bool text_input_active,
 bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
                          bool wasd_enabled, bool cmd_drag_enabled,
                          bool campaign_rotate_enabled, bool text_input_active,
-                         bool option_rotates, bool m2ex_mode) {
+                         bool option_rotates, bool m2ex_mode, bool free_look_enabled) {
   // With Control rotating (the default), physical Control and Option swap for
   // the guest so Option does the game's Control actions. With Option rotating,
   // both keys reach the game unchanged.
@@ -486,6 +487,14 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
         state.battle_drag_cancel_pending = true;
         return true;
       }
+      if (free_look_enabled && ev.button == kMouseButtonMiddle && ev.free_look_camera &&
+          !text_input_active) {
+        if (state.battle_drag_mode != FormationDragMode::None) return true;
+        state.free_look_held = true;
+        state.free_look_press_ms = ev.time_ms;
+        state.free_look_travel = 0.0f;
+        return true;
+      }
       if (campaign_rotate_enabled && ev.button == kMouseButtonMiddle &&
           ev.strat_camera_active && !text_input_active) {
         state.strat_mmb_down = true;
@@ -497,6 +506,16 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
           ev.button == kMouseButtonLeft) {
         state.battle_drag_release_pending = true;
         state.battle_drag_shift = ev.mod_shift;
+        return true;
+      }
+      if (state.free_look_held && ev.button == kMouseButtonMiddle) {
+        const bool tap = ev.time_ms <= state.free_look_press_ms + kFreeLookTapMs &&
+                         state.free_look_travel < kFreeLookTapTravel;
+        const bool second = tap && state.free_look_tap_ms != 0 &&
+                            ev.time_ms <= state.free_look_tap_ms + kFreeLookDoubleTapMs;
+        state.free_look_tap_ms = (tap && !second) ? ev.time_ms : 0;
+        if (second) state.free_look_reset = true;
+        state.free_look_held = false;
         return true;
       }
       if (state.strat_mmb_down && ev.button == kMouseButtonMiddle) {
@@ -512,6 +531,13 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
              (option_rotates ? ev.mod_alt : ev.mod_ctrl))) {
           state.battle_drag_rot_dx += static_cast<float>(ev.motion_xrel) + ev.motion_frac;
         }
+      }
+      if (state.free_look_held) {
+        const float dx = static_cast<float>(ev.motion_xrel) + ev.motion_frac;
+        state.free_look_dx += dx;
+        state.free_look_dy += ev.motion_dy;
+        state.free_look_travel += std::fabs(dx) + std::fabs(ev.motion_dy);
+        return true;
       }
       if (state.strat_mmb_down) {
         state.strat_mmb_dx += static_cast<float>(ev.motion_xrel);
@@ -539,6 +565,11 @@ bool TransformInputEvent(InputEvent& ev, InputFilterState& state,
       break;
   }
   return false;
+}
+
+void EndFreeLook(InputFilterState& state) {
+  state.free_look_held = false;
+  state.free_look_tap_ms = 0;
 }
 
 bool IsDragReleaseLost(bool left_button_down, uint64_t now_ms, uint64_t last_drag_event_ms,
@@ -1185,6 +1216,7 @@ void ClampBattleRtsCloseZoomLookAt(const float eye[3], float look[3], float heig
 namespace {
 // Constant downward viewing slope tan(30 deg) for No Camera Tilt.
 constexpr float kNoTiltTanPitch = 0.57735027f;
+constexpr float kPi = 3.14159265358979323846f;
 }  // namespace
 
 bool ComputeBattleRtsNoTiltEyeXz(const float orig_eye[3], const float look[3], float height,
@@ -1210,6 +1242,132 @@ void ApplyBattleRtsNoTiltLookY(const float eye[3], float look[3]) {
   const float d = std::hypot(dx, dz);
   if (!(d >= 0.05f) || !std::isfinite(d) || !std::isfinite(eye[1])) return;
   look[1] = eye[1] - d * kNoTiltTanPitch;
+}
+
+PanelSpot PlacePanelAtPointer(float pointer_x, float pointer_y, float panel_w, float panel_h,
+                              float view_w, float view_h) {
+  constexpr float kGap = 18.0f;  // Clear of the game's own pointer picture.
+  constexpr float kEdge = 4.0f;
+  PanelSpot spot{pointer_x + kGap, pointer_y - kGap - panel_h};
+  if (spot.x + panel_w > view_w - kEdge) spot.x = pointer_x - kGap - panel_w;
+  if (spot.y < kEdge) spot.y = pointer_y + kGap;
+  // Too tall or wide for either side: keep it in view, its top left corner first.
+  spot.x = std::max(kEdge, std::min(spot.x, view_w - kEdge - panel_w));
+  spot.y = std::min(view_h - kEdge - panel_h, std::max(spot.y, kEdge));
+  return spot;
+}
+
+float WrapAngle(float rad) {
+  if (!std::isfinite(rad)) return 0.0f;
+  return std::remainder(rad, 2.0f * kPi);
+}
+
+float ViewPitch(const float eye[3], const float look[3]) {
+  return std::atan2(look[1] - eye[1], std::hypot(look[0] - eye[0], look[2] - eye[2]));
+}
+
+namespace {
+void PlaceLook(const float eye[3], float look[3], float yaw, float pitch, float distance) {
+  const float horizontal = distance * std::cos(pitch);
+  look[0] = eye[0] + horizontal * std::sin(yaw);
+  look[1] = eye[1] + distance * std::sin(pitch);
+  look[2] = eye[2] + horizontal * std::cos(yaw);
+}
+
+bool ViewDistance(const float eye[3], const float look[3], float* out) {
+  *out = std::hypot(look[0] - eye[0], look[1] - eye[1], look[2] - eye[2]);
+  return std::isfinite(*out) && *out >= 1e-3f;
+}
+}  // namespace
+
+void RotateView(const float eye[3], float look[3], float dyaw, float dpitch) {
+  float distance = 0.0f;
+  if (!eye || !look || !ViewDistance(eye, look, &distance)) return;
+  const float yaw = std::atan2(look[0] - eye[0], look[2] - eye[2]) + dyaw;
+  const float before = ViewPitch(eye, look);
+  // A view the game itself tilted past a limit may stay there, but not go farther.
+  const float pitch = std::clamp(before + dpitch, std::min(before, kFreeLookMinPitch),
+                                 std::max(before, kFreeLookMaxPitch));
+  PlaceLook(eye, look, yaw, pitch, distance);
+}
+
+void SetViewPitch(const float eye[3], float look[3], float pitch) {
+  float distance = 0.0f;
+  if (!eye || !look || !std::isfinite(pitch) || !ViewDistance(eye, look, &distance)) return;
+  PlaceLook(eye, look, std::atan2(look[0] - eye[0], look[2] - eye[2]), pitch, distance);
+}
+
+float BattleRtsFocusDistance(float height, bool no_tilt) {
+  if (!std::isfinite(height)) return 1.0f;
+  if (no_tilt) return std::max(1.0f, std::max(0.1f, height) / kNoTiltTanPitch);
+  if (height <= 2.0f) return 1.0f;
+  const float h = height - 2.0f;
+  return 1.4f / std::sqrt(h / 38.0f) * h + 1.0f;
+}
+
+void PivotBattleRtsFocus(float target_xyz[3], uint16_t from_yaw, uint16_t to_yaw, float distance) {
+  if (!target_xyz || !std::isfinite(distance)) return;
+  constexpr float kUnit = 2.0f * kPi / 65536.0f;
+  const float from = static_cast<float>(from_yaw) * kUnit;
+  const float to = static_cast<float>(to_yaw) * kUnit;
+  target_xyz[0] += distance * (std::sin(to) - std::sin(from));
+  target_xyz[2] += distance * (std::cos(to) - std::cos(from));
+}
+
+bool EaseFreeLookHome(float* yaw_left, float* pitch_left, float dt) {
+  if (!yaw_left || !pitch_left) return true;
+  const float step = (dt > 0.0f && dt < 0.1f) ? dt : 0.016f;
+  const float keep = std::exp(-10.0f * step);
+  *yaw_left = WrapAngle(*yaw_left) * keep;
+  *pitch_left *= keep;
+  return std::fabs(*yaw_left) < 0.002f && std::fabs(*pitch_left) < 0.002f;
+}
+
+namespace {
+// Distance from the map focus to the ground in the top corners of the picture, or infinity when
+// they show the horizon. The camera orbits (0, look_z) at `radius_eye` and `elevation`.
+float CampaignCornerDistance(float radius_eye, float elevation, float look_z, float tan_half_fov,
+                             float aspect) {
+  const float s = std::sin(elevation);
+  const float c = std::cos(elevation);
+  const float down = s - c * tan_half_fov;
+  if (down <= 1e-3f) return INFINITY;
+  const float k = radius_eye * s / down;
+  const float z = look_z - radius_eye * c + k * (c + s * tan_half_fov);
+  return std::hypot(k * tan_half_fov * aspect, z);
+}
+constexpr float kCampaignMaxElevation = 1.48f;  // about 85 degrees, short of straight down
+}  // namespace
+
+float CampaignMinElevation(float eye_y, float eye_z, float look_z, float fov_y, float aspect,
+                           float radius) {
+  const float normal = std::atan2(eye_y, look_z - eye_z);
+  const float reach = std::hypot(eye_y, look_z - eye_z);
+  const float t = std::tan(0.5f * fov_y);
+  if (!(CampaignCornerDistance(reach, normal, look_z, t, aspect) <= radius)) return normal;
+  float shows_edge = 0.0f;
+  float fits = normal;
+  for (int i = 0; i < 16; ++i) {
+    const float mid = 0.5f * (shows_edge + fits);
+    if (CampaignCornerDistance(reach, mid, look_z, t, aspect) <= radius) fits = mid;
+    else shows_edge = mid;
+  }
+  return fits;
+}
+
+void TiltCampaignView(float* eye_y, float* eye_z, float look_z, float fov_y, float aspect,
+                      float radius, bool store, float* offset) {
+  if (!eye_y || !eye_z || !offset) return;
+  const float back = look_z - *eye_z;
+  const float reach = std::hypot(*eye_y, back);
+  if (!std::isfinite(reach) || reach < 0.1f || !(*eye_y > 0.0f) || !std::isfinite(*offset)) return;
+  const float normal = std::atan2(*eye_y, back);
+  const float lowest = CampaignMinElevation(*eye_y, *eye_z, look_z, fov_y, aspect, radius);
+  const float elevation =
+      std::clamp(normal + *offset, lowest, std::max(normal, kCampaignMaxElevation));
+  if (store) *offset = elevation - normal;
+  *eye_y = reach * std::sin(elevation);
+  *eye_z = look_z - reach * std::cos(elevation);
 }
 
 bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],

@@ -14,6 +14,8 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case alwaysAllowDeployment
     case tacticalZoom
     case freeBattleCamera
+    case freeLook
+    case fixedCameraAngle
     case hideBattleHud
     case battleAiControl
     case unlimitedReinforcements
@@ -68,6 +70,8 @@ struct EffectiveLaunchInput: Equatable {
     var alwaysAllowDeployment: Bool
     var tacticalZoom: Bool
     var freeBattleCamera: Bool
+    var freeLook: Bool
+    var fixedCameraAngle: Bool
     var hideBattleHud: Bool
     var battleAiControl: Bool
     var unlimitedReinforcements: Bool
@@ -107,6 +111,8 @@ struct EffectiveLaunchInput: Equatable {
         alwaysAllowDeployment: Bool = false,
         tacticalZoom: Bool = false,
         freeBattleCamera: Bool = false,
+        freeLook: Bool = false,
+        fixedCameraAngle: Bool = false,
         hideBattleHud: Bool = false,
         battleAiControl: Bool = false,
         unlimitedReinforcements: Bool = false,
@@ -145,6 +151,8 @@ struct EffectiveLaunchInput: Equatable {
         self.alwaysAllowDeployment = alwaysAllowDeployment
         self.tacticalZoom = tacticalZoom
         self.freeBattleCamera = freeBattleCamera
+        self.freeLook = freeLook
+        self.fixedCameraAngle = fixedCameraAngle
         self.hideBattleHud = hideBattleHud
         self.battleAiControl = battleAiControl
         self.unlimitedReinforcements = unlimitedReinforcements
@@ -207,6 +215,8 @@ struct EffectiveLaunchPlan: Equatable {
         if input.alwaysAllowDeployment { extras.append(.alwaysAllowDeployment) }
         if input.tacticalZoom { extras.append(.tacticalZoom) }
         if input.freeBattleCamera { extras.append(.freeBattleCamera) }
+        if input.freeLook { extras.append(.freeLook) }
+        if input.fixedCameraAngle { extras.append(.fixedCameraAngle) }
         if input.hideBattleHud { extras.append(.hideBattleHud) }
         if input.battleAiControl { extras.append(.battleAiControl) }
         if input.unlimitedReinforcements { extras.append(.unlimitedReinforcements) }
@@ -271,7 +281,6 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FIX_TWO_HANDERS"] = m2exFlag
             env["MFMTW_FIX_GUNPOWDER"] = m2exFlag
             env["MFMTW_IMPROVED_CAMERA"] = m2exFlag
-            env["MFMTW_NO_CAMERA_TILT"] = m2exFlag
             env["MFMTW_UNLOCK_ALL_FACTIONS"] = (input.m2exMode && !input.hasActiveMod) ? "1" : "0"
             env["MFMTW_CAMPAIGN_ROTATE_CAMERA"] = m2exFlag
             env["MFMTW_IMPROVED_CAMPAIGN_AI"] = m2exFlag
@@ -300,6 +309,8 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_ALWAYS_ALLOW_DEPLOYMENT"] = input.alwaysAllowDeployment ? "1" : "0"
             env["MFMTW_TACTICAL_ZOOM"] = input.tacticalZoom ? "1" : "0"
             env["MFMTW_FREE_BATTLE_CAMERA"] = input.freeBattleCamera ? "1" : "0"
+            env["MFMTW_FREE_LOOK"] = input.freeLook ? "1" : "0"
+            env["MFMTW_NO_CAMERA_TILT"] = input.fixedCameraAngle ? "1" : "0"
             env["MFMTW_HIDE_BATTLE_HUD"] = input.hideBattleHud ? "1" : "0"
             env["MFMTW_BATTLE_AI_CONTROL"] = input.battleAiControl ? "1" : "0"
             env["MFMTW_UNLIMITED_MEN"] = input.unlimitedReinforcements ? "1" : "0"

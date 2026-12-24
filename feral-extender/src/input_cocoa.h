@@ -27,6 +27,7 @@ bool IsTextInputActive();
 bool IsStratCameraActive();
 bool IsBattleCameraActive();
 bool IsRtsBattleCameraActive();
+bool IsTotalWarBattleCameraActive();
 bool IsBattleFpsKeysetActive();
 
 // Implemented in hooks_input_battle.cpp to gate formation drag start cleanly.
@@ -72,6 +73,19 @@ void ConsumeStratCameraInput(bool* out_q_down,
                              bool* out_e_down,
                              float* out_mmb_dx,
                              bool* out_reset_yaw);
+
+// Free look: mouse motion since the last call while the middle button is held, and a double-click
+// asking for the normal view.
+struct FreeLookInput {
+  bool held = false;
+  bool reset = false;
+  float dx = 0.0f;
+  float dy = 0.0f;
+};
+FreeLookInput ConsumeFreeLookInput();
+bool IsFreeLookHeld();
+// Width / height of the game window's picture area.
+float GetGameViewAspect();
 
 // Battle camera tactical zoom (Z key), battle HUD hide (N key), and AI control toggle (F8 key).
 bool ConsumeTacticalZoomToggle();

@@ -32,6 +32,10 @@ ComputeCameraEyeLookFn g_orig_compute_eye_look = nullptr;
 RtsCamComputeEyeAndLookFn g_orig_rts_compute_eye_look = nullptr;
 
 float g_strat_yaw = 0.0f;
+// Free look on the campaign map: change of camera elevation from the one the zoom level gives.
+float g_strat_tilt = 0.0f;
+bool g_strat_returning = false;     // Easing back to the normal view.
+float g_strat_draw_radius = 54.0f;  // Tiles drawn around the map focus.
 float g_pan_acc_x = 0.0f;
 float g_pan_acc_y = 0.0f;
 std::chrono::steady_clock::time_point g_last_cam_tick{};
@@ -39,18 +43,23 @@ std::chrono::steady_clock::time_point g_last_pan_tick{};
 
 void HookedInitCullingRadii(void* view, const float dir[3], float height) {
   g_strat_yaw = 0.0f;
+  g_strat_tilt = 0.0f;
+  g_strat_returning = false;
   g_pan_acc_x = 0.0f;
   g_pan_acc_y = 0.0f;
   g_orig_init_culling(view, dir, height);
   const auto& cfg = mfmtw::qol::GetConfig();
-  if ((cfg.improved_camera || cfg.campaign_rotate_camera) && view) {
+  const bool turns = cfg.campaign_rotate_camera || cfg.free_look;
+  if ((cfg.improved_camera || turns) && view) {
     auto* v = static_cast<char*>(view);
     const int32_t hw_far = *reinterpret_cast<const int32_t*>(v + 0x10);
     const int32_t hw_near = *reinterpret_cast<const int32_t*>(v + 0x14);
     const int32_t d_far = *reinterpret_cast<const int32_t*>(v + 0x18);
     const int32_t d_near = *reinterpret_cast<const int32_t*>(v + 0x1C);
     const auto r = mfmtw::qol::ComputeStratCullingRadii(
-        hw_far, hw_near, d_far, d_near, cfg.improved_camera, cfg.campaign_rotate_camera);
+        hw_far, hw_near, d_far, d_near, cfg.improved_camera, turns);
+    g_strat_draw_radius = static_cast<float>(
+        std::min({r.half_width_far, r.half_width_near, r.depth_far, r.depth_near}));
     *reinterpret_cast<int32_t*>(v + 0x10) = r.half_width_far;
     *reinterpret_cast<int32_t*>(v + 0x14) = r.half_width_near;
     *reinterpret_cast<int32_t*>(v + 0x18) = r.depth_far;
@@ -75,7 +84,25 @@ void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
   float mmb_dx = 0.0f;
   ConsumeStratCameraInput(&q_down, &e_down, &mmb_dx, &reset_yaw);
 
-  const bool enabled = mfmtw::qol::GetConfig().campaign_rotate_camera;
+  const auto& cfg = mfmtw::qol::GetConfig();
+  const bool enabled = cfg.campaign_rotate_camera || cfg.free_look;
+  bool look_moved = false;
+  if (cfg.free_look) {
+    const FreeLookInput look = ConsumeFreeLookInput();
+    if (look.reset || reset_yaw) g_strat_returning = true;
+    reset_yaw = false;  // Ease back instead of jumping.
+    look_moved = look.dx != 0.0f || look.dy != 0.0f;
+    if (look_moved || q_down || e_down) g_strat_returning = false;
+    mmb_dx += look.dx;
+    // Pushing the mouse forward looks up, toward the horizon: a lower camera.
+    g_strat_tilt += look.dy * 0.004f;
+    if (g_strat_returning &&
+        mfmtw::qol::EaseFreeLookHome(&g_strat_yaw, &g_strat_tilt, dt)) {
+      g_strat_yaw = 0.0f;
+      g_strat_tilt = 0.0f;
+      g_strat_returning = false;
+    }
+  }
   if (!enabled || reset_yaw) {
     g_strat_yaw = 0.0f;
   } else {
@@ -95,7 +122,8 @@ void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
   g_orig_compute_eye_look(view, out_eye, out_look, dist, add_terrain_y, use_zoom_curve);
 
   if (!enabled || !use_zoom_curve || !view || !out_eye || !out_look || was_override) return;
-  if (std::fabs(g_strat_yaw) <= 1e-6f) return;
+  const bool tilted = cfg.free_look && std::fabs(g_strat_tilt) > 1e-6f;
+  if (std::fabs(g_strat_yaw) <= 1e-6f && !tilted) return;
 
   auto* v = static_cast<char*>(view);
   const float t = *reinterpret_cast<const float*>(v + 0x7848);
@@ -106,8 +134,19 @@ void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
   const float s = std::sin(g_strat_yaw);
   const float co = std::cos(g_strat_yaw);
 
-  const float d_eye = out_eye[2] - tz;
+  float d_eye = out_eye[2] - tz;
   const float d_look = out_look[2] - tz;
+  if (tilted) {
+    const auto* cam_mgr = *GamePtr<const uint8_t*>(addr::kCameraManagerPtr);
+    const float fov = cam_mgr ? *reinterpret_cast<const float*>(cam_mgr + 0x10c) : 0.7853982f;
+    float height = out_eye[1] - out_look[1];
+    // Two tiles of margin: the drawn square is centred on a whole tile, not on the exact focus.
+    mfmtw::qol::TiltCampaignView(&height, &d_eye, d_look, fov,
+                                 std::clamp(GetGameViewAspect(), 1.0f, 4.0f),
+                                 g_strat_draw_radius - 2.0f, look_moved, &g_strat_tilt);
+    out_eye[1] = out_look[1] + height;
+    *reinterpret_cast<float*>(v + 0x7220) = out_eye[1];
+  }
   const float ex = tx + s * d_eye;
   const float ez = tz + co * d_eye;
   const float lx = tx + s * d_look;
@@ -126,7 +165,8 @@ void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
 void HookedStratMapPanWrapper(int32_t dx, int32_t dy) {
   int32_t out_dx = dx;
   int32_t out_dy = dy;
-  if (mfmtw::qol::GetConfig().campaign_rotate_camera && std::fabs(g_strat_yaw) > 1e-6f) {
+  const auto& cfg = mfmtw::qol::GetConfig();
+  if ((cfg.campaign_rotate_camera || cfg.free_look) && std::fabs(g_strat_yaw) > 1e-6f) {
     const auto now = std::chrono::steady_clock::now();
     if (g_last_pan_tick.time_since_epoch().count() != 0 &&
         std::chrono::duration<float>(now - g_last_pan_tick).count() > 0.15f) {
@@ -403,12 +443,155 @@ void SyncBattleCameraHeightLimits() {
   if (g_cam_height_slab[1] != hi) g_cam_height_slab[1] = hi;
 }
 
+// ============================================================================
+// Free look in battle (hold the middle mouse button)
+// ============================================================================
+
+struct BattleFreeLook {
+  bool active = false;     // The player has turned the view; home_* is the one to go back to.
+  bool pitch_set = false;  // RTS camera: `pitch` replaces the game's own tilt.
+  bool returning = false;
+  bool rts = false;        // Which camera home_* and pitch belong to.
+  float pitch = 0.0f;
+  float home_yaw = 0.0f;
+  float home_pitch = 0.0f;  // Total War camera only; the RTS camera goes back to the game's tilt.
+  float yaw_carry = 0.0f;   // Turn smaller than one engine heading step.
+};
+BattleFreeLook g_look{};
+float g_rts_normal_pitch = -0.5235988f;  // Tilt the RTS camera has without free look.
+std::chrono::steady_clock::time_point g_last_look_tick{};
+
+using RtsCamHandleInputFn = void (*)(void* cam, int32_t cmd, float amount);
+RtsCamHandleInputFn g_orig_rts_handle_input = nullptr;
+
+// The RTS camera moves by the view direction flattened to the ground, so a steep tilt would make
+// it crawl. Moves are given the direction of the normal tilt instead.
+void HookedRtsHandleInput(void* cam, int32_t cmd, float amount) {
+  auto* mgr = *GamePtr<uint8_t*>(addr::kCameraManagerPtr);
+  if (!g_look.pitch_set || !mgr) {
+    g_orig_rts_handle_input(cam, cmd, amount);
+    return;
+  }
+  auto* dir = reinterpret_cast<float*>(mgr + 0x120);
+  const float saved_x = dir[0];
+  const float saved_z = dir[2];
+  const float length = std::hypot(saved_x, saved_z);
+  if (length > 1e-3f) {
+    const float scale = std::cos(g_rts_normal_pitch) / length;
+    dir[0] = saved_x * scale;
+    dir[2] = saved_z * scale;
+  }
+  g_orig_rts_handle_input(cam, cmd, amount);
+  dir[0] = saved_x;
+  dir[2] = saved_z;
+}
+
+void TurnRtsCamera(float dyaw) {
+  constexpr float kStepsPerRad = 65536.0f / 6.28318530717958647692f;
+  auto* yaw = GamePtr<uint16_t>(addr::kBattleRtsYaw);
+  auto* target = GamePtr<float>(addr::kBattleRtsTargetXyz);
+  g_look.yaw_carry += dyaw * kStepsPerRad;
+  const auto steps = static_cast<int32_t>(std::lround(g_look.yaw_carry));
+  if (steps == 0) return;
+  g_look.yaw_carry -= static_cast<float>(steps);
+  const auto& cfg = mfmtw::qol::GetConfig();
+  const auto turned = static_cast<uint16_t>(*yaw + steps);
+  mfmtw::qol::PivotBattleRtsFocus(
+      target, *yaw, turned,
+      mfmtw::qol::BattleRtsFocusDistance(*GamePtr<float>(addr::kBattleCamHeight),
+                                         cfg.no_camera_tilt));
+  *yaw = turned;
+  float xz[2] = {target[0], target[2]};
+  GameFn<void (*)(float*)>(addr::kFnBattleClampMapXz)(xz);
+  target[0] = xz[0];
+  target[2] = xz[1];
+}
+
+// Once per frame before the camera manager reads the active camera. Returns true if the player
+// is turning the view this frame.
+bool TickBattleFreeLook(void* cam_mgr, float dt) {
+  const auto now = std::chrono::steady_clock::now();
+  const bool gap = now - g_last_look_tick > std::chrono::seconds(3);
+  g_last_look_tick = now;
+  if (IsStratCameraActive()) {  // The campaign map takes the input itself.
+    g_look = {};
+    return false;
+  }
+  if (gap || !IsBattleCameraActive()) g_look = {};  // A new battle starts with the normal view.
+
+  const FreeLookInput in = ConsumeFreeLookInput();
+  const bool rts = IsRtsBattleCameraActive();
+  if (!rts && !IsTotalWarBattleCameraActive()) return false;
+  if (g_look.active && g_look.rts != rts) g_look = {};
+
+  auto* mgr = static_cast<uint8_t*>(cam_mgr);
+  float eye[3];
+  float look[3];
+  std::memcpy(eye, mgr + 0x18, sizeof(eye));
+  std::memcpy(look, mgr + 0x5c, sizeof(look));
+  constexpr float kRadPerStep = 6.28318530717958647692f / 65536.0f;
+  const float yaw_now = rts ? static_cast<float>(*GamePtr<uint16_t>(addr::kBattleRtsYaw)) * kRadPerStep
+                            : std::atan2(look[0] - eye[0], look[2] - eye[2]);
+  const float pitch_now = !rts               ? mfmtw::qol::ViewPitch(eye, look)
+                          : g_look.pitch_set ? g_look.pitch
+                                             : g_rts_normal_pitch;
+
+  const bool moved = in.dx != 0.0f || in.dy != 0.0f;
+  float dyaw = 0.0f;
+  float dpitch = 0.0f;
+  bool arrived = false;
+  if (moved) {
+    if (!g_look.active) {
+      g_look = {};
+      g_look.active = true;
+      g_look.rts = rts;
+      g_look.home_yaw = yaw_now;
+      g_look.home_pitch = pitch_now;
+    }
+    g_look.returning = false;
+    // Slower while zoomed in, so the picture moves with the hand at any zoom.
+    const float fov = *reinterpret_cast<const float*>(mgr + 0x10c);
+    const float zoom = std::isfinite(fov) ? std::clamp(fov / 1.3089969f, 0.2f, 1.0f) : 1.0f;
+    constexpr float kRadPerPoint = 0.0035f;
+    dyaw = in.dx * kRadPerPoint * zoom;
+    dpitch = -in.dy * kRadPerPoint * zoom;
+  } else {
+    if (in.reset && g_look.active) {
+      g_look.returning = true;
+      mfmtw::qol::DiagLog("camera", "free look: back to the normal view");
+    }
+    if (!g_look.returning) return false;
+    float yaw_left = mfmtw::qol::WrapAngle(g_look.home_yaw - yaw_now);
+    float pitch_left = (rts ? g_rts_normal_pitch : g_look.home_pitch) - pitch_now;
+    dyaw = yaw_left;
+    dpitch = pitch_left;
+    arrived = mfmtw::qol::EaseFreeLookHome(&yaw_left, &pitch_left, dt);
+    if (!arrived) {
+      dyaw -= yaw_left;
+      dpitch -= pitch_left;
+    }
+  }
+
+  if (rts) {
+    TurnRtsCamera(dyaw);
+    g_look.pitch = std::clamp(pitch_now + dpitch, mfmtw::qol::kFreeLookMinPitch,
+                              mfmtw::qol::kFreeLookMaxPitch);
+    g_look.pitch_set = true;
+  } else {
+    mfmtw::qol::RotateView(eye, look, dyaw, dpitch);
+    GameFn<void (*)(void*, const float*, const float*, uint8_t)>(addr::kFnCamMgrSetEyeLook)(
+        cam_mgr, eye, look, 1u);
+  }
+  if (arrived) g_look = {};
+  return moved;
+}
+
 uint8_t HookedRtsComputeEyeAndLook(const float target_xyz[3], uint16_t yaw_u16,
                                    float out_eye[3], float out_look[3], float height) {
   const uint8_t clamped =
       g_orig_rts_compute_eye_look(target_xyz, yaw_u16, out_eye, out_look, height);
   const auto& cfg = mfmtw::qol::GetConfig();
-  if (cfg.m2ex_mode && cfg.no_camera_tilt && out_eye && out_look) {
+  if (cfg.no_camera_tilt && out_eye && out_look) {
     float eye_xz[2] = {};
     if (mfmtw::qol::ComputeBattleRtsNoTiltEyeXz(out_eye, out_look, height, eye_xz)) {
       auto clamp_xz = GameFn<void (*)(float*)>(addr::kFnBattleClampMapXz);
@@ -425,7 +608,16 @@ uint8_t HookedRtsComputeEyeAndLook(const float target_xyz[3], uint16_t yaw_u16,
       }
     }
   }
-  mfmtw::qol::ClampBattleRtsCloseZoomLookAt(out_eye, out_look, height);
+  if ((cfg.m2ex_mode && cfg.improved_camera) || cfg.no_camera_tilt) {
+    mfmtw::qol::ClampBattleRtsCloseZoomLookAt(out_eye, out_look, height);
+  }
+  if (cfg.free_look && out_eye && out_look) {
+    if (target_xyz == GamePtr<float>(addr::kBattleRtsTargetXyz)) {
+      const float pitch = mfmtw::qol::ViewPitch(out_eye, out_look);
+      if (std::isfinite(pitch)) g_rts_normal_pitch = pitch;
+    }
+    if (g_look.pitch_set) mfmtw::qol::SetViewPitch(out_eye, out_look, g_look.pitch);
+  }
   return clamped;
 }
 
@@ -632,6 +824,11 @@ struct TacticalZoomState {
 TacticalZoomState g_tactical_zoom{};
 
 void HookedCamMgrUpdate(void* cam_mgr, float dt) {
+  if (cam_mgr && mfmtw::qol::GetConfig().free_look && TickBattleFreeLook(cam_mgr, dt)) {
+    // The view was turned by hand: leaving tactical zoom must not slide the camera back.
+    g_tactical_zoom.has_target_pan = false;
+    g_tactical_zoom.pan_active = false;
+  }
   g_orig_cam_mgr_update(cam_mgr, dt);
   if (!cam_mgr || !mfmtw::qol::GetConfig().tactical_zoom) return;
 
@@ -811,7 +1008,7 @@ HookStats InstallCameraSpeedHooks() {
     InstallImprovedCameraPatches(&stats);
   }
 
-  if (cfg.m2ex_mode && (cfg.improved_camera || cfg.no_camera_tilt)) {
+  if ((cfg.m2ex_mode && cfg.improved_camera) || cfg.no_camera_tilt || cfg.free_look) {
     static constexpr uint8_t kPreRtsComputeEyeAndLook[15] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
         0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x50};
@@ -844,7 +1041,7 @@ HookStats InstallCameraSpeedHooks() {
                            "PauseBtnSetToggled"));
   }
 
-  if (cfg.m2ex_mode && (cfg.improved_camera || cfg.campaign_rotate_camera)) {
+  if ((cfg.m2ex_mode && (cfg.improved_camera || cfg.campaign_rotate_camera)) || cfg.free_look) {
     static constexpr uint8_t kPreInitCulling[17] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x68};
     record(InstallDetour(addr::kFnStratMapInitCulling, 17, kPreInitCulling, sizeof(kPreInitCulling),
@@ -879,7 +1076,7 @@ HookStats InstallCameraSpeedHooks() {
                       "STRAT_MAP_VIEW::render_terrain_base_vertex"));
   }
 
-  if (cfg.m2ex_mode && cfg.campaign_rotate_camera) {
+  if ((cfg.m2ex_mode && cfg.campaign_rotate_camera) || cfg.free_look) {
     static constexpr uint8_t kPreComputeEye[18] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x80, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnStratMapComputeEyeLook, 18, kPreComputeEye, sizeof(kPreComputeEye),
@@ -1015,7 +1212,14 @@ HookStats InstallCameraSpeedHooks() {
                       "CAM_MGR::PushAboveObstacles_skip_buildings"));
   }
 
-  if (cfg.tactical_zoom) {
+  if (cfg.free_look) {
+    record(PatchVtableSlot(addr::kVtRtsCamHandleInputSlot, addr::kFnRtsCamHandleInputExpected,
+                           reinterpret_cast<void*>(&HookedRtsHandleInput),
+                           reinterpret_cast<void**>(&g_orig_rts_handle_input),
+                           "CAM_CONTROLLER_RTS::HandleInput_free_look"));
+  }
+
+  if (cfg.tactical_zoom || cfg.free_look) {
     static constexpr uint8_t kPreCamMgrUpdate[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};

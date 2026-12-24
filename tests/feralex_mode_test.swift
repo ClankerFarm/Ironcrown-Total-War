@@ -96,6 +96,24 @@ struct M2exModeTests {
             expect(p2.extenderEnvironment[m2exKey] == "0", "state 2 allowlist leak: \(m2exKey) must be 0")
         }
         expect(!p2.shouldStageAIOverrides, "state 2 must not stage M2EX AI overrides")
+        expect(p2.extenderEnvironment["MFMTW_FREE_LOOK"] == "0", "free look must stay off until switched on")
+
+        var look = LauncherSettings()
+        look.freeLook = true
+        let pLook = EffectiveLaunchPlan.resolve(look.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(pLook.resolvedMode == .extrasOnly && pLook.activeExtras.contains(.freeLook), "free look must work without M2EX Mode")
+        expect(pLook.extenderEnvironment["MFMTW_FREE_LOOK"] == "1", "free look must reach the game")
+        for m2ex in [false, true] {
+            var angle = LauncherSettings()
+            angle.m2exMode = m2ex
+            angle.fixedCameraAngle = true
+            let pAngle = EffectiveLaunchPlan.resolve(angle.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+            expect(pAngle.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "1", "the fixed camera angle must follow its own switch")
+            let saved = (try? JSONEncoder().encode(angle)).flatMap { try? JSONDecoder().decode(LauncherSettings.self, from: $0) }
+            expect(saved?.fixedCameraAngle == true, "the fixed camera angle must survive saving the settings")
+        }
+        let restored = (try? JSONEncoder().encode(look)).flatMap { try? JSONDecoder().decode(LauncherSettings.self, from: $0) }
+        expect(restored?.freeLook == true, "free look must survive saving the settings")
 
         // 3. M2EX on + Extras off
         var s3 = LauncherSettings()
@@ -107,11 +125,11 @@ struct M2exModeTests {
         expect(p3.extenderEnvironment["MFMTW_M2EX_MODE"] == "1", "state 3 must set MFMTW_M2EX_MODE=1")
         expect(p3.extenderEnvironment["MFMTW_COMPAT_MODE"] == "extended", "state 3 must set extended compat")
         expect(p3.extenderEnvironment["MFMTW_FIX_PIKEMEN"] == "1", "state 3 must enable pike fix")
-        expect(p3.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "1", "state 3 must enable no camera tilt under M2EX Mode")
+        expect(p3.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "0", "M2EX Mode alone must leave the battle camera angle to the game")
         expect(p3.extenderEnvironment["MFMTW_UNLOCK_ALL_FACTIONS"] == "1", "state 3 must unlock factions for base game under M2EX Mode")
         let p3Mod = EffectiveLaunchPlan.resolve(s3.makeLaunchInput(hasActiveMod: true, modCompatibility: nil))
         expect(p3Mod.extenderEnvironment["MFMTW_UNLOCK_ALL_FACTIONS"] == "0", "state 3 must NOT unlock factions when launching a mod")
-        expect(p3Mod.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "1", "state 3 must keep no camera tilt for mods under M2EX Mode")
+        expect(p3Mod.extenderEnvironment["MFMTW_NO_CAMERA_TILT"] == "0", "M2EX Mode with a mod must leave the battle camera angle to the game")
         expect(p3.extenderEnvironment["MFMTW_POP_ON_DISBAND"] == "0", "state 3 must default MFMTW_POP_ON_DISBAND to 0 for Windows M2EX parity")
         expect(p3.extenderEnvironment["MFMTW_EASY_NIGHTFIGHT"] == "0", "state 3 must default MFMTW_EASY_NIGHTFIGHT to 0 for Windows M2EX parity")
         expect(p3.extenderEnvironment["MFMTW_BATTLE_SPEED_12X"] == "1", "state 3 must absorb 12x speed into M2EX Mode")
@@ -238,7 +256,7 @@ struct M2exModeTests {
         let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         for key in [
             "MFMTW_FIX_PIKEMEN", "MFMTW_FIX_TWO_HANDERS", "MFMTW_FIX_GUNPOWDER",
-            "MFMTW_IMPROVED_CAMERA", "MFMTW_NO_CAMERA_TILT", "MFMTW_UNLOCK_ALL_FACTIONS",
+            "MFMTW_IMPROVED_CAMERA", "MFMTW_UNLOCK_ALL_FACTIONS",
             "MFMTW_CAMPAIGN_ROTATE_CAMERA",
             "MFMTW_IMPROVED_CAMPAIGN_AI", "MFMTW_IMPROVED_BATTLE_AI",
             "MFMTW_BATTLE_SPEED_12X", "MFMTW_CMD_DRAG"
