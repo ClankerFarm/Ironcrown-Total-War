@@ -9,9 +9,34 @@ open the console in a campaign (`~`, the key left of `1`), and type
 - Settlement names with spaces go in quotes: `build_all "Imperial City"`.
 - **↑ / ↓** recall earlier commands and **← / →** move the cursor (the game's own console editing).
 
+- Spaces and commas both separate arguments: `force_ally england, spain`.
+
 Where possible a command runs the game's own vanilla console routine
-(`process_cq`, `diplomatic_stance`, `capture_settlement`, …), so it behaves
-exactly like the game's own cheat and is just as save-safe.
+(`diplomatic_stance`, `capture_settlement`, …), so it behaves
+exactly like the game's own cheat and is just as save-safe. The game refuses
+many of those routines when you type them yourself; the commands below work.
+
+## Inspect what is under the mouse
+
+| Command | Does |
+| --- | --- |
+| `tdebug [on\|off]` | Shows a panel at the top left that describes whatever the mouse points at. Without an argument it switches. |
+
+| Point at | The panel shows |
+| --- | --- |
+| Any campaign tile | Tile position, region number, internal and shown name, and owner. |
+| Settlement | Internal and shown name, city or castle, level, population, siege, queue sizes, owner, garrison by unit with its battle models. |
+| Character or army | Name, type, movement points, map model with its mesh and texture, every unit type in the army with its battle model. |
+| Fort, port, watchtower, resource | What it is; for a resource also its number and mesh. |
+| Unit card, or a unit in battle | Unit type and number, soldiers, experience, weapon and armour upgrade, battle model with every mesh and the faction's texture, mount and officer models. In battle also its position. |
+| Battlefield | Ground position and height, building or siege engine. |
+| Any owner | Faction name and id, culture, stance towards you, money, settlements, characters. |
+
+The panel never changes the game and never blocks clicks. It also describes
+armies hidden by the fog of war. Meshes and textures come from the mod's own
+`export_descr_unit.txt`, `battle_models.modeldb`, `descr_mount.txt`,
+`descr_character.txt` and `descr_model_strat.txt`. With diagnostic logging on,
+each new target is also written to the log.
 
 ## Treasury
 
@@ -45,7 +70,7 @@ exactly like the game's own cheat and is just as save-safe.
 
 | Command | Does |
 | --- | --- |
-| `force_ally <faction> [other]` | Makes the two factions allies (default `other`: you). |
+| `force_ally <faction> [other]` | Makes the two factions allies (default `other`: you). Both must be in the campaign. The reply is read back from the game, so it says what really happened. |
 | `force_peace <faction> [other]` | Makes peace between them. |
 | `force_war <faction> [other]` | Puts them at war. |
 | `ally_all [faction]` / `peace_all [faction]` / `war_all [faction]` | The same with every other faction in the campaign (rebels excluded). |
@@ -58,7 +83,7 @@ exactly like the game's own cheat and is just as save-safe.
 | `annex <settlement>` | The settlement becomes yours; its garrison and visitors are evicted. |
 | `reveal_map` or `toggle_fow` | Toggles the fog of war. |
 | `master_spies` | Toggles perfect, unlimited-range spying for everyone. |
-| `fast_ai [x]` | AI turns run up to `x` times faster (default 64, max 255). |
+| `fast_ai [x]` | AI turns run up to `x` times faster (default 64, max 127). |
 | `list_factions` | Factions in this campaign, yours marked. |
 | `extra_help` | This list, in the console. |
 
@@ -81,12 +106,16 @@ campaign refuse during a battle and in restricted hotseat games.
 | `set_population <settlement> <amount>` | Sets the population to an exact amount (1 to 2,000,000,000). |
 | `go_to_capital [faction]` | Moves the campaign camera to a faction's capital (default: yours). |
 | `go_to_sett <settlement>` | Moves the camera to a settlement. |
+| `go_to_char <character>` | Moves the camera to a character. |
 | `go_to_pos <x> <y>` | Moves the camera to campaign-map tile (x, y). |
 | `show_counter <name>` | Shows a script counter (`set_counter`/`inc_counter`). |
 | `show_counters` | Lists every script counter with its value. |
 | `give_settlement <faction> <settlement>` | Gives the settlement to any faction (`player` = you), the same transfer as vanilla `capture_settlement`; not a diplomatic transgression. |
 | `kill_army <character>` | Destroys the army led by that character, the character included. A character without an army is killed alone. |
 | `replen_soldiers <character \| settlement> <percent>` | Refills each unit of the character's army or the settlement's garrison by `percent` (1–100) of its full size. Generals' bodyguards are skipped. |
+| `add_soldiers <character \| settlement> <count>` | Adds up to `count` soldiers to each unit, never above full size. |
+| `decimation_army <character \| settlement> [percent]` | Removes `percent` of each unit (default 10). |
+| `battle_time_multiplier [0..10]` | Speed of the battle clock; 0 freezes it. Without a number it shows the current value. |
 | `adjust_treasury [faction] <multiplier>` | Multiplies the treasury (`1.05` = 105%, 0–1000). |
 | `m2ex_status` | Shows the M2EX settings read from `descr_ex.txt`. |
 

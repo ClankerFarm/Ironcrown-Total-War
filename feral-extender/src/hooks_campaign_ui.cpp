@@ -42,12 +42,10 @@ WeatherSelectPatternFn g_orig_weather_select_pattern = nullptr;
 FeralPrefsGetBoolFn g_orig_feral_prefs_get_bool = nullptr;
 uint32_t g_weather_reroll_state = 0x5a17c391u;
 
-void* g_unlimited_movement_faction = nullptr;
+// Faction number whose moves are free, or -1. A number, not the FACTION pointer: that one changes
+// when a save is loaded, and could then belong to another faction.
+int32_t g_unlimited_movement_id = -1;
 bool g_faction_names_loaded = false;
-
-std::string QuotedArg(const std::string& s) {
-  return s.find(' ') == std::string::npos ? s : "\"" + s + "\"";
-}
 
 void WriteConsoleOut(char* out_buf, const std::string& text) {
   if (!out_buf) return;
@@ -541,10 +539,16 @@ void HookedUiDisbandUnit(void* unit_ref) {
 // 5. Expanded Console Commands & Unlimited Movement
 // ============================================================================
 
+int32_t FactionNumber(const void* faction) {
+  return faction ? *reinterpret_cast<const int32_t*>(static_cast<const char*>(faction) + 0x168) : -1;
+}
+
 void HookedCharacterDebitMp(void* ch, uint8_t sync_army, float cost) {
-  if (g_unlimited_movement_faction && ch && cost > 0.0f) {
+  if (g_unlimited_movement_id >= 0 && ch && cost > 0.0f) {
     void* fac = GameFn<void* (*)(void*)>(addr::kFnCharacterGetFaction)(ch);
-    if (fac == g_unlimited_movement_faction) {
+    // Human players only (+0x1a0 == 1): the number may be an AI faction in the next campaign.
+    if (FactionNumber(fac) == g_unlimited_movement_id &&
+        *reinterpret_cast<const int32_t*>(static_cast<const char*>(fac) + 0x1A0) == 1) {
       cost = 0.0f;
     }
   }
@@ -674,6 +678,23 @@ bool HandleRemoveUnitCaps(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_b
   return true;
 }
 
+// Completes a settlement's whole queue; returns how many items are left because they cannot be
+// completed. The game finishes one item per call, and finishing one can make the next possible.
+// Item counts: construction queue +0x480 (count +0x2F0), recruitment queue +0x2D0 (count +0x190).
+uint32_t DrainQueue(void* sett, bool recruitment) {
+  auto process = GameFn<void (*)(void*)>(recruitment ? addr::kFnSettlementProcessRq
+                                                     : addr::kFnSettlementProcessCq);
+  const auto* count = reinterpret_cast<const uint32_t*>(static_cast<const char*>(sett) +
+                                                        (recruitment ? 0x460u : 0x770u));
+  uint32_t last = *count;
+  for (int i = 0, stuck = 0; i < 64 && last != 0u && stuck < 3; ++i) {
+    process(sett);
+    stuck = *count >= last ? stuck + 1 : 0;
+    last = *count;
+  }
+  return last;
+}
+
 bool HandleFinishAllQueue(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_buf, bool recruitment) {
   char err[128]{};
   void* faction = FindFactionByNameOrPlayer(cmd.target, err, sizeof(err));
@@ -684,18 +705,21 @@ bool HandleFinishAllQueue(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_b
   auto** setts = *reinterpret_cast<void** const*>(static_cast<const char*>(faction) + 0x218);
   const uint32_t cnt = std::min<uint32_t>(
       *reinterpret_cast<const uint32_t*>(static_cast<const char*>(faction) + 0x224), 2048u);
-  auto process_fn = GameFn<void (*)(void*)>(
-      recruitment ? addr::kFnSettlementProcessRq : addr::kFnSettlementProcessCq);
   uint32_t done = 0;
+  uint32_t left = 0;
   for (uint32_t i = 0; i < cnt && setts; ++i) {
     void* sett = setts[i];
     if (!sett) continue;
-    process_fn(sett);
+    left += DrainQueue(sett, recruitment);
     RefreshSettlementUi(sett);
     ++done;
   }
-  std::snprintf(out_buf, 4096, "Completed %s queues in %u settlements",
-                recruitment ? "recruitment" : "construction", done);
+  const int n = std::snprintf(out_buf, 4096, "Completed %s queues in %u settlements",
+                              recruitment ? "recruitment" : "construction", done);
+  if (left > 0 && n > 0) {
+    std::snprintf(out_buf + n, 4096u - static_cast<size_t>(n),
+                  "; %u queued item(s) cannot be completed (requirements not met)", left);
+  }
   return true;
 }
 
@@ -706,6 +730,7 @@ bool HandleFinishAllQueue(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_b
 constexpr size_t kDevconHistSlots = 0x10u;
 constexpr size_t kDevconHistCount = 0x60u;
 constexpr uint32_t kDevconHistLen = 10u;
+constexpr size_t kDevconTyped = 0x68u;  // u8: the running line was typed in the console window
 
 void DevconPushHistory(void* devcon, const char* line) {
   if (!devcon || !line || !line[0]) return;
@@ -727,7 +752,17 @@ bool RunVanilla(void* devcon, char* out_buf, const std::string& line) {
   const uint32_t before = count ? *count : 0u;
   const uint32_t slot = before % kDevconHistLen;
   char* saved = (slots && slots[slot]) ? ::strdup(slots[slot]) : nullptr;
+  // While the console window runs a typed line it sets +0x68, and the game then refuses every
+  // command not meant for players ("command not recognised"): diplomatic_stance, force_diplomacy,
+  // capture_settlement, process_rq, toggle_perfect_spy and ai_turn_speed among them. Campaign
+  // scripts run with it clear, so our own calls do too.
+  const uint8_t typed = devcon ? base[kDevconTyped] : 0u;
+  if (devcon) base[kDevconTyped] = 0u;
   const bool ok = g_orig_devcon_execute(devcon, line.c_str(), out_buf) != 0;
+  if (devcon) base[kDevconTyped] = typed;
+  if (!ok && out_buf && std::strstr(out_buf, "not recognised (use ?")) {
+    WriteConsoleOut(out_buf, "err: only available on the campaign map");
+  }
   if (count && *count == before + 1u) {
     std::free(slots[slot]);
     slots[slot] = saved;
@@ -738,92 +773,116 @@ bool RunVanilla(void* devcon, char* out_buf, const std::string& line) {
   return ok;
 }
 
-bool HandleSettlementQueues(void* devcon, char* out_buf, const mfmtw::qol::ParsedExtraCommand& cmd) {
+bool HandleSettlementQueues(char* out_buf, const mfmtw::qol::ParsedExtraCommand& cmd) {
   using K = mfmtw::qol::ParsedExtraCommand::Kind;
-  const std::string name = QuotedArg(cmd.target);
-  bool ok = true;
-  int left_unbuilt = -1;
-  if (cmd.kind != K::FinishRecruitment) {
-    // Keep finishing the construction queue until it is empty (it holds up to 6 items and
-    // finishing one can make the next buildable). Queue: settlement+0x480, item count @+0x2F0.
-    void* sett = GameFn<void* (*)(const char*)>(addr::kFnLookupSettlement)(cmd.target.c_str());
-    auto queue_count = [sett]() -> uint32_t {
-      return sett ? *reinterpret_cast<const uint32_t*>(static_cast<const char*>(sett) + 0x480u + 0x2F0u)
-                  : 0u;
-    };
-    if (!sett) {
-      for (int i = 0; i < 6 && ok; ++i) ok = RunVanilla(devcon, out_buf, "process_cq " + name);
-    } else {
-      uint32_t last = queue_count();
-      int stuck = 0;
-      for (int i = 0; i < 64 && ok && last != 0u && stuck < 3; ++i) {
-        ok = RunVanilla(devcon, out_buf, "process_cq " + name);
-        const uint32_t now = queue_count();
-        stuck = (now >= last) ? stuck + 1 : 0;
-        last = now;
-      }
-      left_unbuilt = static_cast<int>(last);
-    }
+  if (!*GamePtr<void*>(addr::kCampaignPtr)) {
+    WriteConsoleOut(out_buf, "err: campaign not active");
+    return false;
   }
-  if (ok && cmd.kind != K::FinishBuildings) {
-    for (int i = 0; i < 9 && ok; ++i) ok = RunVanilla(devcon, out_buf, "process_rq " + name);
+  void* sett = GameFn<void* (*)(const char*)>(addr::kFnLookupSettlement)(cmd.target.c_str());
+  if (!sett) {
+    WriteConsoleOut(out_buf, "err: settlement not found");
+    return false;
   }
-  if (!ok) return false;
+  uint32_t left = 0;
+  if (cmd.kind != K::FinishRecruitment) left += DrainQueue(sett, false);
+  if (cmd.kind != K::FinishBuildings) left += DrainQueue(sett, true);
+  RefreshSettlementUi(sett);
   const char* verb = cmd.kind == K::FinishRecruitment ? "Recruited"
                      : cmd.kind == K::FinishBuildings ? "Built"
                                                       : "Built and recruited";
-  if (left_unbuilt > 0) {
-    WriteConsoleOut(out_buf, std::string(verb) + " what could be built in " + cmd.target + "; " +
-                                 std::to_string(left_unbuilt) +
-                                 " queued item(s) cannot be built (requirements not met)");
+  if (left > 0) {
+    WriteConsoleOut(out_buf, std::string(verb) + " what was possible in " + cmd.target + "; " +
+                                 std::to_string(left) +
+                                 " queued item(s) cannot be completed (requirements not met)");
   } else {
     WriteConsoleOut(out_buf, std::string(verb) + " everything queued in " + cmd.target);
   }
   return true;
 }
 
+const char* StanceText(const std::string& stance) {
+  return stance == "neutral" ? "at peace" : stance == "war" ? "at war" : "allied";
+}
+
+// Sets the stance through the game's diplomatic_stance, then reads it back, so the answer says
+// what really happened. Both factions must be in this campaign: the game's war code does not check.
+bool SetStance(void* devcon, char* out_buf, const std::string& a, const std::string& b,
+               const std::string& stance) {
+  if (!RunVanilla(devcon, out_buf, "diplomatic_stance " + a + " " + b + " " + stance)) return false;
+  void* campaign = *GamePtr<void*>(addr::kCampaignPtr);
+  void* fac = GameFn<void* (*)(void*, uint32_t)>(addr::kFnGetFactionByIdx)(
+      campaign, static_cast<uint32_t>(LookupFactionIndexByName(a)));
+  const int32_t now = GameFn<int32_t (*)(void*, uint32_t)>(addr::kFnFactionGetStance)(
+      fac, static_cast<uint32_t>(LookupFactionIndexByName(b)));
+  const bool changed = stance == "allied" ? now == 0 : stance == "war" ? now == 600
+                                                                       : now > 0 && now < 600;
+  if (!changed) {
+    WriteConsoleOut(out_buf, "err: the game refused; " + a + " and " + b + " are not " +
+                                 StanceText(stance));
+  }
+  return changed;
+}
+
 bool HandleDiplomacy(void* devcon, char* out_buf, const mfmtw::qol::ParsedExtraCommand& cmd) {
-  std::string other = cmd.target2;
-  if (other.empty()) other = LookupPlayerFactionName();
-  if (other.empty()) {
-    WriteConsoleOut(out_buf, "err: campaign not active (or your faction is unknown)");
+  if (!*GamePtr<void*>(addr::kCampaignPtr)) {
+    WriteConsoleOut(out_buf, "err: campaign not active");
     return false;
   }
-  if (!RunVanilla(devcon, out_buf,
-                  "diplomatic_stance " + cmd.target + " " + other + " " + cmd.stance)) {
+  const std::string other = cmd.target2.empty() ? LookupPlayerFactionName() : cmd.target2;
+  for (const std::string& name : {cmd.target, other}) {
+    if (!IsFactionInCampaign(LookupFactionIndexByName(name))) {
+      WriteConsoleOut(out_buf, "err: faction '" + name + "' is not in this campaign (see list_factions)");
+      return false;
+    }
+  }
+  if (LookupFactionIndexByName(cmd.target) == LookupFactionIndexByName(other)) {
+    WriteConsoleOut(out_buf, "err: name two different factions");
     return false;
   }
-  const char* state_str = cmd.stance == "neutral" ? "at peace"
-                          : cmd.stance == "war"   ? "at war"
-                                                  : "allied";
-  WriteConsoleOut(out_buf, cmd.target + " and " + other + " are now " + state_str);
+  if (!SetStance(devcon, out_buf, cmd.target, other, cmd.stance)) return false;
+  WriteConsoleOut(out_buf, cmd.target + " and " + other + " are now " + StanceText(cmd.stance));
   return true;
 }
 
 bool HandleStanceAll(void* devcon, char* out_buf, const mfmtw::qol::ParsedExtraCommand& cmd) {
-  const std::string self = cmd.target.empty() ? LookupPlayerFactionName() : cmd.target;
-  if (self.empty() || mfmtw::qol::FactionNames().empty()) {
+  if (!*GamePtr<void*>(addr::kCampaignPtr) || mfmtw::qol::FactionNames().empty()) {
     WriteConsoleOut(out_buf, "err: campaign not active or factions unknown");
     return false;
   }
+  const std::string self = cmd.target.empty() ? LookupPlayerFactionName() : cmd.target;
   const int32_t self_idx = LookupFactionIndexByName(self);
   if (!IsFactionInCampaign(self_idx)) {
-    WriteConsoleOut(out_buf, "err: faction not found");
+    WriteConsoleOut(out_buf, "err: faction '" + self + "' is not in this campaign (see list_factions)");
     return false;
   }
   uint32_t done = 0;
+  std::string failed;
   for (const std::string& n : mfmtw::qol::FactionNames()) {
     const int32_t idx = LookupFactionIndexByName(n);
     if (idx == self_idx || !IsFactionInCampaign(idx)) continue;
-    if (RunVanilla(devcon, out_buf, "diplomatic_stance " + self + " " + n + " " + cmd.stance)) {
-      ++done;
-    }
+    if (SetStance(devcon, out_buf, self, n, cmd.stance)) ++done;
+    else failed += " " + n;
   }
-  const char* state_str = cmd.stance == "neutral" ? "at peace"
-                          : cmd.stance == "war"   ? "at war"
-                                                  : "allied";
-  std::snprintf(out_buf, 4096, "%s is now %s with %u factions", self.c_str(), state_str, done);
+  WriteConsoleOut(out_buf, self + " is now " + StanceText(cmd.stance) + " with " +
+                               std::to_string(done) + " factions" +
+                               (failed.empty() ? "" : "; refused by the game:" + failed));
   return done > 0;
+}
+
+// What a forwarded stock command did. The game itself says nothing when these succeed.
+std::string ForwardedReply(const std::string& vanilla) {
+  if (vanilla == "toggle_fow") {
+    return *GamePtr<uint8_t>(addr::kFogOfWarOn) ? "Fog of war is on" : "Fog of war is off: the whole map is visible";
+  }
+  if (vanilla == "toggle_perfect_spy") {
+    return *GamePtr<uint8_t>(addr::kPerfectSpyOn) ? "Perfect spying is on for everyone" : "Perfect spying is off";
+  }
+  const size_t arg = vanilla.find(' ');
+  const std::string rest = arg == std::string::npos ? std::string() : vanilla.substr(arg + 1);
+  if (vanilla.rfind("ai_turn_speed", 0) == 0) return "AI turns run up to " + rest + "x faster";
+  if (vanilla.rfind("capture_settlement", 0) == 0) return rest + " is now yours";
+  return {};
 }
 
 bool HandleListFactions(char* out_buf) {
@@ -932,14 +991,14 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
       }
       case K::UnlimitedMovement:
         if (parsed.target == "off") {
-          g_unlimited_movement_faction = nullptr;
+          g_unlimited_movement_id = -1;
           WriteConsoleOut(out_buf, "Unlimited movement is off.");
           ok = true;
         } else {
           char err[128]{};
           if (void* fac = FindFactionByNameOrPlayer({}, err, sizeof(err))) {
             RefillFactionMovement(fac);
-            g_unlimited_movement_faction = fac;
+            g_unlimited_movement_id = FactionNumber(fac);
             WriteConsoleOut(out_buf, "Unlimited movement is on for your faction.");
             ok = true;
           } else {
@@ -950,7 +1009,7 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
       case K::MovementStatus: {
         void* player = LookupPlayerFaction();
         WriteConsoleOut(out_buf,
-                        (player && player == g_unlimited_movement_faction)
+                        (player && FactionNumber(player) == g_unlimited_movement_id)
                             ? "Unlimited movement is on."
                             : "Unlimited movement is off.");
         ok = true;
@@ -962,7 +1021,7 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
       case K::FinishBuildings:
       case K::FinishRecruitment:
       case K::FinishQueues:
-        ok = HandleSettlementQueues(devcon, out_buf, parsed);
+        ok = HandleSettlementQueues(out_buf, parsed);
         break;
       case K::Diplomacy:
         ok = HandleDiplomacy(devcon, out_buf, parsed);
@@ -980,6 +1039,11 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
         break;
       case K::ForwardVanilla:
         ok = RunVanilla(devcon, out_buf, parsed.vanilla);
+        if (ok) WriteConsoleOut(out_buf, ForwardedReply(parsed.vanilla));
+        break;
+      case K::Tdebug:
+        WriteConsoleOut(out_buf, SetTdebug(parsed.target));
+        ok = true;
         break;
       case K::ListFactions:
         ok = HandleListFactions(out_buf);
@@ -1045,14 +1109,6 @@ void* FindFactionByNameOrPlayer(const std::string& faction_name, char* err_out, 
     return nullptr;
   }
   return fac;
-}
-
-void SetUnlimitedMovementFaction(void* faction) {
-  g_unlimited_movement_faction = faction;
-}
-
-void* GetUnlimitedMovementFaction() {
-  return g_unlimited_movement_faction;
 }
 
 // ============================================================================

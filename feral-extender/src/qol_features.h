@@ -347,6 +347,7 @@ struct ParsedExtraCommand {
     ForwardVanilla,       // `vanilla`: another command line, run as typed (annex, reveal_map, ...)
     ListFactions,
     GarrisonInfo,         // garrison_info <settlement>: its garrison now and planned
+    Tdebug,               // tdebug [on|off]: describe what is under the mouse (target: on, off or empty)
     Help,
   };
   Kind kind = Kind::None;

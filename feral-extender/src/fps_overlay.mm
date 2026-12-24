@@ -119,6 +119,53 @@
 
 @end
 
+// tdebug: a click-through text panel that grows with its text.
+@interface MfmtwTdebugView : NSView
+@property(nonatomic, strong) NSTextField* label;
+- (void)showText:(NSString*)text in:(NSRect)bounds;
+@end
+
+@implementation MfmtwTdebugView
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  self = [super initWithFrame:frameRect];
+  if (self) {
+    self.wantsLayer = YES;
+    self.layer.backgroundColor = [[NSColor colorWithWhite:0.05 alpha:0.80] CGColor];
+    self.layer.cornerRadius = 7.0;
+    self.layer.borderWidth = 1.0;
+    self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.18] CGColor];
+    self.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
+
+    _label = [NSTextField labelWithString:@""];
+    _label.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
+    _label.textColor = [NSColor colorWithWhite:0.94 alpha:1.0];
+    _label.maximumNumberOfLines = 0;
+    [self addSubview:_label];
+  }
+  return self;
+}
+
+- (NSInteger)tag {
+  return 0x4D544442;  // 'MTDB'
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;  // Click-through so mouse clicks always reach the game.
+}
+
+- (void)showText:(NSString*)text in:(NSRect)bounds {
+  _label.stringValue = text;
+  [_label sizeToFit];
+  const NSSize size = _label.frame.size;
+  self.frame = NSMakeRect(12.0, bounds.size.height - size.height - 12.0 - 44.0,
+                          size.width + 16.0, size.height + 12.0);
+  [_label setFrameOrigin:NSMakePoint(8.0, 6.0)];
+}
+
+@end
+
 namespace mfmtw::feral {
 
 namespace {
@@ -189,6 +236,32 @@ void PublishSessionTimer(uint64_t elapsed_seconds, bool below_fps) {
 }
 
 }  // namespace
+
+void PublishTdebugPanel(const std::string& text) {
+  NSString* shown = [[NSString alloc] initWithBytes:text.data()
+                                             length:text.size()
+                                           encoding:NSUTF8StringEncoding];
+  if (!shown) {  // The game's names may hold single-byte accented letters.
+    shown = [[NSString alloc] initWithBytes:text.data()
+                                     length:text.size()
+                                   encoding:NSISOLatin1StringEncoding];
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    NSView* content = FindGameWindow().contentView;
+    if (!content) return;
+    static constexpr NSInteger kPanelTag = 0x4D544442;  // 'MTDB'
+    MfmtwTdebugView* panel = [content viewWithTag:kPanelTag];
+    if (shown.length == 0) {
+      [panel removeFromSuperview];
+      return;
+    }
+    if (!panel) {
+      panel = [[MfmtwTdebugView alloc] initWithFrame:NSMakeRect(12.0, 12.0, 100.0, 30.0)];
+      [content addSubview:panel positioned:NSWindowAbove relativeTo:nil];
+    }
+    [panel showText:shown in:content.bounds];
+  });
+}
 
 void TickFrameLimiter() {
   const int limit = mfmtw::qol::GetConfig().fps_limit;

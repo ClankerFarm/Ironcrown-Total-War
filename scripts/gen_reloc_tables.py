@@ -111,6 +111,9 @@ DIPL_REPLACED_FUNCS = {
     0x1008C61D0, 0x1008C6270, 0x1008C9760, 0x1008C9A00, 0x1008C9FB0,
 }
 
+# Matrix fields read or written outside faction_diplomacy.cpp, after `addq $0xa88` on CAMPAIGN.
+DIPL_M2_INLINE_SITES = {0x100476F06, 0x10047D5EA, 0x1004CAA86, 0x1009C2C23}
+
 MATRIX1_CALL_SITES = [
     (0x1008C5565, "48 6b c8 7c 48 01 d9", "48 89 c1 48 c1 e1 08 48 01 d9 c3", "imul 0x7c rax->rcx; add rbx,rcx"),
     (0x1008C5572, "48 6b ca 7c 48 01 d9", "48 89 d1 48 c1 e1 08 48 01 d9 c3", "imul 0x7c rdx->rcx; add rbx,rcx"),
@@ -745,8 +748,8 @@ def main() -> int:
                 elif 0x198C <= d <= 0x1A10 and has_ffc:
                     op_va = find_operand_va(raw, segs, va, ib, d, is_imm=False)
                     campaign_entries.append(RelocEntry(op_va, d, d + CAMP_MATRIX2_DELTA, f"{hex(fva)} inl_m2 {mnem} {clean_rest}"))
-                # DIPLOMACY_MATRIX-relative [0xF04..0xF87] in faction_diplomacy.cpp
-                elif 0xF04 <= d <= 0xF87 and is_dipl:
+                # DIPLOMACY_MATRIX-relative [0xF04..0xF87]
+                elif 0xF04 <= d <= 0xF87 and (is_dipl or va in DIPL_M2_INLINE_SITES):
                     op_va = find_operand_va(raw, segs, va, ib, d, is_imm=False)
                     campaign_entries.append(RelocEntry(op_va, d, d + DIPL_M2_DELTA, f"{hex(fva)} dipl_m2 {mnem} {clean_rest}"))
 

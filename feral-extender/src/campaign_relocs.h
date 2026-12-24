@@ -273,12 +273,14 @@ inline constexpr RelocEntry kCampaignRelocs[] = {
     {0x100476ee4ULL, 0xffcU, 0x2100U},  // 0x100476ea0 m2_stride imulq $0xffc, %r14, %rax
     {0x100476eedULL, 0xa88U, 0x21000U},  // 0x100476ea0 add_a88 addq $0xa88, %rax
     {0x100476ef4ULL, 0xa88U, 0x21000U},  // 0x100476ea0 add_a88 addq $0xa88, %r15
+    {0x100476f0aULL, 0xf7cU, 0x4078U},  // 0x100476ea0 dipl_m2 subl %r13d, 0xf7c(%rax,%rcx)
     {0x1004773cfULL, 0xffcU, 0x2100U},  // 0x1004773b0 m2_stride imulq $0xffc, %rsi, %rcx
     {0x1004773d9ULL, 0x198cU, 0x25000U},  // 0x1004773b0 inl_m2_imm addq $0x198c, %rcx
     {0x1004773f7ULL, 0xffcU, 0x2100U},  // 0x1004773b0 m2_stride imulq $0xffc, %rdi, %rdi
     {0x100477400ULL, 0x198cU, 0x25000U},  // 0x1004773b0 inl_m2_imm addq $0x198c, %rax
     {0x10047d5d1ULL, 0xffcU, 0x2100U},  // 0x10047d460 m2_stride imulq $0xffc, %rsi, %rcx
     {0x10047d5dbULL, 0xa88U, 0x21000U},  // 0x10047d460 add_a88 addq $0xa88, %rcx
+    {0x10047d5eeULL, 0xf08U, 0x4004U},  // 0x10047d460 dipl_m2 movl 0xf08(%rcx,%rax), %r12d
     {0x10047d7feULL, 0xa88U, 0x21000U},  // 0x10047d460 add_a88 addq $0xa88, %r14
     {0x10047dc16ULL, 0x198cU, 0x25000U},  // 0x10047dbe0 inl_m2_imm movl $0x198c, %r9d
     {0x10047dc3cULL, 0x248U, 0x20c00U},  // 0x10047dbe0 fac_ord movq 0x248(%rdx,%r10,8), %rbx
@@ -366,6 +368,7 @@ inline constexpr RelocEntry kCampaignRelocs[] = {
     {0x1004caa64ULL, 0xffcU, 0x2100U},  // 0x1004ca570 m2_stride imulq $0xffc, %rax, %rax
     {0x1004caa6dULL, 0xa88U, 0x21000U},  // 0x1004ca570 add_a88 addq $0xa88, %rax
     {0x1004caa74ULL, 0xa88U, 0x21000U},  // 0x1004ca570 add_a88 addq $0xa88, %r13
+    {0x1004caa8aULL, 0xf08U, 0x4004U},  // 0x1004ca570 dipl_m2 movl 0xf08(%rax,%rcx), %r15d
     {0x1004cae1eULL, 0x248U, 0x20c00U},  // 0x1004cabe0 fac_ord movq 0x248(%r15,%r12,8), %rdi
     {0x1004cbd5cULL, 0x248U, 0x20c00U},  // 0x1004cbcc0 fac_ord movq 0x248(%r15,%r12,8), %rdi
     {0x1004cc464ULL, 0x248U, 0x20c00U},  // 0x1004cc1d0 fac_ord movq 0x248(%rbx,%r12,8), %rdi
@@ -817,6 +820,7 @@ inline constexpr RelocEntry kCampaignRelocs[] = {
     {0x1009c2a89ULL, 0x19d4U, 0x25048U},  // 0x1009c2a40 inl_m2 imull 0x19d4(%rcx,%rax), %edx
     {0x1009c2c07ULL, 0xffcU, 0x2100U},  // 0x1009c2be0 m2_stride imulq $0xffc, %rax, %rax
     {0x1009c2c12ULL, 0xa88U, 0x21000U},  // 0x1009c2be0 add_a88 addq $0xa88, %rcx
+    {0x1009c2c27ULL, 0xf08U, 0x4004U},  // 0x1009c2be0 dipl_m2 movl 0xf08(%rcx,%rdx), %r13d
     {0x1009c2ca1ULL, 0xa88U, 0x21000U},  // 0x1009c2be0 add_a88 addq $0xa88, %r12
     {0x1009c2e0dULL, 0xffcU, 0x2100U},  // 0x1009c2de0 m2_stride imulq $0xffc, %rsi, %rsi
     {0x1009c2e22ULL, 0x19c8U, 0x2503cU},  // 0x1009c2de0 inl_m2 imull $0x26a, 0x19c8(%rsi,%rax), %edx
@@ -1006,7 +1010,7 @@ inline constexpr RelocEntry kCampaignRelocs[] = {
     {0x100bfdc9eULL, 0x248U, 0x20c00U},  // 0x100bfdc40 fac_ord movq 0x248(%r14,%r15,8), %rcx
     {0x100bfddf5ULL, 0x248U, 0x20c00U},  // 0x100bfddc0 fac_ord movq 0x248(%r14,%r15,8), %rdi
 };
-inline constexpr size_t kCampaignRelocsCount = 988;
+inline constexpr size_t kCampaignRelocsCount = 992;
 
 #ifndef MFMTW_MATRIX1_CALL_SITE_DEFINED
 #define MFMTW_MATRIX1_CALL_SITE_DEFINED

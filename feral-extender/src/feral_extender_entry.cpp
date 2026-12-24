@@ -546,13 +546,21 @@ __attribute__((constructor)) void IroncrownFeralInit() {
   g_pid = ::getpid();
 
   if (mfmtw::qol::GetConfig().viewport_only) {
-    // Default launch with every feature off: fix the viewport and guard against delayed
-    // session exits, leaving the rest of the game (signal handlers, input, animation, pause
-    // behaviour) as Feral shipped it.
+    // Default launch with every feature off: fix the viewport, guard against delayed session
+    // exits, and keep the stock-engine crash/overflow guards active (including bare data/...
+    // mod asset resolution for stock-cap mods like BOTETv3), leaving signal handlers, input,
+    // animation, UI and pause behaviour as Feral shipped them.
     mfmtw::feral::InitHookEngine(g_main_slide, g_main_text_start, g_main_text_end);
     mfmtw::feral::InstallViewportFix();
     if (mfmtw::feral::IsKnownFeralBinary()) {
       InstallDelayedCrashPatches();
+      mfmtw::feral::InstallCasOverflowFixHooks();
+      mfmtw::feral::InstallUiTexturePageCapHooks();
+      mfmtw::feral::InstallTextureRegistryCapHooks();
+      mfmtw::feral::InstallEngineSafetyHooks();
+      mfmtw::feral::InstallCrossModLimitGuards();
+      mfmtw::feral::InstallBattleAllianceSafetyHooks();
+      mfmtw::feral::InstallBattleTerrainGuardHooks();
     }
     return;
   }

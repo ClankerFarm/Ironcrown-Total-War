@@ -19,8 +19,6 @@ void* FindFactionByNameOrPlayer(const std::string& faction_name, char* err_out, 
 void* LookupPlayerFaction();
 void SyncGarrisonCardLock(void* card);
 std::string HandleGarrisonInfo(const std::string& settlement_name);
-void SetUnlimitedMovementFaction(void* faction);
-void* GetUnlimitedMovementFaction();
 // Treasury sanity guard (hooks_limits.cpp): while > 0, the extender's own deliberate
 // treasury changes (console add_money/set_money) bypass the per-transaction cap.
 extern thread_local int g_treasury_guard_bypass;
@@ -89,5 +87,12 @@ void TriggerBattleSpeedStep(bool accel, bool fine_step);
 
 // Current battlefield ground point under the mouse cursor (hooks_input_battle.cpp).
 bool GetBattleCursorGroundPos(float out_xyz[3]);
+// The open BATTLE_MENU, or nullptr outside battle (hooks_input_battle.cpp).
+void* ActiveBattleMenu();
+
+// Console command tdebug (hooks_tdebug.cpp). arg: "on", "off" or "" to switch. Returns the reply.
+std::string SetTdebug(const std::string& arg);
+void TickTdebug();               // once per frame on the game's main thread
+std::string TdebugPanelText();   // what the panel would show now
 
 }  // namespace mfmtw::feral
