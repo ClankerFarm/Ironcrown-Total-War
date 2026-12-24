@@ -1692,6 +1692,7 @@ uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
   RefreshCameraAndCutsceneFlags();
   TickFrameLimiter();
   TickFpsOverlay();
+  TickTdebug();
   if (!ks) return res;
 
   const auto& cfg = mfmtw::qol::GetConfig();
@@ -2132,6 +2133,8 @@ bool IsBattleMenuReadyForDrag() {
          g_battle_cursor_on_field.load(std::memory_order_relaxed);
 }
 
+void* ActiveBattleMenu() { return g_active_battle_menu.load(std::memory_order_relaxed); }
+
 bool GetBattleCursorGroundPos(float out_xyz[3]) {
   if (!out_xyz) return false;
   void* menu = g_active_battle_menu.load(std::memory_order_relaxed);
@@ -2159,7 +2162,8 @@ HookStats InstallInputBattleHooks() {
 
   if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.session_timer ||
       cfg.fps_limit > 0 || cfg.clear_formation_markers || cfg.unlimited_men ||
-      cfg.no_event_cutscenes || cfg.battle_ai_control || cfg.diagnostic_log) {
+      cfg.no_event_cutscenes || cfg.battle_ai_control || cfg.diagnostic_log ||
+      cfg.expanded_console) {
     static constexpr uint8_t kPreGetKeyboardState[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,
@@ -2232,7 +2236,8 @@ HookStats InstallInputBattleHooks() {
 
   if (cfg.reshape_groups) record(InstallGroupDragPatches());
 
-  if (cfg.cmd_drag || cfg.m2ex_mode || cfg.hide_battle_hud || cfg.tactical_zoom || cfg.battle_ai_control) {
+  if (cfg.cmd_drag || cfg.m2ex_mode || cfg.hide_battle_hud || cfg.tactical_zoom ||
+      cfg.battle_ai_control || cfg.expanded_console) {
     record(PatchVtableSlot(addr::kVtBattleMenuDtor0Slot, addr::kFnBattleMenuDtor0Expected,
                            reinterpret_cast<void*>(&HookedBattleMenuDtor0),
                            reinterpret_cast<void**>(&g_orig_battle_menu_dtor0),

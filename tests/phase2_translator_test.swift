@@ -1791,5 +1791,48 @@ struct Phase2TranslatorTests {
 
         let stagedMovies = try String(contentsOf: res.stageDir.appendingPathComponent("data/descr_movies_tracks.xml"), encoding: .utf8)
         expect(stagedMovies.contains("</root>"), "missing </root> in descr_movies_tracks.xml must be repaired")
+
+        // Verify data/descr_pathfinding.db is never symlinked into the source mod:
+        // copied locally when no pathfinding override is supplied, and omitted when overridden.
+        let pfDbSrc = modDir.appendingPathComponent("data/descr_pathfinding.db")
+        try Data([0x28, 0x00, 0x00, 0x00]).write(to: pfDbSrc, options: .atomic)
+        let pfOverrideURL = aiDir.appendingPathComponent("descr_pathfinding_improved.txt")
+        try "version_info { 35 }\n".write(to: pfOverrideURL, atomically: true, encoding: .utf8)
+
+        let resNoPfOverride = try FeralModStager.stageMod(
+            modDir: modDir,
+            cfgFileName: "CustomAIMod.cfg",
+            updateDir: nil,
+            stageKey: "CustomAIMod_pf_copy",
+            saveSlotKey: "CustomAIMod_pf_copy",
+            skipIntroMovies: true,
+            unlimitedReinforcements: false,
+            campaignAIXML: nil,
+            formationsAITxt: nil,
+            pathfindingTxt: nil,
+            stagedModsRoot: stagedRoot,
+            savesRoot: savesRoot
+        )
+        let stagedPfDbCopy = resNoPfOverride.stageDir.appendingPathComponent("data/descr_pathfinding.db")
+        expect(fm.fileExists(atPath: stagedPfDbCopy.path), "descr_pathfinding.db must exist when not overridden")
+        let pfAttrs = try fm.attributesOfItem(atPath: stagedPfDbCopy.path)
+        expect((pfAttrs[.type] as? FileAttributeType) != .typeSymbolicLink, "descr_pathfinding.db must be a regular copy, never a symlink")
+
+        let resWithPfOverride = try FeralModStager.stageMod(
+            modDir: modDir,
+            cfgFileName: "CustomAIMod.cfg",
+            updateDir: nil,
+            stageKey: "CustomAIMod_pf_omit",
+            saveSlotKey: "CustomAIMod_pf_omit",
+            skipIntroMovies: true,
+            unlimitedReinforcements: false,
+            campaignAIXML: nil,
+            formationsAITxt: nil,
+            pathfindingTxt: pfOverrideURL,
+            stagedModsRoot: stagedRoot,
+            savesRoot: savesRoot
+        )
+        let stagedPfDbOmit = resWithPfOverride.stageDir.appendingPathComponent("data/descr_pathfinding.db")
+        expect(!fm.fileExists(atPath: stagedPfDbOmit.path), "stale descr_pathfinding.db must be omitted when descr_pathfinding.txt is overridden")
     }
 }

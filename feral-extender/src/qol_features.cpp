@@ -46,11 +46,13 @@ bool ParseInt64(const std::string& s, int64_t* out) {
 }
 
 std::vector<std::string> TokenizeCommand(const std::string& line) {
+  // Commas separate arguments too, as in the stock console (add_money england, 2000).
+  auto is_sep = [](char c) { return c == ',' || std::isspace(static_cast<unsigned char>(c)); };
   std::vector<std::string> tokens;
   size_t i = 0;
   const size_t n = line.size();
   while (i < n) {
-    while (i < n && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+    while (i < n && is_sep(line[i])) ++i;
     if (i >= n) break;
     if (line[i] == '"' || line[i] == '\'') {
       char quote = line[i++];
@@ -60,7 +62,7 @@ std::vector<std::string> TokenizeCommand(const std::string& line) {
       if (i < n && line[i] == quote) ++i;
     } else {
       size_t start = i;
-      while (i < n && !std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+      while (i < n && !is_sep(line[i])) ++i;
       tokens.push_back(line.substr(start, i - start));
     }
   }
@@ -794,15 +796,32 @@ ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline) {
   if (cmd == "reveal_map") return forward("toggle_fow");
   if (cmd == "master_spies") return forward("toggle_perfect_spy");
   if (cmd == "fast_ai") {
-    const std::string mult = toks.size() > 1 ? toks[1] : "64";
-    return forward("ai_turn_speed " + mult);
+    // The game keeps the speed in a signed byte: 128 and up would turn negative.
+    int64_t mult = 64;
+    if (toks.size() > 2 || (toks.size() == 2 && !ParseInt64(toks[1], &mult)) || mult < 1 ||
+        mult > 127) {
+      out.kind = K::ForwardVanilla;
+      out.error = "err: usage: fast_ai [1..127] (default 64)";
+      return out;
+    }
+    return forward("ai_turn_speed " + std::to_string(mult));
+  }
+  if (cmd == "tdebug") {
+    out.kind = K::Tdebug;
+    out.target = toks.size() > 1 ? ToLower(toks[1]) : "";
+    out.valid = toks.size() == 1 ||
+                (toks.size() == 2 && (out.target == "on" || out.target == "off"));
+    if (!out.valid) out.error = "err: usage: tdebug [on|off]";
+    return out;
   }
   if (cmd == "yesman") {
     out.kind = K::Yesman;
     const std::string arg = toks.size() > 1 ? ToLower(toks[1]) : "on";
     const bool off = arg == "off" || arg == "0" || arg == "false" || arg == "no";
+    const bool on = arg == "on" || arg == "1" || arg == "true" || arg == "yes";
     out.vanilla = off ? "force_diplomacy off" : "force_diplomacy accept";
-    out.valid = true;
+    out.valid = toks.size() <= 2 && (on || off);
+    if (!out.valid) out.error = "err: usage: yesman [on|off]";
     return out;
   }
   if (const char* stance = StanceForCommand(cmd)) {
@@ -832,7 +851,8 @@ const std::vector<std::string>& ExtraHelpLines() {
       "Diplomacy: force_ally | force_peace | force_war <faction> [other]",
       "Diplomacy: ally_all | peace_all | war_all [faction] | yesman [on|off]",
       "Conquest: annex <settlement> (it becomes yours)",
-      "World: reveal_map | master_spies | fast_ai [x] | list_factions",
+      "World: reveal_map | master_spies | fast_ai [1..127] | list_factions",
+      "Inspect: tdebug [on|off] (ids, owner, models and meshes under the mouse)",
       "Garrisons: garrison_info <sett> (its free garrison: units now / planned)",
       "Names with spaces: use quotes. Up / Down: earlier commands (the game's own history).",
   };

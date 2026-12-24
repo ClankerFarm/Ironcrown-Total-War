@@ -620,12 +620,31 @@ void TestConsoleParser() {
     p = ParseExtraConsoleCommand("reveal_map");
     assert(p.kind == K::ForwardVanilla && p.vanilla == "toggle_fow");
     p = ParseExtraConsoleCommand("fast_ai");
-    assert(p.vanilla == "ai_turn_speed 64");
+    assert(p.valid && p.vanilla == "ai_turn_speed 64");
+    assert(ParseExtraConsoleCommand("fast_ai 127").vanilla == "ai_turn_speed 127");
+    // The game stores the speed in a signed byte.
+    for (const char* bad : {"fast_ai 128", "fast_ai 0", "fast_ai -3", "fast_ai quick", "fast_ai 2 3"})
+      assert(!ParseExtraConsoleCommand(bad).valid);
+    assert(!ParseExtraConsoleCommand("yesman perhaps").valid);
+  }
+  {
+    auto p = ParseExtraConsoleCommand("tdebug");
+    assert(p.kind == K::Tdebug && p.valid && p.target.empty());
+    p = ParseExtraConsoleCommand("TDEBUG Off");
+    assert(p.kind == K::Tdebug && p.valid && p.target == "off");
+    assert(!ParseExtraConsoleCommand("tdebug maybe").valid);
+  }
+  {
+    // Commas separate arguments like in the stock console and in campaign scripts.
+    auto p = ParseExtraConsoleCommand("force_ally england,spain");
+    assert(p.valid && p.target == "england" && p.target2 == "spain");
+    p = ParseExtraConsoleCommand("add_money hre, -5000");
+    assert(p.valid && p.target == "hre" && p.amount == -5000);
   }
   // Every help line fits the console comfortably.
   size_t total = 0;
   for (const auto& l : ExtraHelpLines()) total += l.size() + 1;
-  assert(total < 1500);
+  assert(total < 1600);
 }
 
 void TestFactionsAndHistory() {

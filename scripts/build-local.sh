@@ -82,6 +82,8 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/hooks_feralex_campaign.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_feralex_caps.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_feralex_console.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_tdebug.cpp" \
+  "$REPO_ROOT/feral-extender/src/tdebug_data.cpp" \
   "$REPO_ROOT/feral-extender/src/feralex_config.cpp" \
   "$REPO_ROOT/feral-extender/src/qol_features.cpp" \
   "$REPO_ROOT/feral-extender/src/garrison.cpp" \

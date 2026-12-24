@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "engine_safety_helpers.h"
+#include "feral_addresses.h"
 #include "unit_group_relocs.h"
 
 // Overflows in the stock engine that do not depend on a mod exceeding the faction, region or unit
@@ -481,6 +483,300 @@ void ApplyFormationSafetyPatches(HookStats* stats) {
                        "Formation_apply"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// 7. Engine-wide mod asset path resolution for bare "data/..." opens:
+// Many engine loaders (including projectile rigid models in descr_projectile.txt via 0x1000b49f0
+// and other .cas / FileReader callers) pass raw "data/..." paths straight to CasRead::Open
+// (0x1019ce7e0) or FileReader::Open (0x101a0abe0) without calling ResolveDataPath (0x1000fba10).
+// On Windows some mods worked around this with .bat scripts that copy mod files into the base
+// game's data/ directory. Resolve them cleanly inside the active mod folder instead:
+//  - CasRead::Open (0x1019ce7e0): mod-first for "data/..." so mod .cas models load & override.
+//  - FileReader::Open (0x101a0abe0): fallback-to-mod when opening "data/..." fails in base Data.
+// ---------------------------------------------------------------------------------------------
+using CasReadOpenFn = uint8_t (*)(void* cas_obj, const char* path, uint32_t flags);
+using FileReaderOpenFn = uint8_t (*)(void* reader, const char* path);
+
+CasReadOpenFn g_orig_cas_read_open = nullptr;
+FileReaderOpenFn g_orig_file_reader_open = nullptr;
+thread_local const char* g_cas_fallback_path = nullptr;
+
+struct ScopedCasFallbackPath {
+  const char* prev;
+  explicit ScopedCasFallbackPath(const char* path) : prev(g_cas_fallback_path) {
+    g_cas_fallback_path = path;
+  }
+  ~ScopedCasFallbackPath() { g_cas_fallback_path = prev; }
+};
+
+std::mutex g_safety_log_mu;
+std::unordered_set<std::string> g_safety_logged;
+
+bool ShouldLogSafetyOnce(const std::string& key, size_t cap = 64u) {
+  std::lock_guard<std::mutex> lock(g_safety_log_mu);
+  if (g_safety_logged.size() >= cap) return false;
+  return g_safety_logged.insert(key).second;
+}
+
+std::string ReadGameLibcxxStringSafety(uint64_t unslid_va) {
+  const auto* raw = reinterpret_cast<const uint8_t*>(GameAddr(unslid_va));
+  if (!raw) return {};
+  if ((raw[0] & 1u) == 0u) {
+    const size_t len = std::min<size_t>(raw[0] >> 1, 22u);
+    return std::string(reinterpret_cast<const char*>(raw + 1), len);
+  }
+  const uint64_t len = *reinterpret_cast<const uint64_t*>(raw + 8);
+  const char* ptr = *reinterpret_cast<const char* const*>(raw + 16);
+  if (!ptr || len == 0u) return {};
+  return std::string(ptr, std::min<size_t>(static_cast<size_t>(len), 512u));
+}
+
+bool TryBuildActiveModDataPath(const char* path, std::string* out) {
+  if (!path || !out) return false;
+  const auto* has_mod = GamePtr<uint8_t>(addr::kHasModFlag);
+  if (!has_mod || *has_mod == 0u) return false;
+  const std::string mod_dir = ReadGameLibcxxStringSafety(addr::kFeaturesModStr);
+  return safety::BuildModPrefixedDataPath(mod_dir, path, out);
+}
+
+uint8_t HookedCasReadOpen(void* cas_obj, const char* path, uint32_t flags) {
+  if (!g_orig_cas_read_open) return 0u;
+
+  std::string mod_path;
+  if (TryBuildActiveModDataPath(path, &mod_path)) {
+    const uint8_t ok = g_orig_cas_read_open(cas_obj, mod_path.c_str(), flags);
+    if (ok != 0u) {
+      if (ShouldLogSafetyOnce(std::string("cas-mod:") + mod_path, 24u)) {
+        std::fprintf(stderr, "[ironcrown-feral][safety] resolved mod .cas '%s' -> '%s'\n", path,
+                     mod_path.c_str());
+      }
+      return ok;
+    }
+    // Mod did not provide this .cas; fall back to vanilla without re-checking the exact
+    // same .cas path in FileReader::Open (while still allowing nested material textures to
+    // fall back to the mod, and remaining exception-safe if CasRead::Open throws).
+    ScopedCasFallbackPath guard(path);
+    return g_orig_cas_read_open(cas_obj, path, flags);
+  }
+
+  return g_orig_cas_read_open(cas_obj, path, flags);
+}
+
+uint8_t HookedFileReaderOpen(void* reader, const char* path) {
+  if (!g_orig_file_reader_open) return 0u;
+  const uint8_t ok = g_orig_file_reader_open(reader, path);
+  if (ok != 0u) return ok;
+  if (path && g_cas_fallback_path &&
+      (path == g_cas_fallback_path || std::strcmp(path, g_cas_fallback_path) == 0)) {
+    return 0u;
+  }
+
+  std::string mod_path;
+  if (TryBuildActiveModDataPath(path, &mod_path)) {
+    const uint8_t mod_ok = g_orig_file_reader_open(reader, mod_path.c_str());
+    if (mod_ok != 0u) {
+      if (ShouldLogSafetyOnce(std::string("file-mod:") + mod_path, 24u)) {
+        std::fprintf(stderr, "[ironcrown-feral][safety] resolved mod data file '%s' -> '%s'\n",
+                     path, mod_path.c_str());
+      }
+      return mod_ok;
+    }
+  }
+  return 0u;
+}
+
+void ApplyModDataPathResolutionPatches(HookStats* stats) {
+  Recorder record{stats};
+
+  static constexpr uint8_t kPreCasReadOpen[20] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+      0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};
+  record(InstallDetour(0x1019ce7e0ULL, 20, kPreCasReadOpen, sizeof(kPreCasReadOpen),
+                       reinterpret_cast<void*>(&HookedCasReadOpen),
+                       reinterpret_cast<void**>(&g_orig_cas_read_open), "CasRead_open_mod_path"));
+
+  static constexpr uint8_t kPreFileReaderOpen[19] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48,
+      0x83, 0xec, 0x28, 0x48, 0x89, 0xf2, 0x48, 0x89, 0xfb};
+  record(InstallDetour(0x101a0abe0ULL, 19, kPreFileReaderOpen, sizeof(kPreFileReaderOpen),
+                       reinterpret_cast<void*>(&HookedFileReaderOpen),
+                       reinterpret_cast<void**>(&g_orig_file_reader_open),
+                       "FileReader_open_mod_fallback"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. Projectile model loader, rigid-model LOD selection, and rigid-model renderer null guards:
+//  - PROJECTILE_DB::LoadModels (0x10063c3e0) marked each projectile loaded (+0x508 = 1) BEFORE
+//    calling LodSet::Load (0x1000b49f0), and aborted the entire loop on the first failed model.
+//    That left the failed entry marked loaded with nullptr LODs and skipped all later projectiles.
+//  - LodSet::SelectLOD (0x1000b4950) underflows count-1 (0xffffffff) when count==0 in low/med
+//    detail and returns nullptr when a LOD slot failed to load.
+//  - RigidModelRenderer::Add1 (0x1007a6180, 36 callers), Add2 (0x1007a6610, 11 callers), and
+//    AddSub (0x1007a6470) dereference model+0x174/+0x1b0 without checking model != nullptr.
+// ---------------------------------------------------------------------------------------------
+using RigidRendererAdd1Fn = void (*)(void* renderer, void* model, const void* matrix);
+using RigidRendererAdd2Fn = void (*)(void* renderer, void* model, const void* matrix,
+                                     uint32_t pass_idx);
+using RigidRendererAddSubFn = void (*)(void* renderer, void* model, const void* matrix);
+using LodSetLoadFn = uint8_t (*)(void* lod_set);
+using ProjectileSpriteTexFn = uint32_t (*)(void* tex_mgr, void* name_ptr, uint32_t a3, uint32_t a4);
+
+RigidRendererAdd1Fn g_orig_rigid_renderer_add1 = nullptr;
+RigidRendererAdd2Fn g_orig_rigid_renderer_add2 = nullptr;
+RigidRendererAddSubFn g_orig_rigid_renderer_add_sub = nullptr;
+
+uint8_t HookedProjectileDbLoadModels(void* db_raw) {
+  if (!db_raw) return 0u;
+  auto* db = static_cast<uint8_t*>(db_raw);
+  uint32_t count = *reinterpret_cast<const uint32_t*>(db + 0xc1cu);
+  if (count == 0u) return 1u;
+
+  auto* entry = *reinterpret_cast<uint8_t* const*>(db + 0xc00u);
+  if (!entry) return 1u;
+  auto* next_chunk = *reinterpret_cast<uint8_t* const*>(db + 0xc08u);
+  uint8_t* end = entry + static_cast<size_t>(count) * 0x510u;
+
+  auto load_lod_set = GameFn<LodSetLoadFn>(0x1000b49f0ULL);
+  auto load_sprite_tex = GameFn<ProjectileSpriteTexFn>(0x100125a20ULL);
+  void* tex_mgr = GamePtr<void>(0x103a09680ULL);
+
+  for (;;) {
+    if (entry[0] != 0u) {
+      if (entry[0x1f1u] != 0u) {
+        const uint8_t has_fiery = entry[0x1f2u];
+        auto* primary_set = reinterpret_cast<safety::RigidLodSet*>(entry + 0x218u);
+        auto* fiery_set = reinterpret_cast<safety::RigidLodSet*>(entry + 0x410u);
+
+        const uint8_t ok1 = load_lod_set(primary_set);
+        uint8_t ok2 = 1u;
+        if (has_fiery != 0u) {
+          ok2 = load_lod_set(fiery_set);
+        }
+
+        const bool any_loaded =
+            safety::HasAnyLoadedRigidLod(primary_set) ||
+            (has_fiery != 0u && safety::HasAnyLoadedRigidLod(fiery_set));
+        entry[0x508u] = any_loaded ? 1u : 0u;
+
+        if (ok1 == 0u || ok2 == 0u) {
+          const char* raw_name = reinterpret_cast<const char*>(entry);
+          const std::string proj_name(raw_name, ::strnlen(raw_name, 64u));
+          if (ShouldLogSafetyOnce(std::string("proj-model:") + proj_name, 32u)) {
+            std::fprintf(
+                stderr,
+                "[ironcrown-feral][safety] projectile '%s' failed to load rigid model "
+                "(primary=%u fiery=%u loaded=%u); continuing\n",
+                proj_name.c_str(), static_cast<unsigned>(ok1), static_cast<unsigned>(ok2),
+                static_cast<unsigned>(entry[0x508u]));
+          }
+        }
+      } else {
+        entry[0x508u] = 1u;
+        if (entry[0x1f0u] == 0u) {
+          void* sprite_name = *reinterpret_cast<void* const*>(entry + 0x1f8u);
+          *reinterpret_cast<uint32_t*>(entry + 0x208u) =
+              load_sprite_tex(tex_mgr, sprite_name, 0u, 2u);
+        }
+      }
+    }
+
+    entry += 0x510u;
+    if (entry == end) {
+      if (!next_chunk) break;
+      count = *reinterpret_cast<const uint32_t*>(next_chunk + 0x1cu);
+      if (count == 0u) break;
+      entry = *reinterpret_cast<uint8_t* const*>(next_chunk + 0x0u);
+      next_chunk = *reinterpret_cast<uint8_t* const*>(next_chunk + 0x8u);
+      end = entry + static_cast<size_t>(count) * 0x510u;
+      if (!entry) break;
+    }
+  }
+  return 1u;
+}
+
+void* HookedSelectRigidLod(const safety::RigidLodSet* set, float dist_sq) {
+  const auto* detail_ptr = GamePtr<uint32_t>(0x101faefa4ULL);
+  const uint32_t detail = detail_ptr ? *detail_ptr : 5u;
+  return safety::SelectRigidLodSafe(set, dist_sq, detail);
+}
+
+void HookedRigidRendererAdd1(void* renderer, void* model, const void* matrix) {
+  if (!renderer || !model || !matrix || !g_orig_rigid_renderer_add1) {
+    if (ShouldLogSafetyOnce("rigid-add1:null")) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::Add1\n");
+    }
+    return;
+  }
+  g_orig_rigid_renderer_add1(renderer, model, matrix);
+}
+
+void HookedRigidRendererAdd2(void* renderer, void* model, const void* matrix, uint32_t pass_idx) {
+  if (!renderer || !model || !matrix || !g_orig_rigid_renderer_add2) {
+    if (ShouldLogSafetyOnce("rigid-add2:null")) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::Add2\n");
+    }
+    return;
+  }
+  g_orig_rigid_renderer_add2(renderer, model, matrix, pass_idx);
+}
+
+void HookedRigidRendererAddSub(void* renderer, void* model, const void* matrix) {
+  // Note: stock 0x1007a6470 never reads rdi (renderer) — its callers (Add1/Add2) leave
+  // unrelated values (including 0 when pass_idx==0 or mesh_count==0) in rdi. Only guard
+  // model and matrix, and forward rdi untouched.
+  if (!model || !matrix || !g_orig_rigid_renderer_add_sub) {
+    if (ShouldLogSafetyOnce("rigid-addsub:null")) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::AddSub\n");
+    }
+    return;
+  }
+  g_orig_rigid_renderer_add_sub(renderer, model, matrix);
+}
+
+void ApplyRigidModelSafetyPatches(HookStats* stats) {
+  Recorder record{stats};
+
+  static constexpr uint8_t kPreProjLoadModels[20] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+      0x41, 0x54, 0x53, 0x50, 0x8b, 0x87, 0x1c, 0x0c, 0x00, 0x00};
+  record(InstallDetour(0x10063c3e0ULL, 20, kPreProjLoadModels, sizeof(kPreProjLoadModels),
+                       reinterpret_cast<void*>(&HookedProjectileDbLoadModels), nullptr,
+                       "ProjectileDb_load_models"));
+
+  static constexpr uint8_t kPreSelectRigidLod[15] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x05, 0x49,
+      0xa6, 0xef, 0x01, 0x8b, 0x08, 0x31, 0xc0};
+  record(InstallDetour(0x1000b4950ULL, 15, kPreSelectRigidLod, sizeof(kPreSelectRigidLod),
+                       reinterpret_cast<void*>(&HookedSelectRigidLod), nullptr,
+                       "RigidLodSet_select_lod"));
+
+  static constexpr uint8_t kPreRigidRendererAdd1[21] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x53,
+      0x48, 0x83, 0xec, 0x50, 0x48, 0x89, 0xd3, 0x49, 0x89, 0xf6};
+  record(InstallDetour(0x1007a6180ULL, 21, kPreRigidRendererAdd1, sizeof(kPreRigidRendererAdd1),
+                       reinterpret_cast<void*>(&HookedRigidRendererAdd1),
+                       reinterpret_cast<void**>(&g_orig_rigid_renderer_add1),
+                       "RigidModelRenderer_add1"));
+
+  static constexpr uint8_t kPreRigidRendererAdd2[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x58};
+  record(InstallDetour(0x1007a6610ULL, 17, kPreRigidRendererAdd2, sizeof(kPreRigidRendererAdd2),
+                       reinterpret_cast<void*>(&HookedRigidRendererAdd2),
+                       reinterpret_cast<void**>(&g_orig_rigid_renderer_add2),
+                       "RigidModelRenderer_add2"));
+
+  static constexpr uint8_t kPreRigidRendererAddSub[20] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x53, 0x48,
+      0x83, 0xec, 0x28, 0x83, 0xbe, 0xb0, 0x01, 0x00, 0x00, 0x00};
+  record(InstallDetour(0x1007a6470ULL, 20, kPreRigidRendererAddSub, sizeof(kPreRigidRendererAddSub),
+                       reinterpret_cast<void*>(&HookedRigidRendererAddSub),
+                       reinterpret_cast<void**>(&g_orig_rigid_renderer_add_sub),
+                       "RigidModelRenderer_add_sub"));
+}
+
 // Checks every site of a group before writing any of them: a half-moved table would be worse than
 // the stock one.
 template <typename Apply>
@@ -531,6 +827,8 @@ HookStats InstallEngineSafetyHooks() {
   ApplyAllOrNothing(&stats, "sound event pack counts", ApplySoundPackPatches);
   ApplyAllOrNothing(&stats, "campaign intro samples", ApplyIntroSoundPatches);
   ApplyAllOrNothing(&stats, "formation template lookup guards", ApplyFormationSafetyPatches);
+  ApplyAllOrNothing(&stats, "mod data path resolution", ApplyModDataPathResolutionPatches);
+  ApplyAllOrNothing(&stats, "rigid model & projectile safety guards", ApplyRigidModelSafetyPatches);
 
   std::fprintf(stderr, "[ironcrown-feral][safety] engine overflow fixes: installed=%d failed=%d\n",
                stats.installed, stats.failed);

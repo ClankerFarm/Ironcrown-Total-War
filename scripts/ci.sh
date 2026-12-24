@@ -75,6 +75,21 @@ echo "== Granny legacy anim -> GR2 converter unit test"
   -o "$out/granny_anim_convert_test"
 "$out/granny_anim_convert_test"
 
+echo "== tdebug text file readers unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/tdebug_data.cpp \
+  feral-extender/tests/tdebug_data_test.cpp \
+  -o "$out/tdebug_data_test"
+"$out/tdebug_data_test"
+
+echo "== Engine safety helpers unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/engine_safety_test.cpp \
+  -o "$out/engine_safety_test"
+"$out/engine_safety_test"
+
 echo "== Late-faction storage unit test"
 "${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
   -I feral-extender/src \
@@ -148,6 +163,8 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/hooks_feralex_campaign.cpp \
   feral-extender/src/hooks_feralex_caps.cpp \
   feral-extender/src/hooks_feralex_console.cpp \
+  feral-extender/src/hooks_tdebug.cpp \
+  feral-extender/src/tdebug_data.cpp \
   feral-extender/src/feralex_config.cpp \
   feral-extender/src/qol_features.cpp \
   feral-extender/src/garrison.cpp \
@@ -159,6 +176,16 @@ echo "   $dylib_arch"
   echo "Expected x86_64 dylib architecture, got: $dylib_arch" >&2
   exit 1
 }
+
+echo "== Console commands through the real game code (skipped without an installed game)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O1 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/console_game_test.cpp \
+  "$out/libironcrown_feral.dylib" -Wl,-rpath,"$out" \
+  -o "$out/console_game_test"
+game="${IRONCROWN_FERAL_BINARY:-../Medieval II Total War/Medieval II Total War.app/Contents/MacOS/Medieval II Total War}"
+"$out/console_game_test" "$game" 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" many-factions 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 
 if command -v swiftc >/dev/null 2>&1; then
   echo "== Swift Phase 2 translator & preferences unit test"

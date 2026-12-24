@@ -350,8 +350,9 @@ enum FeralModStager {
     // 19: preserve ¬/# comment lines after {key} in data/text/*.txt so single-space *_desc_short keys are not dropped.
     // 20: stage compatible v0x7c source map.rwm as regular copies; drop dimension-mismatched base map_<faction>.tga when overlay supplies map_FE.tga.
     // 21: merge mod-unique formations into descr_formations_ai.txt override, mod-unique <faction_ai_label> blocks into descr_campaign_ai_db.xml override, and repair missing </root> in descr_movies_tracks.xml.
-    private static let schemaVersion = 21
-    private static let tsardomsStageSchemaVersion = 21
+    // 22: never symlink data/descr_pathfinding.db into the source mod (omit when descr_pathfinding.txt is overridden; copy locally otherwise) so Feral cannot write back into original mods.
+    private static let schemaVersion = 22
+    private static let tsardomsStageSchemaVersion = 22
 
     private struct StageFingerprint: Codable, Equatable {
         let schemaVersion: Int
@@ -950,6 +951,8 @@ enum FeralModStager {
                 ("sprites", ["data", "unit_sprites"]),
                 ("extraSprites", ["data", "unit_sprites", "UPadds"]),
                 ("geodb", ["data", "descr_geography_new.db"]),
+                ("pfdb", ["data", "descr_pathfinding.db"]),
+                ("pftxt", ["data", "descr_pathfinding.txt"]),
                 ("formations_ai", ["data", "descr_formations_ai.txt"]),
                 ("campaign_ai", ["data", "descr_campaign_ai_db.xml"]),
                 ("movies_tracks", ["data", "descr_movies_tracks.xml"]),
@@ -1359,6 +1362,17 @@ enum FeralModStager {
                 }
             } else if !isDir && relPath == "data" && key == "descr_geography_new.db",
                       try stageGeographyDbIfNeeded(sourceURL: winner, destURL: destItem) {
+                continue
+            } else if !isDir && relPath == "data" && key == "descr_pathfinding.db" {
+                // Feral recompiles and writes back into descr_pathfinding.db when descr_pathfinding.txt
+                // changes. Never symlink it into the source mod: omit it when Ironcrown supplies an
+                // overriding descr_pathfinding.txt, or copy it locally otherwise (ignoring broken links).
+                if aiOverrideNames["descr_pathfinding.txt"] == nil {
+                    let resolved = winner.resolvingSymlinksInPath()
+                    if (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                        try copyOrCloneFile(from: resolved, to: destItem)
+                    }
+                }
                 continue
             } else if !isDir && inMapTgaDir && baseMapTgaNames.contains(key),
                       try stageBaseMapTgaIfNeeded(sourceURL: winner, destURL: destItem) {

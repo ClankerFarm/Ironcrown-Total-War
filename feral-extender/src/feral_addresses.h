@@ -266,8 +266,20 @@ inline constexpr uint64_t kFnSetPopulation = 0x100473090ULL;
 inline constexpr uint64_t kFnRefreshSettlementUiRq = 0x100796470ULL;
 inline constexpr uint64_t kFnRefreshSettlementUiCq = 0x1007964a0ULL;
 
+inline constexpr uint64_t kFogOfWarOn = 0x101faef6aULL;      // u8, flipped by toggle_fow
+inline constexpr uint64_t kPerfectSpyOn = 0x103a86258ULL;    // u8, flipped by toggle_perfect_spy
 inline constexpr uint64_t kFnDevconExecuteCommand = 0x1004c2240ULL;   // 17B clean
 inline constexpr uint64_t kFnLookupFactionIdx = 0x100835c10ULL;
+// tdebug: class tables of what can stand on a campaign tile (tile +0 = first object, object +8 =
+// next), and the engine's own text helpers used by show_cursorstat and list_characters.
+inline constexpr uint64_t kVtSettlement = 0x101e6c8e8ULL;
+inline constexpr uint64_t kVtCharacter = 0x101e95348ULL;
+inline constexpr uint64_t kVtFort = 0x101eba670ULL;
+inline constexpr uint64_t kFnUiStringToAscii = 0x100242620ULL;       // const char* (UISTRING*), static buffer
+inline constexpr uint64_t kFnCharacterTypeName = 0x100835090ULL;     // const char* (u32 type 0..13)
+inline constexpr uint64_t kFnBattleBuildingRefValid = 0x10070de40ULL;
+inline constexpr uint64_t kFnBattleBuildingRefGet = 0x10070de30ULL;
+
 inline constexpr uint64_t kFnGetPlayerFactionIdx = 0x100687130ULL;
 inline constexpr uint64_t kFnGetPlayerFaction = 0x100687100ULL;
 inline constexpr uint64_t kFnGetFactionByIdx = 0x100be74d0ULL;

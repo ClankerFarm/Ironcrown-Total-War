@@ -34,11 +34,13 @@ std::string ToLowerAscii(std::string s) {
   return s;
 }
 
+// Spaces and commas both separate arguments, as in the stock console (go_to_pos 10,20).
 std::vector<std::string> Tokenize(const std::string& line) {
+  auto is_sep = [](char c) { return c == ',' || std::isspace(static_cast<unsigned char>(c)); };
   std::vector<std::string> out;
   size_t i = 0;
   while (i < line.size()) {
-    while (i < line.size() && std::isspace(static_cast<unsigned char>(line[i]))) ++i;
+    while (i < line.size() && is_sep(line[i])) ++i;
     if (i >= line.size()) break;
     if (line[i] == '"') {
       ++i;
@@ -48,7 +50,7 @@ std::vector<std::string> Tokenize(const std::string& line) {
       out.push_back(std::move(tok));
     } else {
       std::string tok;
-      while (i < line.size() && !std::isspace(static_cast<unsigned char>(line[i]))) {
+      while (i < line.size() && !is_sep(line[i])) {
         tok.push_back(line[i++]);
       }
       out.push_back(std::move(tok));
