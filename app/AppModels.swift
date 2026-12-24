@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.5"
+    static let defaultVersion = "0.4.6"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -706,6 +706,8 @@ struct LauncherSettings: Codable, Equatable {
     var alwaysAllowDeployment: Bool = false
     var tacticalZoom: Bool = false
     var freeBattleCamera: Bool = false
+    var freeLook: Bool = false
+    var fixedCameraAngle: Bool = false
     var hideBattleHud: Bool = false
     var battleAiControl: Bool = false
     var unlimitedReinforcements: Bool = false
@@ -763,6 +765,8 @@ struct LauncherSettings: Codable, Equatable {
         alwaysAllowDeployment = try c.decodeIfPresent(Bool.self, forKey: .alwaysAllowDeployment) ?? false
         tacticalZoom = try c.decodeIfPresent(Bool.self, forKey: .tacticalZoom) ?? false
         freeBattleCamera = try c.decodeIfPresent(Bool.self, forKey: .freeBattleCamera) ?? false
+        freeLook = try c.decodeIfPresent(Bool.self, forKey: .freeLook) ?? false
+        fixedCameraAngle = try c.decodeIfPresent(Bool.self, forKey: .fixedCameraAngle) ?? false
         hideBattleHud = try c.decodeIfPresent(Bool.self, forKey: .hideBattleHud) ?? false
         battleAiControl = try c.decodeIfPresent(Bool.self, forKey: .battleAiControl) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
@@ -824,6 +828,8 @@ struct LauncherSettings: Codable, Equatable {
                 alwaysAllowDeployment = false
                 tacticalZoom = false
                 freeBattleCamera = false
+                freeLook = false
+                fixedCameraAngle = false
                 hideBattleHud = false
                 battleAiControl = false
                 unlimitedReinforcements = false
@@ -879,6 +885,8 @@ struct LauncherSettings: Codable, Equatable {
             alwaysAllowDeployment: alwaysAllowDeployment,
             tacticalZoom: tacticalZoom,
             freeBattleCamera: freeBattleCamera,
+            freeLook: freeLook,
+            fixedCameraAngle: fixedCameraAngle,
             hideBattleHud: hideBattleHud,
             battleAiControl: battleAiControl,
             unlimitedReinforcements: unlimitedReinforcements,
@@ -957,6 +965,31 @@ enum ModDiscovery {
         return nil
     }
 
+    private static func isBackupOrCopyConfig(_ fileName: String) -> Bool {
+        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let suffixes = [" - copy", "_copy", " copy", "-copy", " - backup", "_backup", " backup", "-backup", " - old", "_old", " old", ".bak", "_bak", " - bak", " (copy)"]
+        if suffixes.contains(where: { stem.hasSuffix($0) }) { return true }
+        if stem.contains(" - copy") || stem.contains("backup") { return true }
+        return false
+    }
+
+    private static func eopDeclaredCfgFile(in modDir: String) -> String? {
+        let uiCfgURL = URL(fileURLWithPath: modDir)
+            .appendingPathComponent("eopData", isDirectory: true)
+            .appendingPathComponent("config", isDirectory: true)
+            .appendingPathComponent("uiCfg.json", isDirectory: false)
+        guard let data = try? Data(contentsOf: uiCfgURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = json["modCfgFile"] as? String else {
+            return nil
+        }
+        let cleaned = URL(fileURLWithPath: raw.replacingOccurrences(of: "\\", with: "/")).lastPathComponent
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     static func discoverConfigs(in modDir: String) -> [String] {
         let trimmed = modDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
@@ -968,18 +1001,30 @@ enum ModDiscovery {
             .filter { $0.pathExtension.lowercased() == "cfg" }
             .map { $0.lastPathComponent }
         let preferred = "\(url.lastPathComponent).cfg"
+        let eopPreferred = eopDeclaredCfgFile(in: trimmed)
 
         func rank(_ name: String) -> Int {
-            if name == preferred && !isPreferenceConfig(name) { return 0 }
-            if isPreferenceConfig(name) { return 3 }
-            if declaredModFolderName(in: trimmed, cfgFile: name) != nil { return 1 }
-            return 2
+            if isPreferenceConfig(name) { return 5 }
+            if let eopPreferred, name.caseInsensitiveCompare(eopPreferred) == .orderedSame { return 0 }
+            if name.caseInsensitiveCompare(preferred) == .orderedSame { return 0 }
+            let hasMod = declaredModFolderName(in: trimmed, cfgFile: name) != nil
+            let isBackup = isBackupOrCopyConfig(name)
+            if hasMod && !isBackup { return 1 }
+            if !hasMod && !isBackup { return 2 }
+            if hasMod && isBackup { return 3 }
+            return 4
         }
 
         return cfgs.sorted { lhs, rhs in
             let rl = rank(lhs)
             let rr = rank(rhs)
             if rl != rr { return rl < rr }
+            // Compare filename stems without ".cfg" so ASCII space (0x20) in "Name - Copy.cfg"
+            // never beats "." (0x2E) in "Name.cfg".
+            let sl = URL(fileURLWithPath: lhs).deletingPathExtension().lastPathComponent
+            let sr = URL(fileURLWithPath: rhs).deletingPathExtension().lastPathComponent
+            let stemCmp = sl.localizedCaseInsensitiveCompare(sr)
+            if stemCmp != .orderedSame { return stemCmp == .orderedAscending }
             return lhs < rhs
         }
     }

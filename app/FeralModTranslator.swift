@@ -230,7 +230,18 @@ enum FeralCfgTranslator {
 
         let rewroteLogPath = (originalLogTo?.caseInsensitiveCompare(targetLogPath) != .orderedSame)
         setEntry(section: "log", key: "to", value: targetLogPath)
-        if sectionKeyIndices["log"]?["level"] == nil {
+        if let idx = sectionKeyIndices["log"]?["level"],
+           let existing = sectionEntries["log"]?[idx].value {
+            // Modder debug configs often leave `level = * trace` enabled, which floods logs with
+            // every file open/pack read and stalls startup/gameplay. Clamp wildcard trace to `* error`.
+            let normalized = existing
+                .split(whereSeparator: { $0.isWhitespace })
+                .map { $0.lowercased() }
+                .joined(separator: " ")
+            if normalized == "* trace" || normalized == "trace" {
+                setEntry(section: "log", key: "level", value: "* error")
+            }
+        } else {
             setEntry(section: "log", key: "level", value: "* error")
         }
 
@@ -351,8 +362,9 @@ enum FeralModStager {
     // 20: stage compatible v0x7c source map.rwm as regular copies; drop dimension-mismatched base map_<faction>.tga when overlay supplies map_FE.tga.
     // 21: merge mod-unique formations into descr_formations_ai.txt override, mod-unique <faction_ai_label> blocks into descr_campaign_ai_db.xml override, and repair missing </root> in descr_movies_tracks.xml.
     // 22: never symlink data/descr_pathfinding.db into the source mod (omit when descr_pathfinding.txt is overridden; copy locally otherwise) so Feral cannot write back into original mods.
-    private static let schemaVersion = 22
-    private static let tsardomsStageSchemaVersion = 22
+    // 23: copy data/descr_geography.db and data/descr_geography_new.db locally into stage (never symlink into source mods) and clamp wildcard '* trace' cfg log levels.
+    private static let schemaVersion = 23
+    private static let tsardomsStageSchemaVersion = 23
 
     private struct StageFingerprint: Codable, Equatable {
         let schemaVersion: Int
@@ -950,6 +962,7 @@ enum FeralModStager {
                 ("unitText", ["data", "text", "export_units.txt"]),
                 ("sprites", ["data", "unit_sprites"]),
                 ("extraSprites", ["data", "unit_sprites", "UPadds"]),
+                ("geodb_old", ["data", "descr_geography.db"]),
                 ("geodb", ["data", "descr_geography_new.db"]),
                 ("pfdb", ["data", "descr_pathfinding.db"]),
                 ("pftxt", ["data", "descr_pathfinding.txt"]),
@@ -1360,7 +1373,7 @@ enum FeralModStager {
                     }
                     continue
                 }
-            } else if !isDir && relPath == "data" && key == "descr_geography_new.db",
+            } else if !isDir && relPath == "data" && (key == "descr_geography_new.db" || key == "descr_geography.db"),
                       try stageGeographyDbIfNeeded(sourceURL: winner, destURL: destItem) {
                 continue
             } else if !isDir && relPath == "data" && key == "descr_pathfinding.db" {
@@ -1696,15 +1709,26 @@ enum FeralModStager {
     }
 
     private static func stageGeographyDbIfNeeded(sourceURL: URL, destURL: URL) throws -> Bool {
-        let hdr = readFileHeader(sourceURL, maxBytes: 4)
-        guard hdr.count == 4 else { return false }
-        let ver = UInt32(hdr[0]) | (UInt32(hdr[1]) << 8) | (UInt32(hdr[2]) << 16) | (UInt32(hdr[3]) << 24)
-        guard ver == 0x22 else { return false }
-        let raw = try Data(contentsOf: sourceURL)
-        guard let converted = convertGeographyDbV22ToV1E(raw) else { return false }
-        try converted.write(to: destURL, options: .atomic)
-        // Preserve source modification date so transcoded base map TGAs never appear newer than preserved map.rwm.
-        if let srcMtime = try? sourceURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+        let resolved = sourceURL.resolvingSymlinksInPath()
+        guard (try? resolved.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            return true
+        }
+        let hdr = readFileHeader(resolved, maxBytes: 4)
+        if hdr.count == 4 {
+            let ver = UInt32(hdr[0]) | (UInt32(hdr[1]) << 8) | (UInt32(hdr[2]) << 16) | (UInt32(hdr[3]) << 24)
+            if ver == 0x22,
+               let raw = try? Data(contentsOf: resolved),
+               let converted = convertGeographyDbV22ToV1E(raw) {
+                try converted.write(to: destURL, options: .atomic)
+                if let srcMtime = try? resolved.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
+                    try? FileManager.default.setAttributes([.modificationDate: srcMtime], ofItemAtPath: destURL.path)
+                }
+                return true
+            }
+        }
+        // Always copy geography caches locally into the stage (never symlink back to the source mod).
+        try copyOrCloneFile(from: resolved, to: destURL)
+        if let srcMtime = try? resolved.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
             try? FileManager.default.setAttributes([.modificationDate: srcMtime], ofItemAtPath: destURL.path)
         }
         return true

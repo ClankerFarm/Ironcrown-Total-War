@@ -44,6 +44,7 @@ struct Phase2TranslatorTests {
         try testMapRwmPreservationAndAIContentDigest(in: tmp)
         try testCompatibleMapRwmAndOverlayFactionTgaDimensions(in: tmp)
         try testModAIOverrideMergeAndMoviesXml(in: tmp)
+        try testConfigDiscoveryTraceClampAndGeographyDbIsolation(in: tmp)
 
         print("phase2_translator_test: all assertions passed")
 
@@ -1834,5 +1835,82 @@ struct Phase2TranslatorTests {
         )
         let stagedPfDbOmit = resWithPfOverride.stageDir.appendingPathComponent("data/descr_pathfinding.db")
         expect(!fm.fileExists(atPath: stagedPfDbOmit.path), "stale descr_pathfinding.db must be omitted when descr_pathfinding.txt is overridden")
+    }
+
+    private static func testConfigDiscoveryTraceClampAndGeographyDbIsolation(in tmp: URL) throws {
+        let fm = FileManager.default
+        let modDir = tmp.appendingPathComponent("FireAndBloodTest", isDirectory: true)
+        let dataDir = modDir.appendingPathComponent("data", isDirectory: true)
+        let stagedRoot = tmp.appendingPathComponent("staged_fab", isDirectory: true)
+        let savesRoot = tmp.appendingPathComponent("saves_fab", isDirectory: true)
+        try fm.createDirectory(at: dataDir, withIntermediateDirectories: true)
+
+        let cfgBody = """
+        [features]
+        mod = mods/FireAndBloodTest
+        [log]
+        level = * trace
+        """
+        try cfgBody.write(to: modDir.appendingPathComponent("Configuration.cfg"), atomically: true, encoding: .utf8)
+        try cfgBody.write(to: modDir.appendingPathComponent("Configuration - Copy.cfg"), atomically: true, encoding: .utf8)
+
+        // Even without eopData/config/uiCfg.json, clean Configuration.cfg must beat Configuration - Copy.cfg.
+        let discovered = ModDiscovery.discoverConfigs(in: modDir.path)
+        expect(discovered.first == "Configuration.cfg",
+               "Configuration.cfg must rank ahead of Configuration - Copy.cfg, got \(discovered)")
+
+        // With eopData/config/uiCfg.json declaring a specific cfg, that cfg gets top rank.
+        try cfgBody.write(to: modDir.appendingPathComponent("LaunchMe.cfg"), atomically: true, encoding: .utf8)
+        let eopCfgDir = modDir.appendingPathComponent("eopData/config", isDirectory: true)
+        try fm.createDirectory(at: eopCfgDir, withIntermediateDirectories: true)
+        try "{\"modCfgFile\": \"LaunchMe.cfg\"}\n".write(
+            to: eopCfgDir.appendingPathComponent("uiCfg.json"), atomically: true, encoding: .utf8)
+        expect(ModDiscovery.discoverConfigs(in: modDir.path).first == "LaunchMe.cfg",
+               "eopData/config/uiCfg.json modCfgFile must take top priority")
+
+        // Wildcard trace logging must be clamped to `* error`; non-trace levels must stay intact.
+        let cfgOpts = FeralCfgTranslationOptions(
+            vfsModName: "FireAndBloodTest",
+            skipIntroMovies: true,
+            unlimitedReinforcements: false
+        )
+        let traceTranslated = FeralCfgTranslator.translate(cfgText: cfgBody, options: cfgOpts)
+        expect(traceTranslated.translatedText.contains("level = * error"),
+               "level = * trace must be clamped to * error")
+        expect(!traceTranslated.translatedText.contains("level = * trace"),
+               "level = * trace must not remain in translated cfg")
+
+        let warnCfg = "[features]\nmod = mods/FireAndBloodTest\n[log]\nlevel = * warning\n"
+        let warnTranslated = FeralCfgTranslator.translate(cfgText: warnCfg, options: cfgOpts)
+        expect(warnTranslated.translatedText.contains("level = * warning"),
+               "explicit * warning log level should be preserved")
+
+        // v0x1E descr_geography_new.db and descr_geography.db must be copied locally, never symlinked.
+        let geoNewSrc = dataDir.appendingPathComponent("descr_geography_new.db")
+        let geoOldSrc = dataDir.appendingPathComponent("descr_geography.db")
+        try Data([0x1e, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04]).write(to: geoNewSrc, options: .atomic)
+        try Data([0x1e, 0x00, 0x00, 0x00, 0x05, 0x06, 0x07, 0x08]).write(to: geoOldSrc, options: .atomic)
+
+        let res = try FeralModStager.stageMod(
+            modDir: modDir,
+            cfgFileName: "Configuration.cfg",
+            updateDir: nil,
+            stageKey: "FireAndBloodTest",
+            saveSlotKey: "FireAndBloodTest",
+            skipIntroMovies: true,
+            unlimitedReinforcements: false,
+            campaignAIXML: nil,
+            formationsAITxt: nil,
+            pathfindingTxt: nil,
+            stagedModsRoot: stagedRoot,
+            savesRoot: savesRoot
+        )
+        for name in ["descr_geography_new.db", "descr_geography.db"] {
+            let staged = res.stageDir.appendingPathComponent("data/\(name)")
+            expect(fm.fileExists(atPath: staged.path), "\(name) must exist in stage")
+            let attrs = try fm.attributesOfItem(atPath: staged.path)
+            expect((attrs[.type] as? FileAttributeType) != .typeSymbolicLink,
+                   "\(name) must be copied locally, never symlinked to source mod")
+        }
     }
 }

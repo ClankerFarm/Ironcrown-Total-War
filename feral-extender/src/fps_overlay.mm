@@ -3,7 +3,9 @@
 
 #include "fps_overlay.h"
 
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <thread>
@@ -122,7 +124,8 @@
 // tdebug: a click-through text panel that grows with its text.
 @interface MfmtwTdebugView : NSView
 @property(nonatomic, strong) NSTextField* label;
-- (void)showText:(NSString*)text in:(NSRect)bounds;
+- (void)showText:(NSString*)text;
+- (void)moveToPointer:(NSPoint)pointer in:(NSRect)bounds;
 @end
 
 @implementation MfmtwTdebugView
@@ -135,7 +138,7 @@
     self.layer.cornerRadius = 7.0;
     self.layer.borderWidth = 1.0;
     self.layer.borderColor = [[NSColor colorWithWhite:1.0 alpha:0.18] CGColor];
-    self.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
+    self.autoresizingMask = NSViewNotSizable;
 
     _label = [NSTextField labelWithString:@""];
     _label.font = [NSFont monospacedSystemFontOfSize:11.0 weight:NSFontWeightRegular];
@@ -155,13 +158,23 @@
   return nil;  // Click-through so mouse clicks always reach the game.
 }
 
-- (void)showText:(NSString*)text in:(NSRect)bounds {
+- (void)showText:(NSString*)text {
   _label.stringValue = text;
   [_label sizeToFit];
   const NSSize size = _label.frame.size;
-  self.frame = NSMakeRect(12.0, bounds.size.height - size.height - 12.0 - 44.0,
-                          size.width + 16.0, size.height + 12.0);
+  [self setFrameSize:NSMakeSize(size.width + 16.0, size.height + 12.0)];
   [_label setFrameOrigin:NSMakePoint(8.0, 6.0)];
+}
+
+- (void)moveToPointer:(NSPoint)pointer in:(NSRect)bounds {
+  const NSSize size = self.frame.size;
+  const auto spot = mfmtw::qol::PlacePanelAtPointer(
+      static_cast<float>(pointer.x * bounds.size.width),
+      static_cast<float>((1.0 - pointer.y) * bounds.size.height), static_cast<float>(size.width),
+      static_cast<float>(size.height), static_cast<float>(bounds.size.width),
+      static_cast<float>(bounds.size.height));
+  const NSPoint origin = NSMakePoint(std::round(spot.x), std::round(spot.y));
+  if (!NSEqualPoints(origin, self.frame.origin)) [self setFrameOrigin:origin];
 }
 
 @end
@@ -235,7 +248,29 @@ void PublishSessionTimer(uint64_t elapsed_seconds, bool below_fps) {
   });
 }
 
+constexpr NSInteger kTdebugPanelTag = 0x4D544442;  // 'MTDB'
+std::atomic<float> g_tdebug_pointer_x{0.0f};
+std::atomic<float> g_tdebug_pointer_y{0.0f};
+std::atomic<bool> g_tdebug_move_queued{false};
+
+void PlaceTdebugPanel(MfmtwTdebugView* panel, NSView* content) {
+  [panel moveToPointer:NSMakePoint(g_tdebug_pointer_x.load(), g_tdebug_pointer_y.load())
+                    in:content.bounds];
+}
+
 }  // namespace
+
+void MoveTdebugPanel(float pointer_x, float pointer_y) {
+  g_tdebug_pointer_x.store(pointer_x);
+  g_tdebug_pointer_y.store(pointer_y);
+  if (g_tdebug_move_queued.exchange(true)) return;  // The queued move takes the newest position.
+  dispatch_async(dispatch_get_main_queue(), ^{
+    g_tdebug_move_queued.store(false);
+    NSView* content = FindGameWindow().contentView;
+    MfmtwTdebugView* panel = [content viewWithTag:kTdebugPanelTag];
+    if (panel) PlaceTdebugPanel(panel, content);
+  });
+}
 
 void PublishTdebugPanel(const std::string& text) {
   NSString* shown = [[NSString alloc] initWithBytes:text.data()
@@ -249,8 +284,7 @@ void PublishTdebugPanel(const std::string& text) {
   dispatch_async(dispatch_get_main_queue(), ^{
     NSView* content = FindGameWindow().contentView;
     if (!content) return;
-    static constexpr NSInteger kPanelTag = 0x4D544442;  // 'MTDB'
-    MfmtwTdebugView* panel = [content viewWithTag:kPanelTag];
+    MfmtwTdebugView* panel = [content viewWithTag:kTdebugPanelTag];
     if (shown.length == 0) {
       [panel removeFromSuperview];
       return;
@@ -259,7 +293,8 @@ void PublishTdebugPanel(const std::string& text) {
       panel = [[MfmtwTdebugView alloc] initWithFrame:NSMakeRect(12.0, 12.0, 100.0, 30.0)];
       [content addSubview:panel positioned:NSWindowAbove relativeTo:nil];
     }
-    [panel showText:shown in:content.bounds];
+    [panel showText:shown];
+    PlaceTdebugPanel(panel, content);
   });
 }
 

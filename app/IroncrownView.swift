@@ -515,9 +515,6 @@ struct IroncrownView: View {
                         feature("Tactical zoom (N key)",
                                 "Press N in battle to zoom in toward your cursor and hide the HUD. Press N again or move the camera to return to normal.",
                                 isOn: $vm.settings.tacticalZoom)
-                        feature("Free battle camera",
-                                "Removes wall, gate, and building camera collisions so your camera can move freely anywhere.",
-                                isOn: $vm.settings.freeBattleCamera)
                         feature("Hide battle HUD (K key)",
                                 "Press K in battle to hide or show the entire battle interface.",
                                 isOn: $vm.settings.hideBattleHud)
@@ -539,6 +536,15 @@ struct IroncrownView: View {
                         feature("WASD moves the camera",
                                 "Hold Command or Control to use the usual shortcuts on these keys.",
                                 isOn: $vm.settings.wasdCamera)
+                        feature("Free battle camera",
+                                "Removes wall, gate, and building camera collisions so your camera can move freely anywhere.",
+                                isOn: $vm.settings.freeBattleCamera)
+                        feature("Free look (middle mouse button)",
+                                "Hold the middle mouse button and move the mouse to turn and tilt the camera, in battle and on the campaign map. The pointer is hidden until you let go, and the view stays where you leave it. Double-click the button to return to the normal view.",
+                                isOn: $vm.settings.freeLook)
+                        feature("Fixed battle camera angle",
+                                "Keeps the battle camera at the same tilt at every zoom level. Off, it looks down more steeply as you zoom out, as in the original game.",
+                                isOn: $vm.settings.fixedCameraAngle)
                     }
 
                     section("Console") {

@@ -11,6 +11,7 @@
 
 #include "engine_safety_helpers.h"
 #include "feral_addresses.h"
+#include "stability.h"
 #include "unit_group_relocs.h"
 
 // Overflows in the stock engine that do not depend on a mod exceeding the faction, region or unit
@@ -366,12 +367,14 @@ void* HookedFindFormationByName(const FormationListDb* db, const FormationHashed
       if (!tmpl) continue;
       const auto* entry = reinterpret_cast<const FormationHashedName*>(tmpl);
       if (entry->str && entry->str[0] != '\0' && strcasecmp(entry->str, want) == 0) {
+        ironstats::Record(ironstats::FormationGuard);
         return tmpl;
       }
     }
   }
 
   void* fallback = FallbackFormationInDb(db);
+  ironstats::Record(ironstats::FormationGuard);
   const char* db_label = FormationDbLabel(db);
   std::string key = std::string("name:") + db_label + ":" + (want ? want : "<null>");
   if (ShouldLogFormationFallbackOnce(key)) {
@@ -388,13 +391,16 @@ void* HookedFindFormationByIndex(const FormationListDb* db, uint32_t idx) {
   uint32_t count = 0u;
   while (node != nullptr) {
     if (count == idx) {
-      return node->tmpl ? node->tmpl : FallbackFormationInDb(db);
+      if (node->tmpl) return node->tmpl;
+      ironstats::Record(ironstats::FormationGuard);
+      return FallbackFormationInDb(db);
     }
     node = node->next;
     ++count;
   }
 
   void* fallback = FallbackFormationInDb(db);
+  ironstats::Record(ironstats::FormationGuard);
   const char* db_label = FormationDbLabel(db);
   std::string key = std::string("idx:") + db_label + ":" + std::to_string(idx);
   if (ShouldLogFormationFallbackOnce(key)) {
@@ -411,6 +417,7 @@ void* HookedFindBestFormationByPurpose(const FormationListDb* db, void* group,
   if (!g_orig_find_best_formation) return FallbackFormationInDb(db);
   void* res = g_orig_find_best_formation(db, group, purpose_flags);
   if (res) return res;
+  ironstats::Record(ironstats::FormationGuard);
 
   if (purpose_flags != 0u) {
     res = g_orig_find_best_formation(db, group, 0u);
@@ -441,6 +448,7 @@ void* HookedFindBestFormationByPurpose(const FormationListDb* db, void* group,
 
 uint8_t HookedApplyFormation(void* group, void* tmpl, uint32_t force) {
   if (!group || !tmpl || !g_orig_apply_formation) {
+    ironstats::Record(ironstats::FormationGuard);
     if (ShouldLogFormationFallbackOnce("apply:null")) {
       std::fprintf(stderr, "[ironcrown-feral][safety] blocked null formation template in ApplyFormation\n");
     }
@@ -545,6 +553,7 @@ uint8_t HookedCasReadOpen(void* cas_obj, const char* path, uint32_t flags) {
   if (TryBuildActiveModDataPath(path, &mod_path)) {
     const uint8_t ok = g_orig_cas_read_open(cas_obj, mod_path.c_str(), flags);
     if (ok != 0u) {
+      ironstats::Record(ironstats::AssetResolved);
       if (ShouldLogSafetyOnce(std::string("cas-mod:") + mod_path, 24u)) {
         std::fprintf(stderr, "[ironcrown-feral][safety] resolved mod .cas '%s' -> '%s'\n", path,
                      mod_path.c_str());
@@ -574,6 +583,7 @@ uint8_t HookedFileReaderOpen(void* reader, const char* path) {
   if (TryBuildActiveModDataPath(path, &mod_path)) {
     const uint8_t mod_ok = g_orig_file_reader_open(reader, mod_path.c_str());
     if (mod_ok != 0u) {
+      ironstats::Record(ironstats::AssetResolved);
       if (ShouldLogSafetyOnce(std::string("file-mod:") + mod_path, 24u)) {
         std::fprintf(stderr, "[ironcrown-feral][safety] resolved mod data file '%s' -> '%s'\n",
                      path, mod_path.c_str());
@@ -658,6 +668,7 @@ uint8_t HookedProjectileDbLoadModels(void* db_raw) {
         entry[0x508u] = any_loaded ? 1u : 0u;
 
         if (ok1 == 0u || ok2 == 0u) {
+          ironstats::Record(ironstats::ModelLoadFailed, (ok1 == 0u) + (ok2 == 0u));
           const char* raw_name = reinterpret_cast<const char*>(entry);
           const std::string proj_name(raw_name, ::strnlen(raw_name, 64u));
           if (ShouldLogSafetyOnce(std::string("proj-model:") + proj_name, 32u)) {
@@ -686,8 +697,8 @@ uint8_t HookedProjectileDbLoadModels(void* db_raw) {
       if (count == 0u) break;
       entry = *reinterpret_cast<uint8_t* const*>(next_chunk + 0x0u);
       next_chunk = *reinterpret_cast<uint8_t* const*>(next_chunk + 0x8u);
-      end = entry + static_cast<size_t>(count) * 0x510u;
       if (!entry) break;
+      end = entry + static_cast<size_t>(count) * 0x510u;
     }
   }
   return 1u;
@@ -696,11 +707,15 @@ uint8_t HookedProjectileDbLoadModels(void* db_raw) {
 void* HookedSelectRigidLod(const safety::RigidLodSet* set, float dist_sq) {
   const auto* detail_ptr = GamePtr<uint32_t>(0x101faefa4ULL);
   const uint32_t detail = detail_ptr ? *detail_ptr : 5u;
-  return safety::SelectRigidLodSafe(set, dist_sq, detail);
+  bool guarded;
+  void* model = safety::SelectRigidLodSafe(set, dist_sq, detail, &guarded);
+  if (guarded) ironstats::Record(ironstats::LodGuard);
+  return model;
 }
 
 void HookedRigidRendererAdd1(void* renderer, void* model, const void* matrix) {
   if (!renderer || !model || !matrix || !g_orig_rigid_renderer_add1) {
+    ironstats::Record(ironstats::RenderBlocked);
     if (ShouldLogSafetyOnce("rigid-add1:null")) {
       std::fprintf(stderr,
                    "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::Add1\n");
@@ -712,6 +727,7 @@ void HookedRigidRendererAdd1(void* renderer, void* model, const void* matrix) {
 
 void HookedRigidRendererAdd2(void* renderer, void* model, const void* matrix, uint32_t pass_idx) {
   if (!renderer || !model || !matrix || !g_orig_rigid_renderer_add2) {
+    ironstats::Record(ironstats::RenderBlocked);
     if (ShouldLogSafetyOnce("rigid-add2:null")) {
       std::fprintf(stderr,
                    "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::Add2\n");
@@ -726,6 +742,7 @@ void HookedRigidRendererAddSub(void* renderer, void* model, const void* matrix) 
   // unrelated values (including 0 when pass_idx==0 or mesh_count==0) in rdi. Only guard
   // model and matrix, and forward rdi untouched.
   if (!model || !matrix || !g_orig_rigid_renderer_add_sub) {
+    ironstats::Record(ironstats::RenderBlocked);
     if (ShouldLogSafetyOnce("rigid-addsub:null")) {
       std::fprintf(stderr,
                    "[ironcrown-feral][safety] blocked null model in RigidModelRenderer::AddSub\n");
@@ -775,6 +792,531 @@ void ApplyRigidModelSafetyPatches(HookStats* stats) {
                        reinterpret_cast<void*>(&HookedRigidRendererAddSub),
                        reinterpret_cast<void**>(&g_orig_rigid_renderer_add_sub),
                        "RigidModelRenderer_add_sub"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. Pack-file (.idx / .dat) & binary MEM_STREAM bounds guards (engine-wide):
+//  - All three PACK_FILE::load instantiations (ANIM.PACK 0x1004b4bd0, SKEL.PACK 0x1004b3ec0,
+//    EVT.PACK 0x1003cb9e0) never check MapViewOfFile for nullptr, never check .idx or .dat file
+//    sizes, and blindly trust entry metadata. On 64-bit macOS, Feral's ANIM::ANIM (0x1004b54b0)
+//    eagerly allocates 5 std::vectors and memcpys every pack.idx entry at startup without
+//    checking dat_size: a raw .CAS file packed into pack.dat (e.g. FireAndBlood med_elephant
+//    scale 1.0, header 3.2f -> w4=52429, w6=16460) allocates 13.8 GB and SIGSEGVs past pack.dat.
+//  - Validate .idx/.dat bounds and per-entry payload formats across ANIM.PACK, SKEL.PACK,
+//    EVT.PACK and SND.PACK, skipping corrupt entries cleanly while preserving all valid entries.
+//  - Bound-check all three MEM_STREAM string readers (0x100243e10, 0x100243ed0, 0x100243f40)
+//    so truncated/unterminated strings inside binary streams can never overrun mapped buffers.
+// ---------------------------------------------------------------------------------------------
+struct PackFileHandles {
+  void* idx_file;
+  void* dat_file;
+  void* idx_mapping;
+  void* dat_mapping;
+  const uint8_t* idx_view;
+  const uint8_t* dat_view;
+};
+
+struct MemStream {
+  const uint8_t* data;
+  uint32_t size;
+  uint32_t cursor;
+  uint8_t external;
+};
+
+struct SndPackEntry {
+  void* vtable;
+  const uint8_t* idx_entry;
+  void* dat_mapping;
+  uint32_t aligned_offset;
+  uint32_t refcount;
+  void* mapped_view;
+};
+
+using GetFileSizeFn = uint32_t (*)(void* handle, uint32_t* high_out);
+using PackEntryCallbackFn = void (*)(void* cb_ctx, const uint8_t* idx_entry, uint32_t entry_len,
+                                     const uint8_t* dat_ptr, uint32_t dat_size);
+using MemStreamReadStrFn = MemStream* (*)(MemStream* stream, void* out);
+using SndPackEntryMapFn = void (*)(SndPackEntry* entry);
+
+MemStreamReadStrFn g_orig_mem_stream_read_str = nullptr;
+MemStreamReadStrFn g_orig_mem_stream_read_hstr = nullptr;
+MemStreamReadStrFn g_orig_mem_stream_read_utf16 = nullptr;
+SndPackEntryMapFn g_orig_snd_entry_map = nullptr;
+
+bool QueryPackFileSize(void* handle, uint64_t* out_size) {
+  if (!handle || handle == reinterpret_cast<void*>(-1) || !out_size) return false;
+  uint32_t hi = 0u;
+  const uint32_t lo = GameFn<GetFileSizeFn>(0x1013a0ed0ULL)(handle, &hi);
+  if ((lo == 0xffffffffu && (hi == 0u || hi == 0xffffffffu)) || (hi & 0x80000000u) != 0u) {
+    return false;
+  }
+  *out_size = (static_cast<uint64_t>(hi) << 32) | static_cast<uint64_t>(lo);
+  return true;
+}
+
+enum class PackKind : uint32_t {
+  kAnim = 0u,
+  kSkel = 1u,
+  kEvt = 2u,
+};
+
+const char* PackKindLabel(PackKind kind) {
+  switch (kind) {
+    case PackKind::kAnim:
+      return "ANIM.PACK";
+    case PackKind::kSkel:
+      return "SKEL.PACK";
+    case PackKind::kEvt:
+      return "EVT.PACK";
+  }
+  return "PACK";
+}
+
+std::string SafePackEntryLabel(PackKind kind, const uint8_t* idx_entry, uint32_t entry_len) {
+  if (!idx_entry) return "<null>";
+  if (kind == PackKind::kAnim && entry_len > 9u) {
+    const size_t max_len = std::min<size_t>(entry_len - 9u, 160u);
+    const size_t len = ::strnlen(reinterpret_cast<const char*>(idx_entry + 9u), max_len);
+    return std::string(reinterpret_cast<const char*>(idx_entry + 9u), len);
+  }
+  if (kind == PackKind::kSkel && entry_len > 0u) {
+    const size_t max_len = std::min<size_t>(entry_len, 160u);
+    const size_t len = ::strnlen(reinterpret_cast<const char*>(idx_entry), max_len);
+    return std::string(reinterpret_cast<const char*>(idx_entry), len);
+  }
+  if (kind == PackKind::kEvt && entry_len >= 4u) {
+    return "type=" + std::to_string(safety::ReadLe32(idx_entry));
+  }
+  return "<invalid>";
+}
+
+uint32_t SafeLoadPackCommon(PackFileHandles* pack, uint32_t count, void* cb_ctx, PackKind kind) {
+  if (count == 0u) return 0u;
+  const char* label = PackKindLabel(kind);
+
+  uint64_t idx_size = 0u;
+  uint64_t dat_size_file = 0u;
+  if (!pack || !pack->idx_view || !pack->dat_view ||
+      !QueryPackFileSize(pack->idx_file, &idx_size) ||
+      !QueryPackFileSize(pack->dat_file, &dat_size_file) ||
+      idx_size < safety::kPackHeaderSize) {
+    ironstats::Record(ironstats::BoundsGuard);
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] %s: invalid mapping or header (idx=%p dat=%p "
+                 "idx_size=%llu dat_size=%llu); aborting pack load\n",
+                 label, static_cast<const void*>(pack ? pack->idx_view : nullptr),
+                 static_cast<const void*>(pack ? pack->dat_view : nullptr),
+                 static_cast<unsigned long long>(idx_size),
+                 static_cast<unsigned long long>(dat_size_file));
+    return 2u;
+  }
+
+  PackEntryCallbackFn cb = nullptr;
+  switch (kind) {
+    case PackKind::kAnim:
+      cb = GameFn<PackEntryCallbackFn>(0x1004b51d0ULL);
+      break;
+    case PackKind::kSkel:
+      cb = GameFn<PackEntryCallbackFn>(0x1004b3c90ULL);
+      break;
+    case PackKind::kEvt:
+      cb = GameFn<PackEntryCallbackFn>(0x1003ce660ULL);
+      break;
+  }
+
+  uint64_t pos = safety::kPackHeaderSize;
+  uint32_t loaded = 0u;
+  uint32_t skipped = 0u;
+  bool idx_truncated = false;
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    uint32_t entry_len = 0u;
+    uint32_t dat_off = 0u;
+    uint32_t dat_size = 0u;
+    uint64_t next_pos = pos;
+    bool idx_ok = false;
+
+    const bool span_ok = safety::ValidatePackEntryRecord(
+        pack->idx_view, idx_size, dat_size_file, pos, &entry_len, &dat_off, &dat_size, &next_pos,
+        &idx_ok);
+    if (!idx_ok) {
+      ironstats::Record(ironstats::BoundsGuard);
+      idx_truncated = true;
+      skipped += (count - i);
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] %s: truncated .idx at entry %u/%u (pos=%llu "
+                   "idx_size=%llu); stopping scan\n",
+                   label, i, count, static_cast<unsigned long long>(pos),
+                   static_cast<unsigned long long>(idx_size));
+      break;
+    }
+
+    const uint8_t* idx_entry = pack->idx_view + pos + 12u;
+    pos = next_pos;
+
+    if (!span_ok) {
+      ironstats::Record(ironstats::BoundsGuard);
+      ++skipped;
+      if (skipped <= 5u) {
+        const std::string name = SafePackEntryLabel(kind, idx_entry, entry_len);
+        std::fprintf(stderr,
+                     "[ironcrown-feral][safety] %s: skipping OOB .dat entry #%u '%s' "
+                     "(off=0x%x size=%u dat_file=%llu)\n",
+                     label, i, name.c_str(), dat_off, dat_size,
+                     static_cast<unsigned long long>(dat_size_file));
+      }
+      continue;
+    }
+
+    const uint8_t* dat_ptr = pack->dat_view + dat_off;
+    bool payload_ok = false;
+    switch (kind) {
+      case PackKind::kAnim:
+        payload_ok = safety::ValidateAnimPackEntry(idx_entry, entry_len, dat_ptr, dat_size);
+        break;
+      case PackKind::kSkel:
+        payload_ok = safety::ValidateSkeletonPackEntry(idx_entry, entry_len, dat_ptr, dat_size);
+        break;
+      case PackKind::kEvt:
+        payload_ok = safety::ValidateEvtPackEntry(idx_entry, entry_len, dat_ptr, dat_size);
+        break;
+    }
+
+    if (!payload_ok) {
+      ironstats::Record(ironstats::BoundsGuard);
+      ++skipped;
+      if (skipped <= 5u) {
+        const std::string name = SafePackEntryLabel(kind, idx_entry, entry_len);
+        std::fprintf(stderr,
+                     "[ironcrown-feral][safety] %s: skipping corrupt entry #%u '%s' "
+                     "(entry_len=%u dat_off=0x%x dat_size=%u)\n",
+                     label, i, name.c_str(), entry_len, dat_off, dat_size);
+      }
+      continue;
+    }
+
+    try {
+      cb(cb_ctx, idx_entry, entry_len, dat_ptr, dat_size);
+      ++loaded;
+    } catch (...) {
+      ironstats::Record(ironstats::Exceptions);
+      ++skipped;
+      if (skipped <= 5u) {
+        try {
+          const std::string name = SafePackEntryLabel(kind, idx_entry, entry_len);
+          std::fprintf(stderr,
+                       "[ironcrown-feral][safety] %s: caught exception loading entry #%u '%s' "
+                       "(entry_len=%u dat_off=0x%x dat_size=%u)\n",
+                       label, i, name.c_str(), entry_len, dat_off, dat_size);
+        } catch (...) {
+        }
+      }
+    }
+  }
+
+  if (skipped > 0u) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] %s: skipped %u corrupt/out-of-bounds %s "
+                 "(loaded %u/%u%s)\n",
+                 label, skipped, skipped == 1u ? "entry" : "entries", loaded, count,
+                 idx_truncated ? ", idx truncated" : "");
+  }
+  return 0u;
+}
+
+MemStream* HookedMemStreamReadCString(MemStream* s, void* out, MemStreamReadStrFn orig,
+                                      const char* tag) {
+  if (!orig) return s;
+  if (!s) return nullptr;
+  if (safety::FindMemStreamCString(s->data, s->size, s->cursor, nullptr)) {
+    return orig(s, out);
+  }
+
+  ironstats::Record(ironstats::BoundsGuard);
+  if (ShouldLogSafetyOnce(std::string("memstream:") + tag, 16u)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] bounded unterminated/OOB MEM_STREAM string in %s "
+                 "(cursor=%u size=%u)\n",
+                 tag, s->cursor, s->size);
+  }
+  char tmp_buf[4097];
+  size_t copy_len = 0u;
+  if (s->data && s->cursor < s->size) {
+    copy_len = std::min<size_t>(static_cast<size_t>(s->size - s->cursor), sizeof(tmp_buf) - 1u);
+    std::memcpy(tmp_buf, s->data + s->cursor, copy_len);
+  }
+  tmp_buf[copy_len] = '\0';
+  MemStream tmp{reinterpret_cast<const uint8_t*>(tmp_buf), static_cast<uint32_t>(copy_len + 1u),
+                0u, 1u};
+  orig(&tmp, out);
+  s->cursor = s->size;
+  return s;
+}
+
+MemStream* HookedMemStreamReadString(MemStream* s, void* out) {
+  return HookedMemStreamReadCString(s, out, g_orig_mem_stream_read_str, "read_string");
+}
+
+MemStream* HookedMemStreamReadHashedString(MemStream* s, void* out) {
+  return HookedMemStreamReadCString(s, out, g_orig_mem_stream_read_hstr, "read_hashed_string");
+}
+
+MemStream* HookedMemStreamReadUtf16String(MemStream* s, void* out) {
+  if (!g_orig_mem_stream_read_utf16) return s;
+  if (!s) return nullptr;
+  if (safety::FindMemStreamUtf16String(s->data, s->size, s->cursor, nullptr)) {
+    return g_orig_mem_stream_read_utf16(s, out);
+  }
+
+  ironstats::Record(ironstats::BoundsGuard);
+  if (ShouldLogSafetyOnce("memstream:read_utf16_string", 16u)) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] bounded unterminated/OOB MEM_STREAM UTF-16 string "
+                 "(cursor=%u size=%u)\n",
+                 s->cursor, s->size);
+  }
+  uint16_t tmp_buf[2049];
+  size_t copy_units = 0u;
+  if (s->data && s->cursor < s->size) {
+    copy_units =
+        std::min<size_t>(static_cast<size_t>(s->size - s->cursor) / 2u, (sizeof(tmp_buf) / 2u) - 1u);
+    if (copy_units > 0u) {
+      std::memcpy(tmp_buf, s->data + s->cursor, copy_units * sizeof(uint16_t));
+    }
+  }
+  tmp_buf[copy_units] = 0u;
+  MemStream tmp{reinterpret_cast<const uint8_t*>(tmp_buf),
+                static_cast<uint32_t>((copy_units + 1u) * sizeof(uint16_t)), 0u, 1u};
+  g_orig_mem_stream_read_utf16(&tmp, out);
+  s->cursor = s->size;
+  return s;
+}
+
+void HookedSndPackEntryMap(SndPackEntry* entry) {
+  if (!entry || !g_orig_snd_entry_map) return;
+  if (entry->mapped_view != nullptr) {
+    g_orig_snd_entry_map(entry);
+    return;
+  }
+  if (!entry->idx_entry || !entry->dat_mapping) {
+    ++entry->refcount;
+    ironstats::Record(ironstats::BoundsGuard);
+    return;
+  }
+  const uint32_t offset = safety::ReadLe32(entry->idx_entry);
+  const uint32_t size = safety::ReadLe32(entry->idx_entry + 4u);
+  if (!safety::ValidateSoundMapRange(offset, size, entry->aligned_offset)) {
+    ++entry->refcount;
+    ironstats::Record(ironstats::BoundsGuard);
+    if (ShouldLogSafetyOnce("snd-pack:bad-map-range", 16u)) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] SND.PACK: blocked invalid MapViewOfFile range "
+                   "(offset=0x%x size=%u aligned=0x%x)\n",
+                   offset, size, entry->aligned_offset);
+    }
+    return;
+  }
+  g_orig_snd_entry_map(entry);
+}
+
+extern "C" {
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_anim_pack_exit = 0;
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_skel_pack_exit = 0;
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_evt_pack_exit = 0;
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_snd_pre0_cont = 0;
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_snd_loop_cont = 0;
+__attribute__((visibility("hidden"), used)) uint64_t g_mfmtw_ret_snd_loop_exit = 0;
+
+__attribute__((visibility("hidden"), used)) uint32_t MfmtwSafeLoadAnimPack(PackFileHandles* pack,
+                                                                           uint32_t count,
+                                                                           void* cb_ctx) {
+  return SafeLoadPackCommon(pack, count, cb_ctx, PackKind::kAnim);
+}
+
+__attribute__((visibility("hidden"), used)) uint32_t MfmtwSafeLoadSkelPack(PackFileHandles* pack,
+                                                                           uint32_t count,
+                                                                           void* cb_ctx) {
+  return SafeLoadPackCommon(pack, count, cb_ctx, PackKind::kSkel);
+}
+
+__attribute__((visibility("hidden"), used)) uint32_t MfmtwSafeLoadEvtPack(PackFileHandles* pack,
+                                                                          uint32_t count,
+                                                                          void* cb_ctx) {
+  return SafeLoadPackCommon(pack, count, cb_ctx, PackKind::kEvt);
+}
+
+__attribute__((visibility("hidden"), used)) const uint8_t* MfmtwSndPackStartEntry(
+    PackFileHandles* pack, uint32_t count) {
+  if (count == 0u) return nullptr;
+  uint64_t idx_size = 0u;
+  if (!pack || !pack->idx_view || !QueryPackFileSize(pack->idx_file, &idx_size) ||
+      !safety::ValidateSoundPackIdxEntry(pack->idx_view, idx_size, 0x18u, nullptr)) {
+    ironstats::Record(ironstats::BoundsGuard);
+    if (ShouldLogSafetyOnce("snd-pack:truncated-start", 8u)) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] SND.PACK: truncated .idx before entry 0 "
+                   "(count=%u idx_size=%llu)\n",
+                   count, static_cast<unsigned long long>(idx_size));
+    }
+    return nullptr;
+  }
+  return pack->idx_view + 0x18u;
+}
+
+__attribute__((visibility("hidden"), used)) const uint8_t* MfmtwSndPackNextEntry(
+    PackFileHandles* pack, const uint8_t* cur_entry, uint32_t next_idx, uint32_t count) {
+  if (next_idx >= count) return nullptr;
+  uint64_t idx_size = 0u;
+  if (!pack || !pack->idx_view || !cur_entry || cur_entry < pack->idx_view ||
+      !QueryPackFileSize(pack->idx_file, &idx_size)) {
+    ironstats::Record(ironstats::BoundsGuard);
+    return nullptr;
+  }
+  const uint64_t cur_pos = static_cast<uint64_t>(cur_entry - pack->idx_view);
+  uint64_t next_pos = 0u;
+  if (!safety::ValidateSoundPackIdxEntry(pack->idx_view, idx_size, cur_pos, &next_pos) ||
+      !safety::ValidateSoundPackIdxEntry(pack->idx_view, idx_size, next_pos, nullptr)) {
+    ironstats::Record(ironstats::BoundsGuard);
+    if (ShouldLogSafetyOnce("snd-pack:truncated-mid", 8u)) {
+      std::fprintf(stderr,
+                   "[ironcrown-feral][safety] SND.PACK: truncated .idx at entry %u/%u "
+                   "(pos=%llu idx_size=%llu)\n",
+                   next_idx, count, static_cast<unsigned long long>(cur_pos),
+                   static_cast<unsigned long long>(idx_size));
+    }
+    return nullptr;
+  }
+  return pack->idx_view + next_pos;
+}
+
+void StubSafeLoadAnimPack();
+void StubSafeLoadSkelPack();
+void StubSafeLoadEvtPack();
+void StubSndPackStartEntry();
+void StubSndPackNextEntry();
+
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    "_StubSafeLoadAnimPack:\n"
+    "  movq -0x170(%rbp), %rdi\n"
+    "  movl -0x38(%rbp), %esi\n"
+    "  leaq -0x1e0(%rbp), %rdx\n"
+    "  callq _MfmtwSafeLoadAnimPack\n"
+    "  movl %eax, %r15d\n"
+    "  jmpq *_g_mfmtw_ret_anim_pack_exit(%rip)\n"
+    ".p2align 4\n"
+    "_StubSafeLoadSkelPack:\n"
+    "  movq -0x170(%rbp), %rdi\n"
+    "  movl -0x38(%rbp), %esi\n"
+    "  leaq -0x1e0(%rbp), %rdx\n"
+    "  callq _MfmtwSafeLoadSkelPack\n"
+    "  movl %eax, %r15d\n"
+    "  jmpq *_g_mfmtw_ret_skel_pack_exit(%rip)\n"
+    ".p2align 4\n"
+    "_StubSafeLoadEvtPack:\n"
+    "  movq -0x170(%rbp), %rdi\n"
+    "  movl -0x38(%rbp), %esi\n"
+    "  leaq -0x178(%rbp), %rdx\n"
+    "  callq _MfmtwSafeLoadEvtPack\n"
+    "  movl %eax, %r15d\n"
+    "  jmpq *_g_mfmtw_ret_evt_pack_exit(%rip)\n"
+    ".p2align 4\n"
+    "_StubSndPackStartEntry:\n"
+    "  movq %r13, %rdi\n"
+    "  movl -0x154(%rbp), %esi\n"
+    "  callq _MfmtwSndPackStartEntry\n"
+    "  testq %rax, %rax\n"
+    "  je 1f\n"
+    "  movq %rax, %r12\n"
+    "  jmpq *_g_mfmtw_ret_snd_pre0_cont(%rip)\n"
+    "1:\n"
+    "  jmpq *_g_mfmtw_ret_snd_loop_exit(%rip)\n"
+    ".p2align 4\n"
+    "_StubSndPackNextEntry:\n"
+    "  incl %r14d\n"
+    "  movq %r13, %rdi\n"
+    "  movq %r12, %rsi\n"
+    "  movl %r14d, %edx\n"
+    "  movl -0x154(%rbp), %ecx\n"
+    "  callq _MfmtwSndPackNextEntry\n"
+    "  testq %rax, %rax\n"
+    "  je 2f\n"
+    "  movq %rax, %r12\n"
+    "  jmpq *_g_mfmtw_ret_snd_loop_cont(%rip)\n"
+    "2:\n"
+    "  jmpq *_g_mfmtw_ret_snd_loop_exit(%rip)\n");
+}  // extern "C"
+
+void ApplyPackSafetyPatches(HookStats* stats) {
+  Recorder record{stats};
+
+  g_mfmtw_ret_anim_pack_exit = static_cast<uint64_t>(GameAddr(0x1004b4f2cULL));
+  g_mfmtw_ret_skel_pack_exit = static_cast<uint64_t>(GameAddr(0x1004b421cULL));
+  g_mfmtw_ret_evt_pack_exit = static_cast<uint64_t>(GameAddr(0x1003cbd35ULL));
+  g_mfmtw_ret_snd_pre0_cont = static_cast<uint64_t>(GameAddr(0x1003a12b5ULL));
+  g_mfmtw_ret_snd_loop_cont = static_cast<uint64_t>(GameAddr(0x1003a1432ULL));
+  g_mfmtw_ret_snd_loop_exit = static_cast<uint64_t>(GameAddr(0x1003a153cULL));
+
+  static constexpr uint8_t kMidPackLoop[17] = {
+      0x83, 0x7d, 0xc8, 0x00, 0x0f, 0x84, 0x82, 0xfe, 0xff,
+      0xff, 0x48, 0x8b, 0x85, 0x90, 0xfe, 0xff, 0xff};
+  record(InstallMidFunctionJump(0x1004b50a0ULL, sizeof(kMidPackLoop), kMidPackLoop,
+                                reinterpret_cast<void*>(&StubSafeLoadAnimPack),
+                                "AnimPack_safe_load"));
+  record(InstallMidFunctionJump(0x1004b4390ULL, sizeof(kMidPackLoop), kMidPackLoop,
+                                reinterpret_cast<void*>(&StubSafeLoadSkelPack),
+                                "SkelPack_safe_load"));
+  record(InstallMidFunctionJump(0x1003cbea9ULL, sizeof(kMidPackLoop), kMidPackLoop,
+                                reinterpret_cast<void*>(&StubSafeLoadEvtPack),
+                                "EvtPack_safe_load"));
+
+  static constexpr uint8_t kMidSndPre0[17] = {
+      0x83, 0xbd, 0xac, 0xfe, 0xff, 0xff, 0x00, 0x0f, 0x84,
+      0x8b, 0x02, 0x00, 0x00, 0x49, 0x83, 0xc4, 0x18};
+  record(InstallMidFunctionJump(0x1003a12a4ULL, sizeof(kMidSndPre0), kMidSndPre0,
+                                reinterpret_cast<void*>(&StubSndPackStartEntry),
+                                "SndPack_safe_start"));
+
+  static constexpr uint8_t kMidSndStep[19] = {
+      0x41, 0xff, 0xc6, 0x49, 0x8d, 0x7c, 0x24, 0x18, 0xe8, 0x69,
+      0xbb, 0x6a, 0x01, 0x83, 0xc0, 0x1c, 0x49, 0x01, 0xc4};
+  record(InstallMidFunctionJump(0x1003a141fULL, sizeof(kMidSndStep), kMidSndStep,
+                                reinterpret_cast<void*>(&StubSndPackNextEntry),
+                                "SndPack_safe_step"));
+
+  static constexpr uint8_t kPreSndEntryMap[14] = {
+      0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0xff, 0x47,
+      0x1c, 0x48, 0x83, 0x7f, 0x20, 0x00};
+  record(InstallDetour(0x1003a18a0ULL, 14, kPreSndEntryMap,
+                       sizeof(kPreSndEntryMap), reinterpret_cast<void*>(&HookedSndPackEntryMap),
+                       reinterpret_cast<void**>(&g_orig_snd_entry_map), "SndPackEntry_map"));
+
+  static constexpr uint8_t kPreMemReadStr[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28};
+  record(InstallDetour(0x100243e10ULL, 17, kPreMemReadStr,
+                       sizeof(kPreMemReadStr), reinterpret_cast<void*>(&HookedMemStreamReadString),
+                       reinterpret_cast<void**>(&g_orig_mem_stream_read_str),
+                       "MemStream_read_string"));
+
+  static constexpr uint8_t kPreMemReadHStr[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x54, 0x53, 0x49, 0x89, 0xf6, 0x48, 0x89, 0xfb};
+  record(InstallDetour(0x100243ed0ULL, 17, kPreMemReadHStr,
+                       sizeof(kPreMemReadHStr),
+                       reinterpret_cast<void*>(&HookedMemStreamReadHashedString),
+                       reinterpret_cast<void**>(&g_orig_mem_stream_read_hstr),
+                       "MemStream_read_hashed_string"));
+
+  static constexpr uint8_t kPreMemReadUtf16[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18};
+  record(InstallDetour(0x100243f40ULL, 17, kPreMemReadUtf16,
+                       sizeof(kPreMemReadUtf16),
+                       reinterpret_cast<void*>(&HookedMemStreamReadUtf16String),
+                       reinterpret_cast<void**>(&g_orig_mem_stream_read_utf16),
+                       "MemStream_read_utf16_string"));
 }
 
 // Checks every site of a group before writing any of them: a half-moved table would be worse than
@@ -829,6 +1371,7 @@ HookStats InstallEngineSafetyHooks() {
   ApplyAllOrNothing(&stats, "formation template lookup guards", ApplyFormationSafetyPatches);
   ApplyAllOrNothing(&stats, "mod data path resolution", ApplyModDataPathResolutionPatches);
   ApplyAllOrNothing(&stats, "rigid model & projectile safety guards", ApplyRigidModelSafetyPatches);
+  ApplyAllOrNothing(&stats, "pack file & binary stream bounds guards", ApplyPackSafetyPatches);
 
   std::fprintf(stderr, "[ironcrown-feral][safety] engine overflow fixes: installed=%d failed=%d\n",
                stats.installed, stats.failed);

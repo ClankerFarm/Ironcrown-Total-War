@@ -1,3 +1,4 @@
+#include "stability.h"
 #include "hooks_viewport.h"
 
 #include <chrono>
@@ -37,6 +38,7 @@ void RestorePacketViewport(void* packet) {
   {
     std::lock_guard<std::mutex> lock(g_guard_mu);
     if (!g_guard.Filter(&vp)) return;
+    ironstats::Record(ironstats::ViewportRestored);
     ++g_restored_frames;
     const auto now = std::chrono::steady_clock::now();
     if (g_restored_frames == 1 || now - g_last_report > std::chrono::seconds(5)) {

@@ -1735,6 +1735,9 @@ uint32_t HookedDozeGetKeyboardState(uint8_t* ks) {
     ks[kVkHome] = 0;
   }
 
+  // Free look owns the middle button; the stock drag camera must not see it as well.
+  if (cfg.free_look && IsFreeLookHeld()) ks[kVkMButton] = 0;
+
   if (text_active || raw.cmd || raw.ctrl || raw.opt) return res;
   // In FPS keyset (keyset = 1), W/A/S/D already pan natively in both campaign and battle while
   // arrow keys may be unbound; avoid remapping or suppressing them when keyset == 1 is active.
@@ -1870,6 +1873,8 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
     }
   }
 
+  if (cfg.free_look && msg == kWmMButtonDown && IsFreeLookHeld()) return 0;
+
   if (cfg.campaign_rotate_camera && IsStratCameraActive() && !text_active) {
     if (msg == kWmMButtonDown || msg == kWmMButtonUp) return 0;
     if (msg == kWmKeyDown || msg == kWmKeyUp || msg == kWmSysKeyDown || msg == kWmSysKeyUp) {
@@ -1931,7 +1936,6 @@ int64_t HookedCoreInputWndProc(void* hWnd, uint32_t msg, uint64_t wParam, int64_
 
   (void)kVkLButton;
   (void)kVkRButton;
-  (void)kVkMButton;
   (void)kVkShift;
   (void)kVkLShift;
   (void)kVkRShift;
@@ -2163,7 +2167,7 @@ HookStats InstallInputBattleHooks() {
   if (cfg.m2ex_mode || cfg.wasd || cfg.cmd_drag || cfg.fps_overlay || cfg.session_timer ||
       cfg.fps_limit > 0 || cfg.clear_formation_markers || cfg.unlimited_men ||
       cfg.no_event_cutscenes || cfg.battle_ai_control || cfg.diagnostic_log ||
-      cfg.expanded_console) {
+      cfg.expanded_console || cfg.free_look) {
     static constexpr uint8_t kPreGetKeyboardState[14] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48, 0x81, 0xec, 0xd0, 0x00, 0x00, 0x00};
     record(InstallDetour(addr::kFnDozeGetKeyboardState, 14, kPreGetKeyboardState,

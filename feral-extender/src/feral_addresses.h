@@ -412,6 +412,8 @@ inline constexpr uint64_t kPatchSlashScanSites[4] = {
 };
 
 // ── Windowed-mode mouse confinement & warp hooks ─────────────────────────────
+// Feral's mouse manager; its first byte is 1 while the pointer follows the mouse.
+inline constexpr uint64_t kMouseManager = 0x103979560ULL;
 inline constexpr uint64_t kFnConstrainCursorToWindow = 0x100e0c870ULL; // 18B clean
 inline constexpr uint64_t kFnApplyMouseAssociated = 0x100eb6be0ULL;    // 18B clean
 inline constexpr uint64_t kFnWarpCursor = 0x100eb68f0ULL;              // 20B clean
@@ -733,6 +735,10 @@ inline constexpr uint64_t kScriptCounterTablePtrPtr = 0x1038cd7a8ULL;
 // Battle camera height global (float) written by CAM_CONTROLLER_RTS at 0x100392324/0x100392339.
 inline constexpr uint64_t kBattleCamHeight = 0x101faf29cULL;
 inline constexpr uint64_t kBattleRtsTargetXyz = 0x103a69d68ULL;      // float[3] RTS camera focus target
+inline constexpr uint64_t kBattleRtsYaw = 0x103a69d74ULL;            // uint16 heading, 0 = +z, grows to +x
+inline constexpr uint64_t kVtRtsCamHandleInputSlot = 0x101e38308ULL; // CAM_CONTROLLER_RTS vtable +0x28
+inline constexpr uint64_t kFnRtsCamHandleInputExpected = 0x100391f50ULL; // void (cam, int32 cmd, float amount)
+inline constexpr uint64_t kFnCamMgrSetEyeLook = 0x100505110ULL;      // void (cam_mgr, eye[3], look[3], u8 smooth)
 inline constexpr uint64_t kFnBattleClampMapXz = 0x1009a7f90ULL;      // void (float xz[2])
 inline constexpr uint64_t kFnBattleGetGroundHeight = 0x1009edf20ULL; // float (u32 include_buildings, float x, float z)
 inline constexpr uint64_t kInsnRtsStoreMaxHeight = 0x100392339ULL;   // 10B movl $40.0f, height(%rip)

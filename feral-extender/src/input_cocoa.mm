@@ -54,6 +54,10 @@ uint64_t g_drag_event_ms = 0;     // Last press or drag motion of a formation dr
 uint64_t g_drag_up_since_ms = 0;  // See IsDragReleaseLost.
 mfmtw::qol::InputFilterState g_filter{};
 std::atomic<float> g_backing_scale{1.0f};
+std::atomic<float> g_view_aspect{16.0f / 9.0f};
+uint64_t g_free_look_up_since_ms = 0;  // See IsDragReleaseLost.
+std::atomic<bool> g_pointer_frozen{false};
+std::atomic<bool> g_pointer_hide_wanted{false};
 bool g_swizzled = false;
 
 std::atomic<bool> g_tactical_zoom_toggle{false};
@@ -142,6 +146,31 @@ bool ReadContentPoint(NSEvent* event, mfmtw::qol::ClickEdge* out, bool allow_out
 
 uint32_t ModifierMk(const mfmtw::qol::InputEvent& ev) {
   return (ev.mod_shift ? 0x4u : 0u) | (ev.mod_ctrl ? 0x8u : 0u);  // MK_SHIFT, MK_CONTROL
+}
+
+// Hides or shows the pointer to match g_pointer_hide_wanted. AppKit counts hides, so each one must
+// be undone exactly once. Main thread only.
+void SyncPointerHidden() {
+  static bool hidden = false;
+  const bool wanted = g_pointer_hide_wanted.load();
+  if (hidden == wanted) return;
+  hidden = wanted;
+  if (wanted) [NSCursor hide];
+  else [NSCursor unhide];
+}
+
+// While the middle button turns the camera the pointer is hidden and held still, so the view can
+// keep turning past the edge of the screen and the pointer comes back where it was. Feral's
+// fullscreen mode may already have detached the pointer; it is then only hidden.
+void SetPointerCaptured(bool captured) {
+  if (g_pointer_hide_wanted.exchange(captured) != captured) {
+    if ([NSThread isMainThread]) SyncPointerHidden();
+    else dispatch_async(dispatch_get_main_queue(), ^{ SyncPointerHidden(); });
+  }
+  if (g_pointer_frozen.load() == captured) return;
+  if (captured && *GamePtr<const uint8_t>(addr::kMouseManager) == 0) return;
+  g_pointer_frozen.store(captured);
+  CGAssociateMouseAndMouseCursorPosition(!captured);
 }
 
 // Only clicks the game window itself takes: a focus-acquiring click (window not yet key)
@@ -394,6 +423,7 @@ bool ProcessCocoaEvent(NSEvent* event) {
       ev.kind = mfmtw::qol::EventKind::MouseMotion;
       ev.motion_xrel = static_cast<int32_t>([event deltaX]);
       ev.motion_frac = static_cast<float>([event deltaX]) - static_cast<float>(ev.motion_xrel);
+      ev.motion_dy = static_cast<float>([event deltaY]);
       track_in_filter = true;
       allow_swallow = true;
       break;
@@ -498,6 +528,16 @@ bool ProcessCocoaEvent(NSEvent* event) {
     ev.strat_camera_active = IsStratCameraActive();
     ev.battle_camera_active = IsBattleCameraActive();
     ev.battle_fps_keyset = IsBattleFpsKeysetActive();
+    if (cfg.free_look && ev.button == mfmtw::qol::kMouseButtonMiddle) {
+      ev.time_ms = SteadyMs();
+      mfmtw::qol::ClickEdge p;
+      if (ReadContentPoint(event, &p, /*allow_outside=*/false)) {
+        g_view_aspect.store(static_cast<float>(p.view_w) / static_cast<float>(p.view_h),
+                            std::memory_order_relaxed);
+        ev.free_look_camera = ev.strat_camera_active || IsRtsBattleCameraActive() ||
+                              IsTotalWarBattleCameraActive();
+      }
+    }
   }
 
   bool swallow = false;
@@ -520,10 +560,25 @@ bool ProcessCocoaEvent(NSEvent* event) {
         mfmtw::qol::DiagLog("input", "cleared stale strat_mmb_down on LMB down");
       }
 
+      // Plain motion means no button is down, so the release of a free look was lost.
+      if (g_filter.free_look_held &&
+          (type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDown) &&
+          ([NSEvent pressedMouseButtons] & (1u << 2)) == 0) {
+        mfmtw::qol::EndFreeLook(g_filter);
+        SetPointerCaptured(false);
+        mfmtw::qol::DiagLog("camera", "free look ended: release never arrived");
+      }
+
+      const bool look_before = g_filter.free_look_held;
       const auto drag_before = g_filter.battle_drag_mode;
       const bool consumed = mfmtw::qol::TransformInputEvent(
           ev, g_filter, cfg.wasd, cfg.cmd_drag, cfg.campaign_rotate_camera,
-          text_active, cfg.drag_rotate_option, cfg.m2ex_mode);
+          text_active, cfg.drag_rotate_option, cfg.m2ex_mode, cfg.free_look);
+      if (g_filter.free_look_held != look_before) {
+        g_free_look_up_since_ms = 0;
+        SetPointerCaptured(g_filter.free_look_held);
+        mfmtw::qol::DiagLog("camera", "free look %s", g_filter.free_look_held ? "held" : "released");
+      }
       swallow = allow_swallow && consumed;
       if (drag_before != mfmtw::qol::FormationDragMode::None &&
           g_filter.battle_drag_mode == mfmtw::qol::FormationDragMode::None) {
@@ -686,6 +741,7 @@ void HandleFocusLost() {
   mfmtw::qol::TransformInputEvent(ev, g_filter, cfg.wasd, cfg.cmd_drag,
                                    cfg.campaign_rotate_camera, false,
                                    cfg.drag_rotate_option, cfg.m2ex_mode);
+  SetPointerCaptured(false);
 }
 
 }  // namespace
@@ -822,6 +878,13 @@ bool IsRtsBattleCameraActive() {
   return vt == GameAddr(addr::kVtBattleCams[0]);
 }
 
+bool IsTotalWarBattleCameraActive() {
+  void* top = TopCameraController();
+  if (!top) return false;
+  const uint64_t vt = *reinterpret_cast<const uint64_t*>(top);
+  return vt == GameAddr(addr::kVtBattleCams[1]);
+}
+
 bool IsBattleFpsKeysetActive() {
   auto* keyset = GamePtr<uint32_t>(addr::kActiveKeyset);
   return keyset != nullptr && *keyset == 1;
@@ -910,6 +973,35 @@ void ConsumeStratCameraInput(bool* out_q_down,
     g_filter.strat_reset_yaw = false;
   }
 }
+
+FreeLookInput ConsumeFreeLookInput() {
+  std::lock_guard<std::mutex> lock(g_input_mu);
+  const uint64_t now = SteadyMs();
+  if (g_filter.free_look_held &&
+      mfmtw::qol::IsDragReleaseLost(([NSEvent pressedMouseButtons] & (1u << 2)) != 0, now,
+                                    g_filter.free_look_press_ms, &g_free_look_up_since_ms)) {
+    mfmtw::qol::EndFreeLook(g_filter);
+    g_free_look_up_since_ms = 0;
+    SetPointerCaptured(false);
+    mfmtw::qol::DiagLog("camera", "free look ended: middle button up, release never arrived");
+  }
+  FreeLookInput in;
+  in.held = g_filter.free_look_held;
+  in.reset = g_filter.free_look_reset;
+  in.dx = g_filter.free_look_dx;
+  in.dy = g_filter.free_look_dy;
+  g_filter.free_look_reset = false;
+  g_filter.free_look_dx = 0.0f;
+  g_filter.free_look_dy = 0.0f;
+  return in;
+}
+
+bool IsFreeLookHeld() {
+  std::lock_guard<std::mutex> lock(g_input_mu);
+  return g_filter.free_look_held;
+}
+
+float GetGameViewAspect() { return g_view_aspect.load(std::memory_order_relaxed); }
 
 bool ConsumeTacticalZoomToggle() {
   return g_tactical_zoom_toggle.exchange(false, std::memory_order_relaxed);
