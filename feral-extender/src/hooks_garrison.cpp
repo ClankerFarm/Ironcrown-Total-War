@@ -95,6 +95,10 @@ ArmyMergeFn g_orig_army_merge = nullptr;
 using ArmyDoMergeFn = void (*)(void* target, void* source);
 using ArmyCanTakeUnitsFn = uint8_t (*)(void* target, void* unit_list);
 ArmyDoMergeFn g_orig_army_do_merge = nullptr;
+using ResidenceCanAdmitFn = uint8_t (*)(void* residence, void* character);
+using CharacterSettleFn = void (*)(void* character);
+ResidenceCanAdmitFn g_orig_residence_can_admit = nullptr;
+CharacterSettleFn g_orig_character_settle = nullptr;
 ArmyCanTakeUnitsFn g_orig_army_can_take_units_a = nullptr;
 ArmyCanTakeUnitsFn g_orig_army_can_take_units_b = nullptr;
 ArmyMoveFn g_orig_army_move1 = nullptr;
@@ -979,8 +983,51 @@ int MusterGarrison(void* sett, void* faction, bool initial_only) {
   return raised;
 }
 
+// The settlement of the character's own faction on the tile where the character stands, or nullptr.
+void* OwnSettlementUnder(void* character) {
+  if (!character) return nullptr;
+  void** vt = *reinterpret_cast<void***>(character);
+  if (!vt) return nullptr;
+  const auto* pos = reinterpret_cast<const addr::Pos2i* (*)(void*)>(vt[0xD8 / 8])(character);
+  if (!pos) return nullptr;
+  void* residence =
+      GameFn<void* (*)(void*, const addr::Pos2i*)>(addr::kFnStratMapResidenceAt)(nullptr, pos);
+  if (!residence) return nullptr;
+  void** rvt = *reinterpret_cast<void***>(residence);
+  if (!rvt) return nullptr;
+  void* sett = reinterpret_cast<void* (*)(void*)>(rvt[0x40 / 8])(residence);
+  if (!sett || sett != residence) return nullptr;
+  void* owner = *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x270);
+  return owner && owner == GameFn<void* (*)(void*)>(addr::kFnCharacterGetFaction)(character)
+             ? sett
+             : nullptr;
+}
+
+// Armies left standing on top of their own city: builds before 0.4.7 saved them there after a battle
+// beside the city. Settling them again now lets them in.
+void ReturnStrandedArmies(void* faction) {
+  auto** chars = *reinterpret_cast<void** const*>(static_cast<const char*>(faction) + 0x1E8);
+  const uint32_t count = std::min<uint32_t>(
+      *reinterpret_cast<const uint32_t*>(static_cast<const char*>(faction) + 0x1F4), 4096u);
+  std::vector<void*> stranded;
+  for (uint32_t i = 0; i < count && chars; ++i) {
+    void* ch = chars[i];
+    if (!ch || *reinterpret_cast<const uint8_t*>(static_cast<const char*>(ch) + 0x108) != 0) continue;
+    void* army = *reinterpret_cast<void* const*>(static_cast<const char*>(ch) + 0x180);
+    if (!army || *reinterpret_cast<const uint8_t*>(static_cast<const char*>(army) + 0xC4) != 0) continue;
+    void* sett = OwnSettlementUnder(ch);
+    if (!sett) continue;
+    void* main_army = *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x68);
+    if (IsDefenderArmy(army) || (main_army != army && IsDefenderArmy(main_army))) {
+      stranded.push_back(ch);
+    }
+  }
+  for (void* ch : stranded) GameFn<CharacterSettleFn>(addr::kFnCharacterSettle)(ch);
+}
+
 void MaintainGarrisons(void* faction) {
   if (!faction || !g_db.loaded) return;
+  ReturnStrandedArmies(faction);
 
   // Disband defender armies belonging to settlements no longer owned by this faction.
   const uint32_t army_count = std::min<uint32_t>(
@@ -1445,6 +1492,52 @@ uint8_t HookedArmyCanTakeUnitsA(void* target, void* unit_list) {
 uint8_t HookedArmyCanTakeUnitsB(void* target, void* unit_list) {
   return CheckIgnoringGarrison(target,
                                [&] { return g_orig_army_can_take_units_b(target, unit_list); });
+}
+
+// A battle beside a city takes its army out, and HookedDetachPrimaryArmy hands the main army slot to
+// the garrison meanwhile. The engine admits an army only into an empty slot, so the returning army was
+// refused and stood on top of the city, unselectable. The garrison does not count as occupying the
+// slot: the engine then puts the returning army there and the garrison stays beside it, still resident.
+uint8_t HookedResidenceCanAdmit(void* residence, void* character) {
+  if (residence && character && mfmtw::qol::GetConfig().garrisons) {
+    auto* slot = reinterpret_cast<void**>(static_cast<char*>(residence) + 0x68);
+    void* garrison = *slot;
+    void* army = *reinterpret_cast<void* const*>(static_cast<const char*>(character) + 0x180);
+    if (garrison && army && army != garrison && !IsDefenderArmy(army) &&
+        GarrisonOnlySettlement(garrison) == residence) {
+      *slot = nullptr;
+      const uint8_t ok = g_orig_residence_can_admit(residence, character);
+      *slot = garrison;
+      mfmtw::qol::DiagLog("garrison", "army of %u returns to sett=%p beside garrison of %u: %s",
+                          ArmyUnitCount(army), residence, ArmyUnitCount(garrison),
+                          ok ? "admitted" : "refused");
+      return ok;
+    }
+  }
+  return g_orig_residence_can_admit(residence, character);
+}
+
+// A garrison gets a captain on the city tile for the length of a siege battle but never leaves the
+// city, so there is nothing to put back: its captain retires, as any captain does on entering a town.
+void HookedCharacterSettle(void* character) {
+  if (character && mfmtw::qol::GetConfig().garrisons &&
+      *reinterpret_cast<const uint8_t*>(static_cast<const char*>(character) + 0x1B8) == 0) {
+    void* army = *reinterpret_cast<void* const*>(static_cast<const char*>(character) + 0x180);
+    if (army && IsDefenderArmy(army)) {
+      constexpr uint32_t kCaptain = 6u;
+      void** vt = *reinterpret_cast<void***>(character);
+      void* sett = OwnSettlementUnder(character);
+      if (sett &&
+          *reinterpret_cast<void* const*>(static_cast<const char*>(army) + 0x168) == sett &&
+          reinterpret_cast<uint32_t (*)(void*)>(vt[0x100 / 8])(character) == kCaptain) {
+        GameFn<void (*)(void*)>(addr::kFnCharacterReleaseArmy)(character);
+        GameFn<void (*)(void*)>(addr::kFnCharacterRetireCaptain)(character);
+        mfmtw::qol::DiagLog("garrison", "garrison captain retired sett=%p army=%p", sett, army);
+        return;
+      }
+    }
+  }
+  g_orig_character_settle(character);
 }
 
 bool IsResidentGarrison(void* army) {
@@ -2940,6 +3033,22 @@ HookStats InstallGarrisonHooks() {
     static constexpr uint8_t kPreArmyCanTakeUnits[17] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
         0x55, 0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
+    static constexpr uint8_t kPreResidenceCanAdmit[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x54, 0x53, 0x49, 0x89, 0xf6, 0x49, 0x89, 0xff};
+    record(InstallDetour(addr::kFnResidenceCanAdmit, 17, kPreResidenceCanAdmit,
+                         sizeof(kPreResidenceCanAdmit),
+                         reinterpret_cast<void*>(&HookedResidenceCanAdmit),
+                         reinterpret_cast<void**>(&g_orig_residence_can_admit),
+                         "GARRISON_RESIDENCE::CanAdmit"));
+    static constexpr uint8_t kPreCharacterSettle[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18};
+    record(InstallDetour(addr::kFnCharacterSettle, 17, kPreCharacterSettle,
+                         sizeof(kPreCharacterSettle),
+                         reinterpret_cast<void*>(&HookedCharacterSettle),
+                         reinterpret_cast<void**>(&g_orig_character_settle),
+                         "CHARACTER::Settle"));
     record(InstallDetour(addr::kFnArmyDoMerge, 17, kPreArmyDoMerge, sizeof(kPreArmyDoMerge),
                          reinterpret_cast<void*>(&HookedArmyDoMerge),
                          reinterpret_cast<void**>(&g_orig_army_do_merge),

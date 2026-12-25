@@ -7,7 +7,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "feral_addresses.h"
@@ -30,6 +34,10 @@ using DevconExecuteFn = uint8_t (*)(void* devcon, const char* cmdline, char* out
 using CharacterDebitMpFn = void (*)(void* ch, uint8_t sync_army, float cost);
 using WeatherSelectPatternFn = void* (*)(void* db, uint32_t season, uint32_t climate, void* rng);
 using FeralPrefsGetBoolFn = uint8_t (*)(void* prefs, void* key_nstring);
+using AvailConstrPopFn = void (*)(void* frame, int32_t mode, addr::TrackedRef32 sett_ref);
+using AvailTrainPopSettFn = void (*)(void* frame, addr::TrackedRef32 sett_ref);
+using AvailTrainPopMercsFn = void (*)(void* frame, int32_t queued_cnt, addr::TrackedRef32 army_ref);
+using ScrollCloseFn = void (*)(void* scroll, uint8_t arg1, uint8_t arg2);
 
 UiUnitCardDrawFn g_orig_ui_unit_card_draw = nullptr;
 GetTileVisXYFn g_orig_get_tile_vis_xy = nullptr;
@@ -40,6 +48,14 @@ DevconExecuteFn g_orig_devcon_execute = nullptr;
 CharacterDebitMpFn g_orig_character_debit_mp = nullptr;
 WeatherSelectPatternFn g_orig_weather_select_pattern = nullptr;
 FeralPrefsGetBoolFn g_orig_feral_prefs_get_bool = nullptr;
+AvailConstrPopFn g_orig_avail_constr_pop = nullptr;
+AvailTrainPopSettFn g_orig_avail_train_pop_units = nullptr;
+AvailTrainPopSettFn g_orig_avail_train_pop_retrain = nullptr;
+AvailTrainPopSettFn g_orig_avail_train_pop_agents = nullptr;
+AvailTrainPopMercsFn g_orig_avail_train_pop_mercs = nullptr;
+ScrollCloseFn g_orig_own_sett_scroll_close = nullptr;
+ScrollCloseFn g_orig_own_char_scroll_close = nullptr;
+mfmtw::qol::ScrollPreserveTracker g_scroll_preserve;
 uint32_t g_weather_reroll_state = 0x5a17c391u;
 
 // Faction number whose moves are free, or -1. A number, not the FACTION pointer: that one changes
@@ -57,6 +73,14 @@ void RefreshSettlementUi(void* sett) {
   void* strat_ui = *GamePtr<void*>(addr::kStratUiPtr);
   if (!strat_ui) return;
   GameFn<void (*)(void*, void*, int32_t)>(addr::kFnRefreshSettlementUiRq)(strat_ui, sett, 0);
+}
+
+// After a queue command: also the construction and recruitment lists, as after the game's own queue
+// changes. Without this an open settlement scroll keeps offering what has just been built.
+void RefreshSettlementQueues(void* sett) {
+  RefreshSettlementUi(sett);
+  void* strat_ui = *GamePtr<void*>(addr::kStratUiPtr);
+  if (sett && strat_ui) GameFn<void (*)(void*, void*, int32_t)>(0x1007964a0ULL)(strat_ui, sett, 1);
 }
 
 void ApplyTreasuryDelta(void* faction, int64_t delta) {
@@ -678,21 +702,306 @@ bool HandleRemoveUnitCaps(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_b
   return true;
 }
 
-// Completes a settlement's whole queue; returns how many items are left because they cannot be
-// completed. The game finishes one item per call, and finishing one can make the next possible.
+// Completes a settlement's whole queue; what is left could not be completed.
+// The game starts what it can and finishes it on each call (1000 build points). Only the head can
+// hold the construction queue up, so a blocked head is moved to the back (the game's own command,
+// 0x1006ab400) until every remaining item has had its turn there; then the order is put back.
 // Item counts: construction queue +0x480 (count +0x2F0), recruitment queue +0x2D0 (count +0x190).
-uint32_t DrainQueue(void* sett, bool recruitment) {
+struct Drained {
+  uint32_t left = 0;
+  uint32_t removed = 0;  // broken items dropped (refunded), see hooks_limits.cpp
+  bool money = false;    // some of what is left cannot be paid for
+  bool slots = false;    // no recruitment slot for some of it
+  bool other = false;    // requirements
+  Drained& operator+=(const Drained& d) {
+    left += d.left;
+    removed += d.removed;
+    money |= d.money;
+    slots |= d.slots;
+    other |= d.other;
+    return *this;
+  }
+};
+
+// Why the item at this place in the queue did not complete.
+void NoteBlocked(void* sett, bool recruitment, uint32_t i, Drained& d) {
+  char* queue = static_cast<char*>(sett) + (recruitment ? 0x2D0u : 0x480u);
+  auto item = GameFn<char* (*)(void*, uint32_t)>(recruitment ? 0x1001c9530ULL : 0x1001cce00ULL)(queue, i);
+  if (!item) return;
+  if (item[recruitment ? 0x21 : 0x48] != 0) {  // started or paid for
+    d.other = true;
+  } else if (recruitment && !GameFn<uint8_t (*)(void*, uint32_t)>(0x1001cca00ULL)(queue, i)) {
+    d.slots = true;
+  } else if (!GameFn<uint8_t (*)(void*, void*)>(recruitment ? 0x1001c8fb0ULL : 0x1001ccdd0ULL)(queue,
+                                                                                               item)) {
+    d.money = true;
+  } else {
+    d.other = true;
+  }
+}
+
+Drained DrainQueue(void* sett, bool recruitment) {
   auto process = GameFn<void (*)(void*)>(recruitment ? addr::kFnSettlementProcessRq
                                                      : addr::kFnSettlementProcessCq);
+  auto move = GameFn<void (*)(void*, uint32_t, uint32_t)>(0x1006ab400ULL);
   const auto* count = reinterpret_cast<const uint32_t*>(static_cast<const char*>(sett) +
                                                         (recruitment ? 0x460u : 0x770u));
-  uint32_t last = *count;
-  for (int i = 0, stuck = 0; i < 64 && last != 0u && stuck < 3; ++i) {
+  const uint32_t removed_before = RemovedQueueItemCount();
+  Drained d;
+  uint32_t tried = 0;  // calls in a row that completed nothing
+  for (int i = 0; i < 128 && *count != 0u; ++i) {
+    const uint32_t before = *count;
     process(sett);
-    stuck = *count >= last ? stuck + 1 : 0;
-    last = *count;
+    if (*count < before) {
+      tried = 0;
+      continue;
+    }
+    ++tried;
+    if (recruitment) {
+      if (tried >= 2u) break;
+      continue;
+    }
+    if (tried >= *count) {
+      if (*count > 1u) move(sett, 0, *count - 1u);  // every item moved once: original order again
+      break;
+    }
+    move(sett, 0, *count - 1u);
   }
-  return last;
+  d.left = *count;
+  d.removed = RemovedQueueItemCount() - removed_before;
+  for (uint32_t i = 0; i < d.left && i < 10u; ++i) NoteBlocked(sett, recruitment, i, d);
+  return d;
+}
+
+// The end of a queue command's answer: what was left, why, and what was thrown out.
+std::string QueueNotes(const Drained& d) {
+  std::string text;
+  if (d.left > 0) {
+    std::string why;
+    auto add = [&](const char* reason) { why += why.empty() ? reason : std::string(", ") + reason; };
+    if (d.money) add("not enough money");
+    if (d.slots) add("no free recruitment slot");
+    if (d.other || why.empty()) add("requirements not met");
+    text += "; " + std::to_string(d.left) + " queued item(s) cannot be completed (" + why + ")";
+  }
+  if (d.removed > 0) {
+    text += "; removed " + std::to_string(d.removed) + " broken item(s) and refunded them";
+  }
+  return text;
+}
+
+// While a settlement is given everything: money and people enough for any building, and both back to
+// what they were afterwards. The campaign must not notice more than the buildings and the units.
+class FreeOfCharge {
+ public:
+  FreeOfCharge(void* sett, void* faction) : sett_(sett), faction_(faction), money_(Money()), people_(People()) {
+    ApplyTreasuryDelta(faction_, kMoney - money_);
+    if (people_ < kPeople) SetPeople(kPeople);
+  }
+  ~FreeOfCharge() {
+    ApplyTreasuryDelta(faction_, static_cast<int64_t>(money_) - Money());
+    if (people_ > 0) SetPeople(people_);
+  }
+  FreeOfCharge(const FreeOfCharge&) = delete;
+  FreeOfCharge& operator=(const FreeOfCharge&) = delete;
+
+ private:
+  static constexpr int64_t kMoney = 1000000000;
+  static constexpr int32_t kPeople = 50000;  // above what any level asks for, as max_population
+  int32_t Money() const {
+    return *reinterpret_cast<const int32_t*>(static_cast<const char*>(faction_) + 0xC68);
+  }
+  int32_t People() const {
+    void** vt = *reinterpret_cast<void***>(sett_);
+    return vt && vt[0x118 / 8] ? reinterpret_cast<int32_t (*)(void*)>(vt[0x118 / 8])(sett_) : 0;
+  }
+  void SetPeople(int32_t n) const {
+    GameFn<void (*)(void*, int32_t)>(addr::kFnSetPopulation)(static_cast<char*>(sett_) + 0x2130, n);
+  }
+  void* const sett_;
+  void* const faction_;
+  const int32_t money_;
+  const int32_t people_;
+};
+
+// Takes what was queued by these commands and could not be finished out again, by what it is: the
+// queue is not in the order it was filled in any more. `before` counts what the player had queued.
+using QueuedThing = std::pair<void*, uint32_t>;
+template <typename Identify, typename Remove>
+uint32_t TakeOutOfQueue(const std::map<QueuedThing, uint32_t>& before, const std::set<QueuedThing>& ours,
+                        const uint32_t* count, Identify identify, Remove remove) {
+  uint32_t taken = 0;
+  for (const QueuedThing& thing : ours) {
+    uint32_t now = 0;
+    for (uint32_t i = 0; i < *count; ++i) now += identify(i) == thing;
+    const auto had = before.find(thing);
+    uint32_t extra = now - std::min(now, had == before.end() ? 0u : had->second);
+    for (uint32_t i = *count; i-- > 0u && extra > 0u;) {
+      if (i >= *count || identify(i) != thing) continue;
+      remove(i);
+      --extra;
+      ++taken;
+    }
+  }
+  return taken;
+}
+
+struct Everything {
+  uint32_t done = 0;
+  uint32_t left = 0;
+};
+
+// Builds what the settlement's own construction list offers, asks again (a building opens the next
+// level and other buildings) and stops when nothing new comes. City/castle conversions are left
+// alone. Of buildings that exclude each other, such as temples, the first one offered is built.
+Everything BuildEverythingIn(void* sett) {
+  struct BuildOptions {  // the game's list: a first block of 16 items, more blocks behind it
+    void* items = nullptr;
+    void* next = nullptr;
+    void* previous = nullptr;
+    uint32_t capacity = 16u;
+    uint32_t count = 0u;
+  };
+  static_assert(sizeof(BuildOptions) == 0x20);
+  auto options_of = GameFn<void (*)(void*, void*, uint32_t, uint32_t, uint32_t)>(addr::kFnSettlementBuildOptions);
+  auto count_of = GameFn<uint32_t (*)(void*)>(addr::kFnBuildOptionsCount);
+  auto item_at = GameFn<char* (*)(void*, uint32_t)>(addr::kFnBuildOptionsAt);
+  auto queue_it = GameFn<uint8_t (*)(void*, void*)>(addr::kFnSettlementQueueBuilding);
+  auto cancel = GameFn<void (*)(void*, uint32_t)>(addr::kFnSettlementCancelBuilding);
+  const auto* queued = reinterpret_cast<const uint32_t*>(static_cast<const char*>(sett) + 0x770);
+  Everything total;
+  std::set<QueuedThing> tried;  // chain and level: everything gets one try
+  auto identify = [](const char* item) {
+    return QueuedThing{*reinterpret_cast<void* const*>(item + 0x08),
+                       *reinterpret_cast<const uint32_t*>(item + 0x20) |
+                           *reinterpret_cast<const uint32_t*>(item) << 16u};
+  };
+  auto queued_at = [&](uint32_t i) {
+    return identify(GameFn<const char* (*)(void*, uint32_t)>(0x1001cce00ULL)(static_cast<char*>(sett) + 0x480, i));
+  };
+  constexpr uint32_t kMaxRounds = 1000u;
+  for (uint32_t round = 0; round < kMaxRounds; ++round) {
+    const uint32_t before = *queued;  // the player's own, if something of it cannot be built
+    std::map<QueuedThing, uint32_t> own;
+    for (uint32_t i = 0; i < before; ++i) ++own[queued_at(i)];
+    std::set<QueuedThing> ours;
+    BuildOptions list;
+    list.items = ::operator new[](16u * 0x50u);
+    options_of(sett, &list, 1u, 1u, 0u);
+    const uint32_t n = std::min<uint32_t>(count_of(&list), 4096u);
+    for (uint32_t i = 0; i < n && *queued < 6u; ++i) {
+      char* item = item_at(&list, i);
+      const uint32_t kind = item ? *reinterpret_cast<const uint32_t*>(item) : 4u;
+      if (kind > 2u) continue;
+      const QueuedThing what = identify(item);
+      if (!what.first || !tried.insert(what).second) continue;
+      if (queue_it(sett, item)) ours.insert(what);
+    }
+    GameFn<void (*)(void*)>(addr::kFnBuildOptionsFree)(&list);
+    if (*queued <= before) break;  // nothing new was accepted
+    const uint32_t added = *queued - before;
+    DrainQueue(sett, false);
+    const uint32_t stuck = TakeOutOfQueue(own, ours, queued, queued_at, [&](uint32_t i) { cancel(sett, i); });
+    total.done += added - std::min(added, stuck);
+    total.left += stuck;
+  }
+  return total;
+}
+
+// Recruits one of everything the settlement's own recruitment list offers. A unit whose pool is
+// empty at the moment gets one for this; its pool is put back unless the unit was recruited.
+Everything RecruitEverythingIn(void* sett) {
+  struct Items {  // std::vector of 0x28-byte items
+    char* begin = nullptr;
+    char* end = nullptr;
+    char* capacity = nullptr;
+  };
+  auto* pool = static_cast<char*>(sett) + 0x20A8;
+  auto entries = [&] { return *reinterpret_cast<char* const*>(pool + 0x08); };
+  auto entry_count = [&] {
+    return entries() ? std::min<uint32_t>(*reinterpret_cast<const uint32_t*>(pool + 0x14), 4096u) : 0u;
+  };
+  std::vector<std::tuple<uint32_t, uint32_t, float>> raised;  // place, unit number, what it had
+  for (uint32_t i = 0; i < entry_count(); ++i) {
+    auto* have = reinterpret_cast<float*>(entries() + i * 8u + 4u);
+    if (*have >= 1.0f) continue;
+    raised.emplace_back(i, *reinterpret_cast<const uint32_t*>(entries() + i * 8u), *have);
+    *have = 1.0f;
+  }
+  auto queue_it = GameFn<uint8_t (*)(void*, void*)>(addr::kFnSettlementQueueRecruit);
+  auto remove = GameFn<void (*)(void*, uint32_t, uint8_t, uint8_t)>(addr::kFnSettlementRemoveQueueItem);
+  const auto* queued = reinterpret_cast<const uint32_t*>(static_cast<const char*>(sett) + 0x460);
+  Everything total;
+  std::set<QueuedThing> tried;  // unit and kind: everything gets one try
+  auto identify = [](const char* item) {
+    return QueuedThing{*reinterpret_cast<void* const*>(item), *reinterpret_cast<const uint16_t*>(item + 0x10)};
+  };
+  auto queued_at = [&](uint32_t i) {
+    return identify(GameFn<const char* (*)(void*, uint32_t)>(addr::kFnRecruitQueueAt)(static_cast<char*>(sett) + 0x2D0, i));
+  };
+  constexpr uint32_t kMaxRounds = 1000u;
+  for (uint32_t round = 0; round < kMaxRounds; ++round) {
+    const uint32_t before = *queued;
+    std::map<QueuedThing, uint32_t> own;
+    for (uint32_t i = 0; i < before; ++i) ++own[queued_at(i)];
+    std::set<QueuedThing> ours;
+    Items list;
+    GameFn<void (*)(void*, void*)>(addr::kFnSettlementRecruitOptions)(sett, &list);
+    for (char* item = list.begin; item && item + 0x28 <= list.end && *queued < 9u; item += 0x28) {
+      const uint8_t type = static_cast<uint8_t>(item[0x11]);
+      if (type == 3u || type == 4u) continue;  // retraining
+      const QueuedThing what = identify(item);
+      if (tried.insert(what).second && queue_it(sett, item)) ours.insert(what);
+    }
+    ::operator delete(list.begin);
+    if (*queued <= before) break;
+    const uint32_t added = *queued - before;
+    DrainQueue(sett, true);
+    const uint32_t stuck =
+        TakeOutOfQueue(own, ours, queued, queued_at, [&](uint32_t i) { remove(sett, i, 1u, 1u); });
+    total.done += added - std::min(added, stuck);
+    total.left += stuck;
+  }
+  for (const auto& [i, unit, had] : raised) {
+    if (i >= entry_count() || *reinterpret_cast<const uint32_t*>(entries() + i * 8u) != unit) continue;
+    auto* have = reinterpret_cast<float*>(entries() + i * 8u + 4u);
+    if (*have >= 1.0f) *have = had;
+  }
+  return total;
+}
+
+bool HandleEverything(char* out_buf, const mfmtw::qol::ParsedExtraCommand& cmd) {
+  if (!*GamePtr<void*>(addr::kCampaignPtr)) {
+    WriteConsoleOut(out_buf, "err: campaign not active");
+    return false;
+  }
+  void* sett = GameFn<void* (*)(const char*)>(addr::kFnLookupSettlement)(cmd.target.c_str());
+  void* faction = sett ? *reinterpret_cast<void* const*>(static_cast<const char*>(sett) + 0x270) : nullptr;
+  if (!faction) {
+    WriteConsoleOut(out_buf, "err: settlement not found");
+    return false;
+  }
+  if (*reinterpret_cast<const uint8_t*>(static_cast<const char*>(sett) + 0xF0) != 0) {
+    WriteConsoleOut(out_buf, "err: " + cmd.target + " is under siege");
+    return false;
+  }
+  const bool build = cmd.kind == mfmtw::qol::ParsedExtraCommand::Kind::BuildEverything;
+  Everything total;
+  {
+    const FreeOfCharge free(sett, faction);
+    DrainQueue(sett, !build);  // what is queued already comes first
+    total = build ? BuildEverythingIn(sett) : RecruitEverythingIn(sett);
+  }
+  RefreshSettlementQueues(sett);
+  std::string text = (build ? "Built " : "Recruited ") + std::to_string(total.done) +
+                     (build ? " building(s) in " : " unit(s) and agent(s) in ") + cmd.target;
+  if (total.left > 0) {
+    text += "; " + std::to_string(total.left) + (build ? " could not be built" : " found no room or no slot");
+  } else if (total.done == 0) {
+    text += ": the settlement offers nothing more";
+  }
+  WriteConsoleOut(out_buf, text);
+  return true;
 }
 
 bool HandleFinishAllQueue(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_buf, bool recruitment) {
@@ -706,20 +1015,16 @@ bool HandleFinishAllQueue(const mfmtw::qol::ParsedExtraCommand& cmd, char* out_b
   const uint32_t cnt = std::min<uint32_t>(
       *reinterpret_cast<const uint32_t*>(static_cast<const char*>(faction) + 0x224), 2048u);
   uint32_t done = 0;
-  uint32_t left = 0;
+  Drained total;
   for (uint32_t i = 0; i < cnt && setts; ++i) {
     void* sett = setts[i];
     if (!sett) continue;
-    left += DrainQueue(sett, recruitment);
-    RefreshSettlementUi(sett);
+    total += DrainQueue(sett, recruitment);
+    RefreshSettlementQueues(sett);
     ++done;
   }
-  const int n = std::snprintf(out_buf, 4096, "Completed %s queues in %u settlements",
-                              recruitment ? "recruitment" : "construction", done);
-  if (left > 0 && n > 0) {
-    std::snprintf(out_buf + n, 4096u - static_cast<size_t>(n),
-                  "; %u queued item(s) cannot be completed (requirements not met)", left);
-  }
+  WriteConsoleOut(out_buf, std::string("Completed ") + (recruitment ? "recruitment" : "construction") +
+                               " queues in " + std::to_string(done) + " settlements" + QueueNotes(total));
   return true;
 }
 
@@ -784,20 +1089,16 @@ bool HandleSettlementQueues(char* out_buf, const mfmtw::qol::ParsedExtraCommand&
     WriteConsoleOut(out_buf, "err: settlement not found");
     return false;
   }
-  uint32_t left = 0;
-  if (cmd.kind != K::FinishRecruitment) left += DrainQueue(sett, false);
-  if (cmd.kind != K::FinishBuildings) left += DrainQueue(sett, true);
-  RefreshSettlementUi(sett);
+  Drained total;
+  if (cmd.kind != K::FinishRecruitment) total += DrainQueue(sett, false);
+  if (cmd.kind != K::FinishBuildings) total += DrainQueue(sett, true);
+  RefreshSettlementQueues(sett);
   const char* verb = cmd.kind == K::FinishRecruitment ? "Recruited"
                      : cmd.kind == K::FinishBuildings ? "Built"
                                                       : "Built and recruited";
-  if (left > 0) {
-    WriteConsoleOut(out_buf, std::string(verb) + " what was possible in " + cmd.target + "; " +
-                                 std::to_string(left) +
-                                 " queued item(s) cannot be completed (requirements not met)");
-  } else {
-    WriteConsoleOut(out_buf, std::string(verb) + " everything queued in " + cmd.target);
-  }
+  WriteConsoleOut(out_buf, std::string(verb) +
+                               (total.left > 0 ? " what was possible in " : " everything queued in ") +
+                               cmd.target + QueueNotes(total));
   return true;
 }
 
@@ -1022,6 +1323,10 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
       case K::FinishRecruitment:
       case K::FinishQueues:
         ok = HandleSettlementQueues(out_buf, parsed);
+        break;
+      case K::BuildEverything:
+      case K::RecruitEverything:
+        ok = HandleEverything(out_buf, parsed);
         break;
       case K::Diplomacy:
         ok = HandleDiplomacy(devcon, out_buf, parsed);
@@ -1257,6 +1562,139 @@ uint8_t HookedFeralPrefsGetBool(void* prefs, void* key_nstring) {
   return g_orig_feral_prefs_get_bool(prefs, key_nstring);
 }
 
+// ============================================================================
+// 7. Settlement & Mercenary List Scroll-Position Preservation (M2EX Mode)
+// ============================================================================
+// Every time a unit or building is queued or cancelled, the settlement scroll rebuilds
+// AVAILABLE_TRAINING_CARD_FRAME_POOLING / AVAILABLE_CONSTRUCTION_CARD_FRAME and resets the child
+// UI_VERTICAL_SLIDER (+0x158) back to row 0. When repopulating the same frame for the same
+// settlement/army and tab mode, preserve the scroll row (clamped to the new range) and apply it
+// via UI_VERTICAL_SLIDER::SetValue(..., /*force_notify=*/1) so both thumb and cards stay in sync.
+//
+// PopulateUnits (0x100797bd0) has a stock quirk: it calls LayoutGrouped(this, slider->GetValue())
+// before UpdateScrollBar, and LayoutGrouped computes total_rows = actual_total_rows - scroll_row.
+// Zeroing slider+0x318 before calling the original makes LayoutGrouped(0) compute the exact row
+// count so UpdateScrollBar sets the true max_val, after which we restore the clamped row.
+
+constexpr size_t kUiFlagsOff = 0x3Bu;          // bit 3 (0x08) = visible
+constexpr size_t kUiChildCountOff = 0x74u;     // UI_GROUP child count
+constexpr size_t kScrollFrameSliderOff = 0x158u;
+constexpr size_t kSliderMaxValOff = 0x314u;
+constexpr size_t kSliderCurValOff = 0x318u;
+constexpr size_t kSliderSetValueVtOff = 0x380u;
+constexpr size_t kSettScrollConstrFrameOff = 0x580u;
+constexpr size_t kSettScrollTrainFrameOff = 0x5C0u;
+constexpr size_t kCharScrollMercFrameOff = 0x508u;
+
+void* ResolveSettlementRef(addr::TrackedRef32* ref) {
+  if (!ref) return nullptr;
+  if (!GameFn<uint8_t (*)(void*)>(addr::kFnSettlementRefValid)(ref)) return nullptr;
+  return GameFn<void* (*)(void*)>(addr::kFnSettlementRefGet)(ref);
+}
+
+void* ResolveArmyRef(addr::TrackedRef32* ref) {
+  if (!ref) return nullptr;
+  if (!GameFn<uint8_t (*)(void*)>(addr::kFnArmyRefValid)(ref)) return nullptr;
+  return GameFn<void* (*)(void*)>(addr::kFnArmyRefGet)(ref);
+}
+
+void* FrameSlider(void* frame) {
+  if (!frame) return nullptr;
+  return *reinterpret_cast<void* const*>(static_cast<const char*>(frame) + kScrollFrameSliderOff);
+}
+
+void ApplySliderRow(void* slider, int32_t row) {
+  if (!slider) return;
+  void** vt = *reinterpret_cast<void***>(slider);
+  if (!vt || !vt[kSliderSetValueVtOff / 8]) return;
+  using SetValueFn = void (*)(void*, int32_t, uint8_t);
+  reinterpret_cast<SetValueFn>(vt[kSliderSetValueVtOff / 8])(slider, row, 1u);
+}
+
+template <typename CallOrig>
+void RunWithPreservedScroll(void* frame, const void* entity, int32_t mode,
+                            bool zero_slider_before_orig, CallOrig&& call_orig) {
+  if (!mfmtw::qol::GetConfig().m2ex_mode || !frame) {
+    call_orig();
+    return;
+  }
+  void* slider = FrameSlider(frame);
+  const uint32_t cards_before =
+      *reinterpret_cast<const uint32_t*>(static_cast<const char*>(frame) + kUiChildCountOff);
+  const int32_t cur_row =
+      slider ? *reinterpret_cast<const int32_t*>(static_cast<const char*>(slider) + kSliderCurValOff)
+             : 0;
+  const auto decision =
+      g_scroll_preserve.BeginPopulate(frame, entity, mode, cards_before, cur_row);
+
+  if (zero_slider_before_orig && slider && cur_row != 0) {
+    *reinterpret_cast<int32_t*>(static_cast<char*>(slider) + kSliderCurValOff) = 0;
+  }
+
+  call_orig();
+
+  slider = FrameSlider(frame);
+  if (!slider) return;
+  const bool slider_vis =
+      (*reinterpret_cast<const uint8_t*>(static_cast<const char*>(slider) + kUiFlagsOff) & 0x08u) !=
+      0u;
+  const int32_t slider_max =
+      *reinterpret_cast<const int32_t*>(static_cast<const char*>(slider) + kSliderMaxValOff);
+  const int32_t target = mfmtw::qol::ScrollPreserveTracker::TargetRowAfterPopulate(
+      decision, slider_vis, slider_max, zero_slider_before_orig);
+  if (target >= 0) {
+    ApplySliderRow(slider, target);
+  }
+}
+
+void HookedAvailConstrPop(void* frame, int32_t mode, addr::TrackedRef32 sett_ref) {
+  void* sett = ResolveSettlementRef(&sett_ref);
+  RunWithPreservedScroll(frame, sett, mode, /*zero_slider_before_orig=*/false,
+                         [&] { g_orig_avail_constr_pop(frame, mode, sett_ref); });
+}
+
+void HookedAvailTrainPopUnits(void* frame, addr::TrackedRef32 sett_ref) {
+  void* sett = ResolveSettlementRef(&sett_ref);
+  RunWithPreservedScroll(frame, sett, /*mode=*/1, /*zero_slider_before_orig=*/true,
+                         [&] { g_orig_avail_train_pop_units(frame, sett_ref); });
+}
+
+void HookedAvailTrainPopRetrain(void* frame, addr::TrackedRef32 sett_ref) {
+  void* sett = ResolveSettlementRef(&sett_ref);
+  RunWithPreservedScroll(frame, sett, /*mode=*/2, /*zero_slider_before_orig=*/false,
+                         [&] { g_orig_avail_train_pop_retrain(frame, sett_ref); });
+}
+
+void HookedAvailTrainPopAgents(void* frame, addr::TrackedRef32 sett_ref) {
+  void* sett = ResolveSettlementRef(&sett_ref);
+  RunWithPreservedScroll(frame, sett, /*mode=*/3, /*zero_slider_before_orig=*/false,
+                         [&] { g_orig_avail_train_pop_agents(frame, sett_ref); });
+}
+
+void HookedAvailTrainPopMercs(void* frame, int32_t queued_cnt, addr::TrackedRef32 army_ref) {
+  void* army = ResolveArmyRef(&army_ref);
+  RunWithPreservedScroll(frame, army, /*mode=*/4, /*zero_slider_before_orig=*/false,
+                         [&] { g_orig_avail_train_pop_mercs(frame, queued_cnt, army_ref); });
+}
+
+void HookedOwnSettScrollClose(void* scroll, uint8_t arg1, uint8_t arg2) {
+  if (scroll) {
+    g_scroll_preserve.Invalidate(*reinterpret_cast<void* const*>(
+        static_cast<const char*>(scroll) + kSettScrollConstrFrameOff));
+    g_scroll_preserve.Invalidate(*reinterpret_cast<void* const*>(
+        static_cast<const char*>(scroll) + kSettScrollTrainFrameOff));
+  }
+  g_orig_own_sett_scroll_close(scroll, arg1, arg2);
+}
+
+void HookedOwnCharScrollClose(void* scroll, uint8_t arg1, uint8_t arg2) {
+  if (scroll) {
+    g_scroll_preserve.Invalidate(*reinterpret_cast<void* const*>(
+        static_cast<const char*>(scroll) + kCharScrollMercFrameOff));
+  }
+  g_orig_own_char_scroll_close(scroll, arg1, arg2);
+}
+
 HookStats InstallCampaignUiHooks() {
   HookStats stats{};
   auto record = [&](bool ok) {
@@ -1376,6 +1814,61 @@ HookStats InstallCampaignUiHooks() {
     static constexpr uint8_t kNewUnlockMask[6] = {0x8b, 0x95, 0xe8, 0xfe, 0xff, 0xff};
     record(PatchBytes(addr::kPatchCampaignLoaderUnlockMask, kOldUnlockMask, kNewUnlockMask,
                       sizeof(kOldUnlockMask), "CampaignLoader_unlock_all_factions"));
+  }
+
+  if (cfg.m2ex_mode) {
+    static constexpr uint8_t kPreAvailConstrPop[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x28};
+    record(InstallDetour(addr::kFnAvailConstrPopulate, 17, kPreAvailConstrPop,
+                         sizeof(kPreAvailConstrPop),
+                         reinterpret_cast<void*>(&HookedAvailConstrPop),
+                         reinterpret_cast<void**>(&g_orig_avail_constr_pop),
+                         "AVAILABLE_CONSTRUCTION_CARD_FRAME::Populate"));
+
+    static constexpr uint8_t kPreAvailTrainUnits[20] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+        0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x68, 0x08, 0x00, 0x00};
+    record(InstallDetour(addr::kFnAvailTrainPopUnits, 20, kPreAvailTrainUnits,
+                         sizeof(kPreAvailTrainUnits),
+                         reinterpret_cast<void*>(&HookedAvailTrainPopUnits),
+                         reinterpret_cast<void**>(&g_orig_avail_train_pop_units),
+                         "AVAILABLE_TRAINING_CARD_FRAME_POOLING::PopulateUnits"));
+
+    static constexpr uint8_t kPreAvailTrainRetrain[15] = {
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x07};
+    record(InstallDetour(addr::kFnAvailTrainPopRetrain, 15, kPreAvailTrainRetrain,
+                         sizeof(kPreAvailTrainRetrain),
+                         reinterpret_cast<void*>(&HookedAvailTrainPopRetrain),
+                         reinterpret_cast<void**>(&g_orig_avail_train_pop_retrain),
+                         "AVAILABLE_TRAINING_CARD_FRAME_POOLING::PopulateRetrain"));
+
+    static constexpr uint8_t kPreAvailTrainAgents[15] = {
+        0x55, 0x48, 0x89, 0xe5, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xfb, 0x48, 0x8b, 0x07};
+    record(InstallDetour(addr::kFnAvailTrainPopAgents, 15, kPreAvailTrainAgents,
+                         sizeof(kPreAvailTrainAgents),
+                         reinterpret_cast<void*>(&HookedAvailTrainPopAgents),
+                         reinterpret_cast<void**>(&g_orig_avail_train_pop_agents),
+                         "AVAILABLE_TRAINING_CARD_FRAME_POOLING::PopulateAgents"));
+
+    static constexpr uint8_t kPreAvailTrainMercs[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x18};
+    record(InstallDetour(addr::kFnAvailTrainPopMercs, 17, kPreAvailTrainMercs,
+                         sizeof(kPreAvailTrainMercs),
+                         reinterpret_cast<void*>(&HookedAvailTrainPopMercs),
+                         reinterpret_cast<void**>(&g_orig_avail_train_pop_mercs),
+                         "AVAILABLE_TRAINING_CARD_FRAME_POOLING::PopulateMercs"));
+
+    record(PatchVtableSlot(addr::kVtOwnSettScrollCloseSlot, addr::kFnOwnSettScrollCloseExpected,
+                           reinterpret_cast<void*>(&HookedOwnSettScrollClose),
+                           reinterpret_cast<void**>(&g_orig_own_sett_scroll_close),
+                           "OWN_SETTLEMENT_INFO_SCROLL::Close"));
+
+    record(PatchVtableSlot(addr::kVtOwnCharScrollCloseSlot, addr::kFnOwnCharScrollCloseExpected,
+                           reinterpret_cast<void*>(&HookedOwnCharScrollClose),
+                           reinterpret_cast<void**>(&g_orig_own_char_scroll_close),
+                           "OWN_CHARACTER_INFO_SCROLL::Close"));
   }
 
   return stats;

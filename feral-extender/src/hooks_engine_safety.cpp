@@ -842,6 +842,8 @@ MemStreamReadStrFn g_orig_mem_stream_read_str = nullptr;
 MemStreamReadStrFn g_orig_mem_stream_read_hstr = nullptr;
 MemStreamReadStrFn g_orig_mem_stream_read_utf16 = nullptr;
 SndPackEntryMapFn g_orig_snd_entry_map = nullptr;
+using AnimDbNewInstanceFn = void* (*)(void* db, void* anim, const void* params);
+AnimDbNewInstanceFn g_orig_anim_db_new_instance = nullptr;
 
 bool QueryPackFileSize(void* handle, uint64_t* out_size) {
   if (!handle || handle == reinterpret_cast<void*>(-1) || !out_size) return false;
@@ -1022,6 +1024,23 @@ uint32_t SafeLoadPackCommon(PackFileHandles* pack, uint32_t count, void* cb_ctx,
                  idx_truncated ? ", idx truncated" : "");
   }
   return 0u;
+}
+
+// ANIM_DB::new_instance (0x1004b1330) builds one skeleton slot from an animation. When a mod's
+// skeletons name an animation its packs do not hold, the lookup returns nullptr, and the skeleton
+// pack reader (0x100879f93) passes that on: the constructor then reads the vtable at 0 and the game
+// dies while starting. The other two callers (0x1004b2dd1, 0x100759cb9) already treat a null result
+// as "no animation here", and the reader itself writes nullptr for a slot without a name, so
+// returning nullptr leaves that one slot empty like any other unused slot.
+void* HookedAnimDbNewInstance(void* db, void* anim, const void* params) {
+  if (anim && g_orig_anim_db_new_instance) return g_orig_anim_db_new_instance(db, anim, params);
+  ironstats::Record(ironstats::BoundsGuard);
+  if (ShouldLogSafetyOnce("anim-db:missing-animation")) {
+    std::fprintf(stderr,
+                 "[ironcrown-feral][safety] a skeleton names an animation that is not in the mod's "
+                 "packs; leaving that slot empty (see the \"is missing\" lines for the names)\n");
+  }
+  return nullptr;
 }
 
 MemStream* HookedMemStreamReadCString(MemStream* s, void* out, MemStreamReadStrFn orig,
@@ -1270,6 +1289,14 @@ void ApplyPackSafetyPatches(HookStats* stats) {
   record(InstallMidFunctionJump(0x1003cbea9ULL, sizeof(kMidPackLoop), kMidPackLoop,
                                 reinterpret_cast<void*>(&StubSafeLoadEvtPack),
                                 "EvtPack_safe_load"));
+
+  static constexpr uint8_t kPreAnimDbNew[15] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+      0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x10};
+  record(InstallDetour(0x1004b1330ULL, 15, kPreAnimDbNew, sizeof(kPreAnimDbNew),
+                       reinterpret_cast<void*>(&HookedAnimDbNewInstance),
+                       reinterpret_cast<void**>(&g_orig_anim_db_new_instance),
+                       "AnimDb_new_instance"));
 
   static constexpr uint8_t kMidSndPre0[17] = {
       0x83, 0xbd, 0xac, 0xfe, 0xff, 0xff, 0x00, 0x0f, 0x84,

@@ -3,13 +3,14 @@
 // and typed lines go through its real DEVCON::execute_command with the Ironcrown hook installed.
 // The campaign is a small stand-in. Skipped (exit 0) when no game executable is given.
 //
-//   console_game_test <path to the Medieval II executable> [<a mod's data folder> [many-factions]]
+//   console_game_test <path to the Medieval II executable> [<a mod's data folder> [many-factions | return-to-city | animations | region-tags | map-figures | always-attack]]
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -283,6 +284,8 @@ void SnapCamera(int32_t x, int32_t y) { g_camera = {x, y}; }
 void DisbandArmy(void* army, uint8_t, uint8_t, uint32_t, uint8_t, uint8_t) { g_disbanded += army == g_man_army; }
 void AddSoldiers(void* unit, int32_t n, uint32_t) { Set(unit, 0x724, Get<int32_t>(unit, 0x724) + n); }
 uint8_t No(void*) { return 0; }
+uint8_t g_game_find[12];  // the game's own find_character_by_name, under FindMan
+uint8_t g_game_process_cq[12];  // the real process_cq, under FinishOneBuilding
 
 // Sends one game function to a test function.
 template <typename Fn>
@@ -348,12 +351,18 @@ void BuildCampaign() {
   Replace(addr::kFnSetPopulation, &SetTownPopulation);
   Replace(addr::kFnSettlementAfterCapture, &Nothing);
   Replace(addr::kFnRefreshSettlementUiRq, &Nothing);
+  Replace(0x1007964a0ULL, &Nothing);
   Replace(0x10069d300ULL, &TownOwner);
+  std::memcpy(g_game_process_cq, GamePtr<void>(addr::kFnSettlementProcessCq), sizeof(g_game_process_cq));
   Replace(addr::kFnSettlementProcessCq, &FinishOneBuilding);
   Replace(addr::kFnSettlementProcessRq, &FinishOneUnit);
   Replace(addr::kFnTreasuryAddMoney, &AddMoney);
   Replace(0x1008a9d40ULL, &Nothing);  // movement points changed: redraw
+  std::memcpy(g_game_find, GamePtr<void>(addr::kFnFactionFindCharacter), sizeof(g_game_find));
   Replace(addr::kFnFactionFindCharacter, &FindMan);
+  // As in the running game, where the battle speed hook overwrites the start of SetBattleSpeed:
+  // the commands must not take that for another game version.
+  Replace(addr::kFnSetBattleSpeed, &Nothing);
   Replace(addr::kFnSnapStratCamera, &SnapCamera);
   Replace(addr::kFnArmyDisband, &DisbandArmy);
   Replace(addr::kFnUnitAddSoldiers, &AddSoldiers);
@@ -609,6 +618,1128 @@ int TestManyFactions() {
   _exit(g_failed == 0 ? 0 : 1);
 }
 
+// A battle beside a city takes the city's army out onto the city tile and puts it back afterwards.
+// Runs the game's own leave, admit and enter routines on its own settlement and character classes,
+// with an automatic garrison present: the army has to end up inside again, the garrison beside it.
+int TestReturnToCity() {
+  alignas(16) static char map[0x400], tiles[4 * 64], town[0x4000], record[2][0x400], type[2][0x40];
+  alignas(16) static char levels[0x400], ch[2][0x1000], army[2][0x400], unit[3][0x4000];
+  static void *field_units[2] = {unit[0], unit[1]}, *garrison_units[1] = {unit[2]};
+  static void *armies[2] = {army[0], army[1]}, *chars[2] = {ch[0], ch[1]};
+  static void* owner[1] = {g_factions[kPlayer]};
+  char *field = army[0], *garrison = army[1], *general = ch[0], *captain = ch[1];
+  void* faction = g_factions[kPlayer];
+
+  static uint16_t nickname[3 + 32];
+  static constexpr char kNickname[] = "Mod for Mac TW Garrison";
+  nickname[1] = sizeof(kNickname) - 1;
+  for (size_t i = 0; i < sizeof(kNickname) - 1; ++i) nickname[3 + i] = static_cast<uint8_t>(kNickname[i]);
+  static void *name_data = nickname, *name_handle = &name_data;
+  Set(unit[2], 0x3B58, static_cast<void*>(name_handle));
+
+  Set(town, 0, GameAddr(addr::kVtSettlement));
+  Set(town, 0x18, addr::Pos2i{1, 1});
+  Set(town, 0x270, faction);
+  Set(map, 0x40, 2);
+  Set(map, 0x44, 2);
+  Set(map, 0x68, static_cast<void*>(tiles));
+  Set(tiles, 3 * 64, static_cast<void*>(town));
+  *GamePtr<void*>(addr::kStratMapPtr) = map;
+  *GamePtr<void*>(0x103a11218ULL) = map;         // world + 0x48
+  *GamePtr<void*>(0x103a11210ULL) = g_campaign;  // world + 0x40
+  Set(g_campaign, 0x44, 1);
+  for (int i = 0; i < 2; ++i) {
+    Set(army[i], 0x70, faction);
+    Set(army[i], 0x80, static_cast<void*>(i == 0 ? field_units : garrison_units));
+    Set(army[i], 0x8C, uint32_t{i == 0 ? 2u : 1u});
+    Set(type[i], 0, uint32_t{i == 0 ? 7u : 6u});  // a named general; a captain
+    Set(type[i], 8, static_cast<void*>(levels));
+    Set(type[i], 0x14, uint32_t{1});
+    Set(ch[i], 0, GameAddr(addr::kVtCharacter));
+    Set(ch[i], 0x18, addr::Pos2i{1, 1});
+    Set(ch[i], 0xC0, static_cast<void*>(record[i]));
+    Set(ch[i], 0xC8, static_cast<void*>(owner));
+    Set(ch[i], 0xD0, static_cast<void*>(type[i]));
+  }
+  Set(faction, 0x1F8, static_cast<void*>(armies));
+  Set(faction, 0x204, uint32_t{2});
+  Set(faction, 0x1E8, static_cast<void*>(chars));
+  Set(faction, 0x1F4, uint32_t{2});
+  Replace(0x100470820ULL, &Nothing);  // recompute the settlement's statistics
+  Replace(0x1006a44a0ULL, &Nothing);  // become governor
+  Replace(0x100710e70ULL, &Nothing);  // announce the arrival
+
+  mfmtw::qol::Config cfg;
+  cfg.garrisons = cfg.garrison_all = true;
+  mfmtw::qol::SetConfigForTest(cfg);
+  const HookStats hooks = InstallGarrisonHooks();
+  Check(hooks.failed == 0 && hooks.installed > 0, "garrison hooks installed");
+
+  auto track = GameFn<void (*)(void*, void*)>(0x100bb7090ULL);
+  auto lead = [&](char* who, char* what) {  // as 0x1008adef0 links a character and its army
+    Set(what, 0x128, static_cast<void*>(who));
+    track(what + 0x120, who + 0x30);
+    Set(who, 0x180, static_cast<void*>(what));
+    track(who + 0x178, what);
+  };
+  auto settle = GameFn<void (*)(void*)>(addr::kFnCharacterSettle);
+  auto can_admit = GameFn<uint8_t (*)(void*, void*)>(addr::kFnResidenceCanAdmit);
+  auto slot = [&] { return Get<char*>(town, 0x68); };
+  auto home = [&](const char* a) { return Get<char*>(a, 0x168) == town; };
+  // What 0x100bc9e80 leaves behind: the slot emptied, the general on the city tile with the army.
+  auto pull_out = [&] {
+    GameFn<void (*)(void*)>(addr::kFnResidenceDetachPrimaryArmy)(town);
+    lead(general, field);
+  };
+
+  GameFn<void (*)(void*, void*)>(addr::kFnArmySetResidence)(garrison, town);
+  GameFn<void (*)(void*, void*)>(addr::kFnSettlementSetArmy)(town, field);
+  Check(slot() == field && home(field) && home(garrison), "army in the city, garrison beside it");
+
+  pull_out();
+  Check(slot() == garrison && !home(field), "army out for the battle, garrison holds the city");
+  cfg.garrisons = false;  // the game's own admission check, as before the fix
+  mfmtw::qol::SetConfigForTest(cfg);
+  settle(general);
+  Check(slot() == garrison && !home(field) && Get<char*>(general, 0x180) == field,
+        "the game alone leaves the army on top of the city");
+  cfg.garrisons = true;
+  mfmtw::qol::SetConfigForTest(cfg);
+
+  auto check_inside = [&](const std::string& when) {
+    Check(slot() == field && home(field), when + ": army back in the city");
+    Check(home(garrison), when + ": garrison still resident");
+    Check(!Get<void*>(field, 0x128) && !Get<void*>(general, 0x180), when + ": general in the city");
+    Check(Get<uint32_t>(field, 0x8C) == 2 && Get<uint32_t>(garrison, 0x8C) == 1, when + ": no units lost");
+  };
+  settle(general);
+  check_inside("first battle");
+  pull_out();
+  Check(slot() == garrison && home(garrison), "second battle: garrison holds the city");
+  settle(general);
+  check_inside("second battle");
+
+  // Another faction's army is not let in, and asking changes nothing.
+  pull_out();
+  static void* enemy[1] = {g_factions[0]};
+  Set(general, 0xC8, static_cast<void*>(enemy));
+  Check(can_admit(town, general) == 0 && slot() == garrison, "enemy army stays out");
+  Set(general, 0xC8, static_cast<void*>(owner));
+  settle(general);
+  check_inside("after the enemy");
+
+  // After a siege the garrison's temporary captain goes, the garrison and the army stay.
+  lead(captain, garrison);
+  settle(captain);
+  Check(!Get<void*>(garrison, 0x128) && !Get<void*>(captain, 0x180), "garrison captain dismissed");
+  Check(Get<uint8_t>(captain, 0x108) == 1, "garrison captain retired");
+  check_inside("after a siege");
+
+  // A save made with the army already stuck on top: let in at the start of the faction's turn.
+  std::string dir = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp";
+  dir += "/ironcrown-return-XXXXXX";
+  Check(mkdtemp(dir.data()) != nullptr, "folder for the unit list");
+  std::ofstream(dir + "/export_descr_unit.txt")
+      << "type             test spearmen\ncategory         infantry\nclass            light\n"
+         "soldier          test, 60, 0, 1\nstat_cost        1, 300, 100, 50, 50, 300\nownership        spain\n";
+  std::ofstream(dir + "/export_descr_buildings.txt") << "building core_building\n{\n  levels wooden_pallisade\n}\n";
+  g_mod_data = dir;
+  pull_out();
+  // Only Ironcrown's hook on the event matters here: the dispatcher itself is cut to its return.
+  static constexpr uint8_t kReturn[] = {0x48, 0x81, 0xc4, 0xd8, 0x01, 0x00, 0x00, 0x5b, 0x41,
+                                        0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3};
+  WriteMemory(GameAddr(addr::kFnEventDispatcher) + 20, kReturn, sizeof(kReturn), true);
+  static char event[0x20];
+  Set(event, 0, GameAddr(addr::kVtEventFactionTurnStart));
+  Set(event, 8, faction);
+  Set(faction, 0x224, uint32_t{0});
+  GameFn<void (*)(void*)>(addr::kFnEventDispatcher)(event);
+  check_inside("stuck in a save");
+
+  // enter_settlement: the same general, now standing somewhere else on the map with his army.
+  static char* s_general = general;
+  static char* s_town = town;
+  Replace(addr::kFnFactionFindCharacter, +[](void* f, const char* name) -> void* {
+    return f == g_factions[kPlayer] && std::strcmp(name, "throt1") == 0 ? s_general : nullptr;
+  });
+  Replace(addr::kFnLookupSettlement, +[](const char* name) -> void* {
+    return std::strcmp(name, "Dagoth_Ur") == 0 ? s_town : nullptr;
+  });
+  // Drawing and pathfinding around a tile, as console move_character uses them; the tile itself counts.
+  static int steps = 0;
+  Replace(addr::kFnCharacterLeaveTile, +[](void*) { Check(steps++ % 3 == 0, "leaves his tile first"); });
+  static std::string trail;
+  Replace(addr::kFnCharacterPlaceAt, +[](void* who, addr::Pos2i at) {
+    Check(steps++ % 3 == 1, "placed between leaving and arriving");
+    trail += std::to_string(at.x) + "," + std::to_string(at.y) + " ";
+    Set(who, 0x18, at);
+  });
+  // May he stand there (0x100519160)? The path cost and everything else in the merge test is real.
+  static uint8_t may_stand = 1;
+  Replace(0x100519160ULL, +[](void*, void*, void*) { return may_stand; });
+  *GamePtr<void*>(0x103a1fd08ULL) = map;
+  Replace(0x100b56d70ULL, +[](void*, uint32_t) -> void* { return nullptr; });  // nothing is selected
+  Replace(addr::kFnCharacterArriveOnTile, +[](void*) { Check(steps++ % 3 == 2, "arrives last"); });
+  static std::string counter_name;
+  static int counter = -1;
+  Replace(addr::kFnSetEventCounter, +[](void* registry, void* const* name, int32_t value) {
+    Check(registry == GamePtr<void>(addr::kEventCounterRegistry), "event counter registry");
+    counter_name = static_cast<const char*>(*name);
+    counter = value;
+  });
+  // Becoming governor and announcing the arrival both make him a resident (0x1008afe50).
+  Replace(0x1006a44a0ULL, +[](void* where, void* who) { Set(who, 0x160, where); });
+  Replace(0x100710e70ULL, +[](void* where, void* who) { Set(who, 0x160, where); });
+  Set(general, 0x160, static_cast<void*>(town));
+  static void* army_vtable[4];
+  army_vtable[2] = reinterpret_cast<void*>(+[](void* a) { return Get<void*>(a, 0x70); });
+  Set(field, 0, static_cast<void*>(army_vtable));
+  cfg.m2ex_mode = true;
+  mfmtw::qol::SetConfigForTest(cfg);
+  auto enter = [&](const char* line, const char* want, int inside) {
+    std::string text;
+    counter = -1;
+    Check(TryHandleM2exConsoleCommand(line, &text) && text.find(want) != std::string::npos, line, text);
+    Check(counter == inside, std::string(line) + ": counter", std::to_string(counter));
+  };
+  constexpr const char* kEnter = "enter_settlement Dagoth_Ur throt1 counter=fyr_throt_inside";
+  enter("enter_settlement Dagoth_Ur", "usage", -1);
+  enter("enter_settlement Nowhere throt1 counter=fyr_throt_inside", "not found", 0);
+  enter("enter_settlement Dagoth_Ur nobody counter=fyr_throt_inside", "not found", 0);
+  enter(kEnter, "already in", 1);
+  Check(counter_name == "fyr_throt_inside", "the named counter is set", counter_name);
+
+  auto outside = [&] {
+    pull_out();
+    Set(general, 0x190, static_cast<void*>(unit[0]));  // his own bodyguard, as every general has
+    Set(general, 0x160, static_cast<void*>(nullptr));
+    Set(general, 0x18, addr::Pos2i{0, 0});
+  };
+  outside();
+  Set(town, 0x270, static_cast<void*>(g_factions[0]));
+  enter(kEnter, "does not belong", 0);
+  Set(town, 0x270, faction);
+  Set(town, 0xF0, uint8_t{1});
+  enter(kEnter, "under siege", 0);
+  Set(town, 0xF0, uint8_t{0});
+  Set(army[0], 0xC4, uint8_t{1});
+  enter(kEnter, "not a named general", 0);
+  Set(army[0], 0xC4, uint8_t{0});
+  Set(army[0], 0xF0, static_cast<void*>(town));
+  enter(kEnter, "not a named general", 0);  // laying siege somewhere
+  Set(army[0], 0xF0, static_cast<void*>(nullptr));
+  Check(steps == 0 && Get<char*>(general, 0x180) == field && slot() == garrison, "refusals change nothing");
+  enter(kEnter, "is now in", 1);
+  Check(trail == "1,1 ", "went to the city's tile", trail);
+  check_inside("enter_settlement beside a garrison");
+
+  // The city holds a field army already: he joins it when there is room and stays out when not.
+  static char other[0x400];
+  static void* other_units[20];
+  for (auto& u : other_units) u = unit[1];
+  std::memcpy(other, field, sizeof(other));
+  Set(other, 0x80, static_cast<void*>(other_units));
+  Set(other, 0x8C, uint32_t{19});
+  Set(other, 0x128, static_cast<void*>(nullptr));
+  outside();
+  GameFn<void (*)(void*)>(addr::kFnResidenceDetachPrimaryArmy)(town);
+  Set(other, 0x168, static_cast<void*>(town));
+  Set(town, 0x68, static_cast<void*>(other));
+  const int before = steps;
+  enter(kEnter, "no room", 0);
+  Check(steps == before && Get<char*>(general, 0x180) == field && Get<addr::Pos2i>(general, 0x18).x == 0 &&
+            slot() == other && Get<uint32_t>(other, 0x8C) == 19,
+        "a full city changes nothing");
+  Set(other, 0x8C, uint32_t{18});
+  static char* s_other = other;
+  static char* s_field = field;
+  static int merges = 0;
+  // Unit by unit the game rebuilds both armies and their cards; here only who joins whom counts.
+  Replace(0x10029ea10ULL, +[](void* u, void* target, addr::Pos2i) -> uint8_t {
+    Check(target == s_other && Get<void*>(Get<void*>(s_field, 0x80), 0) == u, "units go to the army inside");
+    auto** from = Get<void**>(s_field, 0x80);
+    const auto n = Get<uint32_t>(s_field, 0x8C), m = Get<uint32_t>(s_other, 0x8C);
+    for (uint32_t i = 1; i < n; ++i) from[i - 1] = from[i];
+    Set(s_field, 0x8C, n - 1);
+    Set(s_other, 0x8C, m + 1);
+    ++merges;
+    if (n == 1) GameFn<void (*)(void*)>(addr::kFnCharacterReleaseArmy)(s_general);
+    return n == 1;  // the emptied army is gone
+  });
+  trail.clear();
+  may_stand = 0;
+  enter(kEnter, "no room", 0);
+  Check(trail == "1,1 0,0 " && merges == 0 && Get<char*>(general, 0x180) == field &&
+            Get<uint32_t>(other, 0x8C) == 18 && Get<uint32_t>(field, 0x8C) == 2,
+        "refused on the spot: back where he was", trail);
+  may_stand = 1;
+  enter(kEnter, "is now in", 1);
+  Check(merges == 2 && Get<uint32_t>(other, 0x8C) == 20 && slot() == other, "both units joined, 20 in all");
+  Check(!Get<void*>(general, 0x180) && Get<char*>(general, 0x160) == town, "the general is in the city");
+
+  for (const char* file : {"/export_descr_unit.txt", "/export_descr_buildings.txt", ""})
+    std::remove((dir + file).c_str());
+  std::printf("console_game_test (return to city): %d checks, %d failed\n", g_checks, g_failed);
+  std::fflush(stdout);
+  _exit(g_failed == 0 ? 0 : 1);
+}
+
+// ---- animation packs --------------------------------------------------------------------------------
+
+struct SharedPtr {
+  void* ptr = nullptr;
+  void* count = nullptr;
+};
+// The game looks for a loose .cas file when a name is in no pack. There is none here.
+SharedPtr* NoLooseAnimation(SharedPtr* out, void*, void*, uint32_t, uint32_t, float) {
+  *out = {};
+  return out;
+}
+
+using PackEntryFn = void (*)(void* ctx, const uint8_t* entry, uint32_t len, const uint8_t* data,
+                             uint32_t size);
+
+// Reads a whole .idx/.dat pair with the game's own entry reader; returns the number of entries.
+uint32_t ReadPack(const std::string& base, PackEntryFn read, void* ctx) {
+  std::ifstream idx_in(base + ".idx", std::ios::binary), dat_in(base + ".dat", std::ios::binary);
+  // Kept for good: the game's animations may point into them.
+  auto* idx = new std::vector<uint8_t>((std::istreambuf_iterator<char>(idx_in)), {});
+  auto* dat = new std::vector<uint8_t>((std::istreambuf_iterator<char>(dat_in)), {});
+  Check(idx->size() > 20 && dat->size() > 20, base + " is readable");
+  if (idx->size() <= 20 || dat->size() <= 20) return 0;
+  const auto count = Get<uint32_t>(idx->data(), 16);
+  Check(count == Get<uint32_t>(dat->data(), 16), base + ": the two files agree on the count");
+  size_t at = 20;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto len = Get<uint32_t>(idx->data(), at), off = Get<uint32_t>(idx->data(), at + 4),
+               size = Get<uint32_t>(idx->data(), at + 8);
+    if (at + 12 + len > idx->size() || size_t{off} + size > dat->size()) {
+      Check(false, base + ": entry " + std::to_string(i) + " is inside the files");
+      return i;
+    }
+    read(ctx, idx->data() + at + 12, len, dat->data() + off, size);
+    at += 12 + len;
+  }
+  Check(at == idx->size(), base + ": nothing after the last entry");
+  return count;
+}
+
+// ANIM_DB with the game's own readers: a skeleton that names an animation no pack holds must load
+// with that slot empty, and (with a mod's data folder) every skeleton of the mod must load.
+int TestAnimations() {
+  GameFn<void (*)()>(0x1004b9000ULL)();  // the game's own initializer: builds the empty database
+  Replace(0x1004b71a0ULL, &NoLooseAnimation);
+  auto* db = GamePtr<char>(0x103a844d8ULL);
+  const auto read_anim = GameFn<PackEntryFn>(0x1004b51d0ULL);
+  const auto read_skel = GameFn<PackEntryFn>(0x1004b3c90ULL);
+
+  if (std::getenv("WITHOUT_IRONCROWN") == nullptr) {
+    const HookStats hooks = InstallEngineSafetyHooks();
+    Check(hooks.failed == 0 && hooks.installed > 0, "safety hooks installed");
+  }
+  if (!g_mod_data.empty()) {
+    void* anims = Get<void*>(db, 8);
+    const std::string dir = g_mod_data + "/animations/";
+    std::printf("  %u animations read by the game\n", ReadPack(dir + "pack", read_anim, &anims));
+    void* self = db;
+    std::printf("  %u skeletons read by the game\n", ReadPack(dir + "skeletons", read_skel, &self));
+    std::printf("  %llu skeletons in the database\n", Get<unsigned long long>(db, 0x38));
+  } else {
+    // scale, 0 bones, 687 slots of which slot 5 names an animation, then the closing fields.
+    std::vector<uint8_t> skel;
+    auto add = [&](auto v) {
+      const auto* p = reinterpret_cast<const uint8_t*>(&v);
+      skel.insert(skel.end(), p, p + sizeof(v));
+    };
+    add(1.0f), add(uint16_t{0}), add(uint32_t{0});
+    for (int slot = 0; slot < 0x2AF; ++slot) {
+      if (slot == 5) {
+        for (const char* c = "mods/other/data/animations/none.cas"; *c; ++c) skel.push_back(*c);
+      }
+      skel.push_back(0);
+      if (slot == 5) skel.insert(skel.end(), 0x2A + 4 + 6, 0);
+    }
+    skel.insert(skel.end(), 256, 0);
+    void* self = db;
+    static const char name[] = "test_skeleton";
+    read_skel(&self, reinterpret_cast<const uint8_t*>(name), sizeof(name), skel.data(),
+              static_cast<uint32_t>(skel.size()));
+    Check(Get<uint64_t>(db, 0x38) == 1, "the skeleton with a missing animation is loaded");
+  }
+  std::printf("console_game_test animations: %d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}
+
+// ---- region tags (hidden resources) above 63 --------------------------------------------------------
+
+extern "C" void MfmtwRegionSetHiddenRes(void* region_desc, int32_t idx);
+uint32_t g_tag_region = 0;
+uint32_t TagRegion(void*) { return g_tag_region; }
+
+// descr_regions lists the regions in one order, the map numbers them in another. A building that asks
+// for a tag must be offered in the region that has the tag, for tag 5 and for tag 82 alike.
+int TestRegionTags() {
+  mfmtw::qol::Config cfg;
+  cfg.m2ex_mode = cfg.extended_compat = cfg.extended_limits = true;
+  mfmtw::qol::SetConfigForTest(cfg);
+  Check(InstallLimitExtenderHooks().failed == 0, "limit hooks installed");
+  constexpr const char* kFile[] = {"Imperial_City_Province", "Tel_Fir_Province", "Vos_Province"};
+  constexpr uint32_t kOnMap[] = {2, 0, 1};  // where each of them ends up on the map
+  constexpr uint32_t kTagged = 1;
+  alignas(16) static char map[0xB0 + 3 * 0x318];
+  auto* descs = GamePtr<char>(addr::kRegionDescArray);
+  const auto set_name = GameFn<void (*)(void*, const char*)>(0x10023f210ULL);
+  for (int campaign = 0; campaign < 2; ++campaign) {  // the second pass must not keep old tags
+    std::memset(map, 0, sizeof(map));
+    for (uint32_t i = 0; i < 3; ++i) {
+      char* desc = descs + i * 0x88u;
+      Set(desc, 0x68, uint64_t{0});
+      set_name(desc, kFile[i]);
+      MfmtwRegionSetHiddenRes(desc, 3);
+      if (i == kTagged) {
+        MfmtwRegionSetHiddenRes(desc, 5);
+        MfmtwRegionSetHiddenRes(desc, campaign == 0 ? 82 : 83);
+      }
+      char* region = map + 0xB0 + kOnMap[i] * 0x318u;
+      set_name(region, kFile[i]);
+      Set(region, 0x2AC, Get<uint64_t>(desc, 0x68));  // what 0x100891240 copies
+    }
+    *GamePtr<void*>(addr::kStratMapPtrAlias) = map;
+    static void* vtable[0x40];
+    vtable[0x110 / 8] = reinterpret_cast<void*>(&TagRegion);
+    void* settlement[1] = {vtable};
+    void* context[1] = {settlement};
+    for (uint32_t i = 0; i < 3; ++i) {
+      g_tag_region = kOnMap[i];
+      for (const uint32_t tag : {3u, 5u, 82u, 83u}) {
+        const uint32_t cond[3] = {0, 0, tag};
+        const bool want = tag == 3 || (i == kTagged && (tag == 5 || tag == (campaign ? 83u : 82u)));
+        const std::string what = std::string(kFile[i]) + " tag " + std::to_string(tag);
+        Check((GameFn<uint8_t (*)(const void*, void*)>(0x100a31700ULL)(cond, context) != 0) == want,
+              what + " (requirement)");
+        Check((GameFn<uint8_t (*)(const void*, void*)>(0x100a31c80ULL)(cond, settlement) != 0) == want,
+              what + " (building list)");
+      }
+    }
+  }
+  std::printf("console_game_test region tags: %d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}
+
+// ---- map figures ------------------------------------------------------------------------------------
+
+// The game's own choice of a character's map figure (Level trait effect -> strat_model line).
+int TestMapFigures() {
+  struct Figure { char name[16]; void* model; };
+  static_assert(sizeof(Figure) == 24);
+  static Figure list[200];
+  for (auto& f : list) f.model = &f;
+  alignas(16) static char man[0x650], record[0x400], slot[0x68];
+  Set(man, 0xC0, static_cast<void*>(record));
+  Set(man, 0xD0, static_cast<void*>(slot));
+  Set(slot, 0x08, static_cast<void*>(list));
+  const auto pick = [&](int32_t level, uint32_t lines) {
+    Set(record, 0xA8, level);
+    Set(slot, 0x14, lines);
+    const auto* f = static_cast<const Figure*>(GameFn<void* (*)(void*)>(0x1008afb80ULL)(man));
+    return static_cast<int>(f - list);
+  };
+  Check(pick(11, 12) == 10, "the game alone shows figure 10 for Level 11");
+  int before[12][16];
+  for (int n = 1; n <= 11; ++n)
+    for (int level = -1; level < 15; ++level) before[n][level + 1] = pick(level, n);
+  Check(InstallCrossModLimitGuards().failed == 0, "limit guards installed");
+  Check(pick(11, 12) == 11, "Level 11 shows the 12th figure");
+  bool same = true;
+  for (int n = 1; n <= 11; ++n)
+    for (int level = -1; level < 15; ++level) same &= before[n][level + 1] == pick(level, n);
+  Check(same, "lists of up to 11 figures behave as before");
+  bool inside = true;
+  for (int n : {1, 12, 40, 127, 128, 200})
+    for (int level : {-2147483647, -1, 0, 1, 10, 11, 12, 126, 127, 128, 5000, 2147483647}) {
+      const int got = pick(level, n), want = std::min(std::clamp(level, 0, 127), n - 1);
+      inside &= got == want;
+    }
+  Check(inside, "never past the end of the list");
+  std::printf("console_game_test map figures: %d checks, %d failed\n", g_checks, g_failed);
+  return g_failed ? 1 : 0;
+}
+
+// ---- set_heir ---------------------------------------------------------------------------------------
+
+int g_heir_events = 0, g_heir_announced = 0;
+void CountHeirEvent(void*) { ++g_heir_events; }
+void CountHeirMessage(void*) { ++g_heir_announced; }
+
+// Runs the game's own FACTION::set_faction_heir on a faction with a leader, an heir inside the family
+// and Ulfric, a general outside it. Only the event queue and the message to the player are stand-ins.
+void TestSetHeir() {
+  Replace(0x100437f50ULL, &CountHeirEvent);    // event dispatcher
+  Replace(0x100ac5820ULL, &CountHeirMessage);  // "a new heir" message
+  alignas(16) static char leader[0x400], heir[0x400], ulfric[0x400], faction_vt[0x400], man_vt[0x200];
+  char* fac = g_factions[kPlayer];
+  void* const old_fac_vt = Get<void*>(fac, 0);
+  void* const old_man_vt = Get<void*>(g_man, 0);
+  Set(faction_vt, 0x48, GameAddr(0x10020b9c0ULL));
+  Set(faction_vt, 0x58, GameAddr(addr::kFnFactionSetHeir));
+  Set(fac, 0, static_cast<void*>(faction_vt));
+  static int32_t man_type = 7;
+  std::memcpy(man_vt, GamePtr<void>(addr::kVtCharacter), sizeof(man_vt));
+  Set(man_vt, 0x100, +[](void*) -> int32_t { return man_type; });
+  Set(g_man, 0, static_cast<void*>(man_vt));
+  Set(g_man, 0xC0, static_cast<void*>(ulfric));
+  for (char* rec : {leader, heir, ulfric}) {
+    Set(rec, 0x268, static_cast<void*>(fac));
+    Set(rec, 0x308, static_cast<uint16_t>(rec == ulfric ? 0x0003 : 0x2003));
+  }
+  leader[0x78] = 1;
+  heir[0x78] = 2;
+  Set(fac, 0x188, static_cast<void*>(leader));
+  Set(fac, 0x190, static_cast<void*>(heir));
+
+  Expect("set_heir", "usage");
+  Expect("set_heir Nobody", "not found");
+  Set(ulfric, 0x308, uint16_t{0x0007});
+  Expect("set_heir Ulfric", "cannot be an heir");  // under age
+  Set(ulfric, 0x308, uint16_t{0x0002});
+  Expect("set_heir Ulfric", "cannot be an heir");  // dead
+  Set(ulfric, 0x308, uint16_t{0x0003});
+  man_type = 6;
+  Expect("set_heir Ulfric", "not a named character");
+  man_type = 7;
+  Check(Get<void*>(fac, 0x190) == heir && (heir[0x78] & 2) != 0, "a refused name changes nothing");
+  Check(g_heir_events == 0, "no events for a refused name");
+
+  // As a campaign script runs it, by the label of its character line, through the game's own lookup.
+  static char label[] = "ner1";
+  static void* people[1] = {g_man};
+  Set(ulfric, 0x58, static_cast<void*>(label));
+  char hashed[0x10] = {};
+  GameFn<void (*)(void*, const char*)>(0x10023f210ULL)(hashed, label);
+  Set(ulfric, 0x60, Get<uint32_t>(hashed, 8));
+  Set(fac, 0x1E8, static_cast<void*>(people));
+  Set(fac, 0x1F4, uint32_t{1});
+  WriteMemory(GameAddr(addr::kFnFactionFindCharacter), g_game_find, sizeof(g_game_find), true);
+  const Reply script = Type("set_heir ner1", false);
+  Replace(addr::kFnFactionFindCharacter, &FindMan);
+  Set(fac, 0x1E8, static_cast<void*>(nullptr));
+  Set(fac, 0x1F4, uint32_t{0});
+  Check(script.returned && script.text == "ner1 is now the faction heir",
+        "set_heir works from a script, by label", script.text);
+  Check(Get<void*>(fac, 0x190) == ulfric && (ulfric[0x78] & 2) != 0, "Ulfric is the heir");
+  Check((heir[0x78] & 2) == 0, "the old heir is an heir no more");
+  Check(Get<uint16_t>(ulfric, 0x308) == 0x2003, "Ulfric belongs to the family");
+  Check(Get<void*>(fac, 0x188) == leader && leader[0x78] == 1, "the leader stays");
+  Check(g_heir_events == 2 && g_heir_announced == 1, "one goes, one comes, one message");
+  Expect("set_heir Ulfric", "already the faction heir");
+  Check(g_heir_events == 2, "nothing happens twice");
+  ulfric[0x78] = 1;
+  Expect("set_heir Ulfric", "already the faction leader");
+
+  Set(fac, 0, old_fac_vt);
+  Set(g_man, 0, old_man_vt);
+  Set(fac, 0x188, static_cast<void*>(nullptr));
+  Set(fac, 0x190, static_cast<void*>(nullptr));
+  Set(g_man, 0xC0, static_cast<void*>(nullptr));
+}
+
+// ---- construction queue ------------------------------------------------------------------------
+// The game's own queue code on fake chains: add (0x1006ab350), process_cq, the item constructor and
+// the completion loop. Only what builds the world around a finished building is stood in for.
+struct FakeChain {
+  alignas(16) char chain[0x120];
+  alignas(16) char level[0x4C8];
+};
+std::vector<void*> g_built;  // chains whose building was finished
+bool g_requirement = true;
+int g_queue_refreshes = 0;
+uint8_t Requirement(void*, void*) { return g_requirement; }
+void* FakeBuild(void*, void*, void* chain, uint32_t) {
+  static char building[0x80];
+  g_built.push_back(chain);
+  return building;
+}
+void CountQueueRefresh(void*, void*, int32_t) { ++g_queue_refreshes; }
+void ZeroEventRecord(void* out) { std::memset(out, 0, 0x20); }
+void* NoLevelName() {
+  static char none[0x40];
+  return none;
+}
+
+void InitChain(FakeChain& c, uint32_t id, uint8_t turns, uint16_t cost = 1000) {
+  std::memset(&c, 0, sizeof(c));
+  Set(c.chain, 0x18, id);
+  Set(c.chain, 0xE8, static_cast<void*>(c.level));
+  Set(c.chain, 0xF8, uint32_t{1});
+  Set(c.level, 0x480, cost);
+  Set(c.level, 0x482, turns);
+}
+char* Queued(uint32_t i) {
+  return GameFn<char* (*)(void*, uint32_t)>(0x1001cce00ULL)(g_town + 0x480, i);
+}
+uint32_t QueueCount() { return Get<uint32_t>(g_town, 0x770); }
+void NewItem(char* item, FakeChain& c) {  // the game's "new construction" option
+  static const char bonuses[0x100] = {};
+  GameFn<void (*)(void*, void*, void*, const void*)>(0x100c00050ULL)(item, g_town, c.chain, bonuses);
+}
+bool AddItem(char* item) { return GameFn<uint8_t (*)(void*, void*)>(0x1006ab350ULL)(g_town, item) != 0; }
+bool Enqueue(FakeChain& c) {
+  alignas(16) char item[0x50] = {};
+  NewItem(item, c);
+  return AddItem(item);
+}
+void EmptyQueue(int32_t money = 1000000) {
+  std::memset(g_town + 0x480, 0, 0x300);
+  Set(g_town, 0x780, static_cast<void*>(g_town));
+  Set(g_town, 0x788, static_cast<void*>(g_town + 0x270));
+  Set(g_factions[kPlayer], 0xC68, money);
+  Set(g_town, 0x2130, static_cast<void*>(g_factions[kPlayer]));  // the settlement's money records
+  g_built.clear();
+}
+
+char g_damaged[0x80];  // the standing building a repair order belongs to
+void* FindDamaged(void*, uint32_t) { return g_damaged; }
+
+// build_everything and recruit_everything. What a settlement offers is made up here; the list itself,
+// ordering, the queue, finishing and cancelling are the game's.
+FakeChain g_offer[12];
+bool IsBuilt(int i) { return std::find(g_built.begin(), g_built.end(), g_offer[i].chain) != g_built.end(); }
+void Offer(void* list, int i, uint32_t kind = 1) {
+  char* item = GameFn<char* (*)(void*)>(0x100c00a20ULL)(list);
+  NewItem(item, g_offer[i]);
+  Set(item, 0x0, kind);
+}
+int g_asked = 0;
+void FakeBuildOptions(void* sett, void* list, uint32_t upgrades, uint32_t skip_queued, uint32_t zero) {
+  ++g_asked;
+  Check(sett == g_town && upgrades == 1 && skip_queued == 1 && zero == 0, "asked as the game's scroll does");
+  Check(Get<int32_t>(g_factions[kPlayer], 0xC68) > 900000000 && TownPopulation(nullptr) >= 50000,
+        "money and people enough");
+  for (int i = 0; i < 8; ++i)  // more than the six the queue holds; 6 and 7 only after 0
+    if (!IsBuilt(i) && (i < 6 || IsBuilt(0))) Offer(list, i);
+  if (IsBuilt(7) && !IsBuilt(8)) Offer(list, 8);
+  Offer(list, 9, 4);  // always offered: turning the city into a castle
+  if (!IsBuilt(10)) Offer(list, 10);  // offered, but its requirement fails
+}
+std::vector<int> g_recruited;
+int g_offered_units = 0;
+char g_pool[3 * 8];
+void FakeRecruitOptions(void*, void** vec) {
+  auto* items = static_cast<char*>(::operator new(12 * 0x28));
+  std::memset(items, 0, 12 * 0x28);
+  g_offered_units = 0;
+  for (int i = 0; i < 12; ++i) {
+    Set(items, i * 0x28 + 0x0, static_cast<void*>(g_offer + (i == 11 ? 0 : i)));
+    Set(items, i * 0x28 + 0x11, static_cast<uint8_t>(i == 11 ? 3 : 0));  // the last one is a retraining
+  }
+  for (int i = 0; i < 3; ++i) g_offered_units += Get<float>(g_pool, i * 8 + 4) >= 1.0f;
+  vec[0] = items;
+  vec[1] = vec[2] = items + 12 * 0x28;
+}
+uint8_t FakeQueueRecruit(void* sett, char* item) {
+  const uint32_t n = Get<uint32_t>(sett, 0x460);
+  Check(n < 9 && item[0x11] == 0, "room in the queue, no retraining");
+  g_recruited.push_back(static_cast<int>(Get<FakeChain*>(item, 0) - g_offer));
+  Set(sett, 0x460, n + 1);
+  if (g_recruited.back() == 1) Set(g_pool, 1 * 8 + 4, 0.0f);  // recruiting uses up the pool
+  return 1;
+}
+
+void TestEverything() {
+  Replace(addr::kFnSettlementBuildOptions, &FakeBuildOptions);
+  EmptyQueue(1234);
+  Set(g_town, 0x3000, 900);
+  for (int i = 0; i < 12; ++i) InitChain(g_offer[i], 20 + i * 15, 4, 6000);
+  static void* never[3] = {nullptr, nullptr, reinterpret_cast<void*>(+[](void*, void*) -> uint8_t { return 0; })};
+  static void* requirement = never;
+  Set(g_offer[10].level, 0x478, static_cast<void*>(&requirement));
+  g_asked = 0;
+  // The player's own blocked order comes first in the queue, and the queue changes its order on the way.
+  static FakeChain players;
+  InitChain(players, 7, 4, 500);
+  Set(players.level, 0x478, static_cast<void*>(&requirement));
+  Check(Enqueue(players), "the player's own order");
+  Expect("build_everything Imperial_City", "Built 9 building(s) in Imperial_City; 1 could not be built");
+  Check(QueueCount() == 1 && Get<void*>(Queued(0), 0x8) == players.chain, "the player's own order stays");
+  GameFn<void (*)(void*, uint32_t)>(addr::kFnSettlementCancelBuilding)(g_town, 0);
+  Set(g_factions[kPlayer], 0xC68, 1234);
+  for (int i = 0; i < 9; ++i) Check(IsBuilt(i), "building " + std::to_string(i));
+  Check(g_built.size() == 9 && !IsBuilt(9), "each once, no conversion", std::to_string(g_built.size()));
+  Check(QueueCount() == 0, "nothing left in the queue", std::to_string(QueueCount()));
+  Check(g_asked < 8, "stops by itself", std::to_string(g_asked));
+  Check(Get<int32_t>(g_factions[kPlayer], 0xC68) == 1234, "money as before",
+        std::to_string(Get<int32_t>(g_factions[kPlayer], 0xC68)));
+  Check(TownPopulation(nullptr) == 900, "people as before");
+  InitChain(g_offer[10], 170, 4);
+  Set(g_town, 0xF0, uint8_t{1});
+  Expect("build_everything Imperial_City", "under siege");
+  Set(g_town, 0xF0, uint8_t{0});
+  Expect("build_everything Nowhere", "not found");
+  Expect("build_everything", "usage");
+
+  void* const old_pool = Get<void*>(g_town, 0x20A8 + 0x08);
+  const uint32_t old_count = Get<uint32_t>(g_town, 0x20A8 + 0x14);
+  Replace(addr::kFnSettlementRecruitOptions, &FakeRecruitOptions);
+  Replace(addr::kFnSettlementQueueRecruit, &FakeQueueRecruit);
+  Set(g_town, 0x20A8 + 0x08, static_cast<void*>(g_pool));
+  Set(g_town, 0x20A8 + 0x14, uint32_t{3});
+  for (int i = 0; i < 3; ++i) Set(g_pool, i * 8, static_cast<uint32_t>(i));
+  Set(g_pool, 0 * 8 + 4, 0.25f);
+  Set(g_pool, 1 * 8 + 4, 0.5f);
+  Set(g_pool, 2 * 8 + 4, 3.0f);
+  Set(g_town, 0x460, uint32_t{0});
+  Expect("recruit_everything Imperial_City", "Recruited 11 unit(s) and agent(s) in Imperial_City");
+  Check(g_recruited == std::vector<int>({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10}), "one of each, in order");
+  Check(Get<uint32_t>(g_town, 0x460) == 0 && g_offered_units >= 2, "all trained, empty pools too");
+  Check(Get<float>(g_pool, 4) == 0.25f && Get<float>(g_pool, 12) == 0.0f && Get<float>(g_pool, 20) == 3.0f,
+        "pools: untouched ones put back, used ones used");
+  Check(Get<int32_t>(g_factions[kPlayer], 0xC68) == 1234 && TownPopulation(nullptr) == 900,
+        "money and people as before");
+  Set(g_town, 0x20A8 + 0x08, old_pool);
+  Set(g_town, 0x20A8 + 0x14, old_count);
+  g_built.clear();
+}
+
+void TestBuildQueue() {
+  std::printf("Construction queue, chains numbered 128 and up:\n");
+  const HookStats guards = InstallCrossModLimitGuards();
+  const HookStats levels = InstallBattleTerrainGuardHooks();
+  Check(guards.failed == 0 && levels.failed == 0, "guards installed");
+  WriteMemory(GameAddr(addr::kFnSettlementProcessCq), g_game_process_cq, sizeof(g_game_process_cq), true);
+  Replace(0x100603a00ULL, &Nothing);  // requirement context
+  Replace(0x100605d20ULL, &Nothing);
+  Replace(0x100a31100ULL, &Nothing);
+  Replace(0x1001f5df0ULL, &Nothing);  // faction totals
+  Replace(0x100470820ULL, &Nothing);  // money moved: settlement economy and treasury totals
+  Replace(0x1007d41a0ULL, &Nothing);
+  Replace(0x100b90ba0ULL, &ZeroEventRecord);
+  Replace(0x100437f50ULL, &Nothing);
+  Replace(0x1008fe560ULL, &NoLevelName);
+  Replace(0x100351a20ULL, &Nothing);  // "building completed" events
+  Replace(0x100b908e0ULL, &Nothing);
+  Replace(0x100a4cb30ULL, &FakeBuild);
+  Replace(0x1007964a0ULL, &CountQueueRefresh);
+  static char campaign_data[0x1000], strat_ui[0x40];
+  Set(campaign_data, 0x4AC, uint32_t{7});  // the turn number stamped on queue items
+  *GamePtr<void*>(0x103a11210ULL) = campaign_data;
+  *GamePtr<void*>(addr::kStratUiPtr) = strat_ui;
+  Set(g_town, 0x270, static_cast<void*>(g_factions[kPlayer]));
+
+  // Six queued buildings whose flags the game would write into the queued items themselves.
+  static FakeChain six[6];
+  const uint32_t ids[6] = {200, 196, 148, 188, 198, 130};
+  const uint8_t turns[6] = {8, 4, 6, 4, 5, 8};
+  EmptyQueue();
+  for (int i = 0; i < 6; ++i) {
+    InitChain(six[i], ids[i], turns[i]);
+    Check(Enqueue(six[i]), "chain " + std::to_string(ids[i]) + " accepted");
+  }
+  Check(QueueCount() == 6, "six queued");
+  for (uint32_t i = 0; i < 6 && i < QueueCount(); ++i) {
+    const char* item = Queued(i);
+    const std::string who = "queued item " + std::to_string(i) + " (chain " + std::to_string(ids[i]) + ") ";
+    Check(Get<uint32_t>(item, 0x20) == 0, who + "level", std::to_string(Get<uint32_t>(item, 0x20)));
+    Check(Get<uint32_t>(item, 0x30) == turns[i], who + "turns", std::to_string(Get<uint32_t>(item, 0x30)));
+    Check(Get<uint32_t>(item, 0x34) == 0, who + "turns done", std::to_string(Get<uint32_t>(item, 0x34)));
+  }
+  g_queue_refreshes = 0;
+  Expect("build_all Imperial_City", "Built everything queued");
+  Check(QueueCount() == 0, "queue empty");
+  Check(g_built.size() == 6, "six buildings finished", std::to_string(g_built.size()));
+  for (size_t i = 0; i < 6 && i < g_built.size(); ++i)
+    Check(g_built[i] == six[i].chain, "finished in queue order, each once");
+  Check(g_queue_refreshes > 0, "open settlement scroll rebuilt");
+
+  // Chain 129 landed on the "a conversion is queued" count: nothing else could be queued.
+  static FakeChain a, b, c;
+  InitChain(a, 129, 4);
+  InitChain(b, 131, 4);
+  EmptyQueue();
+  Check(Enqueue(a), "chain 129 accepted");
+  Check(Enqueue(b), "another building next to chain 129");
+  alignas(16) char option[0x50] = {};
+  NewItem(option, b);
+  auto offered = [&](char* item) {  // true: the game leaves it out of the construction list
+    return GameFn<uint8_t (*)(void*, void*)>(0x1001cc730ULL)(g_town + 0x480, item) != 0;
+  };
+  Check(offered(option), "a queued chain is not offered again");
+  Check(!AddItem(option), "a queued chain cannot be queued twice");
+  InitChain(c, 196, 4);
+  NewItem(option, c);
+  Check(!offered(option), "an unqueued chain is offered");
+  Check(!GameFn<uint8_t (*)(void*, void*)>(0x1001cc5d0ULL)(g_town + 0x480, b.chain), "no repair queued");
+  GameFn<void (*)(void*, uint32_t)>(0x1006ab690ULL)(g_town, 1);  // the player cancels chain 131
+  Check(QueueCount() == 1 && Enqueue(b), "cancelled building can be queued again");
+  Expect("build_all Imperial_City", "Built everything queued");
+  Check(g_built.size() == 2, "both built");
+  Check(Enqueue(a), "finished chain no longer counts as queued");
+
+  // A level that does not exist is never taken into the queue.
+  EmptyQueue();
+  InitChain(a, 196, 4);
+  NewItem(option, a);
+  Set(option, 0x20, uint32_t{1});
+  Check(!AddItem(option) && QueueCount() == 0, "level 1 of a one-level chain refused");
+
+  // One already queued (an old save) goes away and its money comes back.
+  EmptyQueue(50000);
+  InitChain(b, 40, 4);
+  Check(Enqueue(a) && Enqueue(b), "two queued");
+  const int32_t after_paying = Get<int32_t>(g_factions[kPlayer], 0xC68);
+  const int32_t broken_cost = Get<int32_t>(Queued(0), 0x28);
+  Check(broken_cost > 0 && after_paying < 50000, "both paid for");
+  Set(Queued(0), 0x20, uint32_t{1});
+  Expect("build_all Imperial_City", "1 broken");
+  Check(QueueCount() == 0, "queue empty");
+  Check(g_built.size() == 1 && g_built[0] == b.chain, "only the good one built");
+  // Only the first had been paid (the second starts when it is done), so what is spent in the end
+  // is the price of the good one.
+  Check(Get<int32_t>(g_factions[kPlayer], 0xC68) == 50000 - broken_cost, "the broken item is paid back",
+        std::to_string(Get<int32_t>(g_factions[kPlayer], 0xC68)));
+
+  // Damaged turn counts (turns left below zero, shown as 65535) are repaired and finished.
+  EmptyQueue();
+  InitChain(a, 40, 4);
+  Check(Enqueue(a), "queued");
+  Set(Queued(0), 0x34, uint32_t{5});
+  Set(Queued(0), 0x38, uint32_t{101});
+  Expect("build_all Imperial_City", "Built everything queued");
+  Check(QueueCount() == 0 && g_built.size() == 1, "damaged item built");
+
+  // An item that really cannot be built does not hold the others back.
+  static FakeChain blocked, slow, quick;
+  InitChain(blocked, 150, 8);
+  InitChain(slow, 151, 8);
+  InitChain(quick, 152, 2);
+  static void* requirement_table[3] = {nullptr, nullptr, reinterpret_cast<void*>(&Requirement)};
+  static void* requirement = requirement_table;
+  Set(blocked.level, 0x478, static_cast<void*>(&requirement));
+  EmptyQueue();
+  Check(Enqueue(blocked) && Enqueue(slow) && Enqueue(quick), "three queued");
+  g_requirement = false;
+  Expect("build_all Imperial_City", "1 queued item(s) cannot be completed (requirements not met)");
+  Check(QueueCount() == 1 && Get<void*>(Queued(0), 0x8) == blocked.chain, "only the blocked one stays");
+  Check(g_built.size() == 2 && g_built[0] == slow.chain && g_built[1] == quick.chain, "the other two built");
+  Expect("build_all Imperial_City", "1 queued item(s) cannot be completed (requirements not met)");
+  Check(QueueCount() == 1, "still there");
+  g_requirement = true;
+  Expect("build_all Imperial_City", "Built everything queued");
+  Check(QueueCount() == 0 && g_built.size() == 3, "all built");
+
+  // Money is named as the reason when it is the reason.
+  EmptyQueue(100);
+  InitChain(a, 153, 4, 6000);
+  Check(Enqueue(a), "queued without money");
+  Expect("build_all Imperial_City", "1 queued item(s) cannot be completed (not enough money)");
+  Check(QueueCount() == 1 && g_built.empty(), "waiting for money");
+  Check(Get<int32_t>(g_factions[kPlayer], 0xC68) == 100, "no money taken");
+  TestEverything();
+  // SettlementBuildingContainer (SETTLEMENT+0x790) for chains >= 128: HasChain (0x1001cbef0) and
+  // HasChainAtLevel (0x1001cbf10) used to read list[idx - 128], so finished chains 192..197 looked
+  // unbuilt (re-added as unclickable transparent cards) while unbuilt chains 128+ looked built.
+  {
+    static FakeChain c5, c6, c128, c192, c193, c197;
+    InitChain(c5, 5, 2);
+    InitChain(c6, 6, 2);
+    InitChain(c128, 128, 4);
+    InitChain(c192, 192, 4);
+    InitChain(c193, 193, 4);
+    InitChain(c197, 197, 8);
+    static char b5[0x80], b192[0x80], b197[0x80];
+    std::memset(b5, 0, sizeof(b5));
+    std::memset(b192, 0, sizeof(b192));
+    std::memset(b197, 0, sizeof(b197));
+    Set(b5, 0x48, static_cast<void*>(c5.chain));
+    Set(b5, 0x50, uint8_t{1});
+    Set(b5, 0x6C, uint32_t{100});
+    Set(b192, 0x48, static_cast<void*>(c192.chain));
+    Set(b192, 0x50, uint8_t{0});
+    Set(b192, 0x6C, uint32_t{40});  // damaged, to exercise repair-queued flag in 0x1001cbad0
+    Set(b197, 0x48, static_cast<void*>(c197.chain));
+    Set(b197, 0x50, uint8_t{2});
+    Set(b197, 0x6C, uint32_t{100});
+
+    char* const cont = g_town + 0x790;
+    std::memset(cont, 0, 0x818);
+    Set(cont, 0x810, static_cast<void*>(g_town));
+    // by_chain[5] = b5; chains 192 and 197 sit ONLY in list[0..1] (by_chain[>=128] is never written).
+    Set(cont, 5u * 8u, static_cast<void*>(b5));
+    Set(cont, 0x400u + 0u * 8u, static_cast<void*>(b192));
+    Set(cont, 0x400u + 1u * 8u, static_cast<void*>(b197));
+    Set(cont, 0x400u + 2u * 8u, static_cast<void*>(b5));
+    Set(cont, 0x800u, uint32_t{3});
+
+    auto has_chain = GameFn<uint8_t (*)(void*, void*)>(0x1001cbef0ULL);
+    auto has_level = GameFn<uint8_t (*)(void*, void*, uint32_t)>(0x1001cbf10ULL);
+    auto can_add = GameFn<int32_t (*)(void*, void*)>(0x1001cc7a0ULL);
+    Check(has_chain(cont, c5.chain) == 1, "HasChain: built chain <128");
+    Check(has_chain(cont, c6.chain) == 0, "HasChain: unbuilt chain <128");
+    Check(has_chain(cont, c192.chain) == 1, "HasChain: built chain 192 found in list");
+    Check(has_chain(cont, c197.chain) == 1, "HasChain: built chain 197 found in list");
+    Check(has_chain(cont, c193.chain) == 0, "HasChain: unbuilt chain 193 not found");
+    Check(has_chain(cont, c128.chain) == 0, "HasChain: unbuilt chain 128 not fooled by list[0]");
+    Check(has_level(cont, c197.chain, 0) == 1 && has_level(cont, c197.chain, 2) == 1 &&
+              has_level(cont, c197.chain, 3) == 0,
+          "HasChainAtLevel: built chain 197 level 2");
+    Check(has_level(cont, c128.chain, 0) == 0, "HasChainAtLevel: unbuilt chain 128 not fooled by list[0]");
+    Check(has_level(cont, c5.chain, 1) == 1 && has_level(cont, c5.chain, 2) == 0,
+          "HasChainAtLevel: built chain 5 level 1");
+
+    // PopulateBuildOptions (HasChain) and CqCanAdd must agree on built chain 192 vs unbuilt 193.
+    EmptyQueue();
+    NewItem(option, c192);
+    Check(can_add(g_town + 0x480, option) == 6 && has_chain(cont, c192.chain) == 1,
+          "built chain 192 rejected by CqCanAdd AND hidden by HasChain");
+    NewItem(option, c193);
+    Check(can_add(g_town + 0x480, option) == 0 && has_chain(cont, c193.chain) == 0,
+          "unbuilt chain 193 accepted by CqCanAdd AND offered by HasChain");
+
+    // CalculateModifiersWithQueue (0x1001cbad0) & CalculateProjectedStateWithQueue (0x1001ce4a0)
+    // must query CqChainQueued instead of reading the NOPped/OOB u16[128] table at SETTLEMENT+0x480.
+    static int mod_full1 = 0, mod_full2 = 0, mod_dmg = 0;
+    static void* core_ret = nullptr;
+    Replace(0x10021ff30ULL, +[](void*, void*, void*) { ++mod_full1; });
+    Replace(0x10021ffa0ULL, +[](void*, void*, void*) { ++mod_full2; });
+    Replace(0x10021fbd0ULL, +[](void*, void*, void*) { ++mod_dmg; });
+    Replace(0x1006abfe0ULL, &Nothing);
+    Replace(0x100a4c910ULL, +[](void*, uint32_t) -> void* { return core_ret; });
+
+    static char proj_ctx[0x400];
+    EmptyQueue();
+    // Queue an upgrade (kind 0) on chain 197 so its modifiers are skipped in both passes, leave
+    // b192 damaged (unrepaired), and b5 healthy.
+    alignas(16) char upg[0x50] = {};
+    Set(upg, 0x00, uint32_t{0});  // upgrade
+    Set(upg, 0x08, static_cast<void*>(c197.chain));
+    Set(upg, 0x10, static_cast<void*>(b197));
+    Set(upg, 0x20, uint32_t{3});
+    Set(upg, 0x30, uint32_t{4});
+    std::memcpy(g_town + 0x480 + 0x108, upg, sizeof(upg));
+    Set(g_town, 0x770, uint32_t{1});
+    mod_full1 = mod_full2 = mod_dmg = 0;
+    GameFn<void (*)(void*, void*)>(0x1001cbad0ULL)(cont, proj_ctx);
+    Check(mod_full1 == 2 && mod_full2 == 2 && mod_dmg == 2,
+          "0x1001cbad0 skips build-queued chain 197 and flags damaged b192",
+          std::to_string(mod_full1) + "/" + std::to_string(mod_full2) + "/" + std::to_string(mod_dmg));
+
+    // Also queue a repair (kind 2) on b192: damaged callback must now be skipped (bit 1 set).
+    alignas(16) char rep192[0x50] = {};
+    Set(rep192, 0x00, uint32_t{2});  // repair
+    Set(rep192, 0x08, static_cast<void*>(c192.chain));
+    Set(rep192, 0x10, static_cast<void*>(b192));
+    std::memcpy(g_town + 0x480 + 0x108 + 0x50, rep192, sizeof(rep192));
+    Set(g_town, 0x770, uint32_t{2});
+    mod_full1 = mod_full2 = mod_dmg = 0;
+    GameFn<void (*)(void*, void*)>(0x1001cbad0ULL)(cont, proj_ctx);
+    Check(mod_full1 == 2 && mod_full2 == 2 && mod_dmg == 0,
+          "0x1001cbad0 skips damaged check when repair queued on chain 192",
+          std::to_string(mod_full1) + "/" + std::to_string(mod_full2) + "/" + std::to_string(mod_dmg));
+
+    // Projected settlement level (0x1001ce4a0): core chain queued -> level + 1; unqueued -> level.
+    static FakeChain core_chain;
+    InitChain(core_chain, 0, 2);
+    core_ret = core_chain.chain;
+    Set(g_town, 0x29C, uint32_t{2});
+    Set(g_town, 0x2A8, uint8_t{0});
+    EmptyQueue();
+    const uint32_t lvl_no_q = GameFn<uint32_t (*)(void*, void*)>(0x1001ce4a0ULL)(g_town, proj_ctx);
+    Check(lvl_no_q == 2, "0x1001ce4a0 returns current level when core chain unqueued",
+          std::to_string(lvl_no_q));
+    Check(Enqueue(core_chain), "core chain queued");
+    const uint32_t lvl_q = GameFn<uint32_t (*)(void*, void*)>(0x1001ce4a0ULL)(g_town, proj_ctx);
+    Check(lvl_q == 3, "0x1001ce4a0 returns level+1 when core chain queued", std::to_string(lvl_q));
+
+    std::memset(cont, 0, 0x818);
+  }
+
+  // A repair order has 0 turns in all, made here by the game's own constructor (0x10021fb5f passes
+  // 0): it is a good item and must survive the turn, next to a broken one that goes.
+  EmptyQueue();
+  InitChain(a, 154, 4);
+  InitChain(b, 155, 4);
+  static char* const damaged = g_damaged;
+  alignas(16) char repair[0x50] = {};
+  static char bonuses[0x100] = {};
+  static void* building_table[8];
+  for (void*& slot : building_table) slot = reinterpret_cast<void*>(+[](void*) -> uint8_t { return 0; });
+  Set(damaged, 0x00, static_cast<void*>(building_table));
+  Set(damaged, 0x48, static_cast<void*>(a.chain));
+  Set(damaged, 0x6C, uint32_t{40});
+  Set(damaged, 0x70, static_cast<void*>(g_town));
+  GameFn<void (*)(void*, void*, int32_t, int32_t, void*)>(0x100bffee0ULL)(repair, damaged, 500, 0, bonuses);
+  Check(Get<uint32_t>(repair, 0x0) == 2 && Get<uint32_t>(repair, 0x30) == 0, "the game's repair order: 0 turns");
+  Check(Enqueue(b), "a new building queued");
+  std::memcpy(Queued(0) + 0x50, repair, sizeof(repair));
+  Set(g_town, 0x770, uint32_t{2});
+  Set(Queued(0), 0x20, uint32_t{1});  // now a level that does not exist
+  static char context[0x100];
+  Replace(0x1001c9e60ULL, &FindDamaged);
+  g_requirement = false;  // nothing moves on by itself this turn
+  GameFn<void (*)(void*, void*, void*, void*)>(0x1001cd770ULL)(g_town + 0x480, g_town, context, nullptr);
+  bool kept = false;
+  for (uint32_t i = 0; i < QueueCount(); ++i) kept = kept || Get<uint32_t>(Queued(i), 0x0) == 2;
+  Check(kept || Get<uint32_t>(damaged, 0x6C) == 100, "a repair order is not thrown away",
+        std::to_string(QueueCount()) + " queued, building at " + std::to_string(Get<uint32_t>(damaged, 0x6C)));
+  for (uint32_t i = 0; i < QueueCount(); ++i)
+    Check(Get<uint32_t>(Queued(i), 0x0) == 2, "the broken one beside it is gone");
+  g_requirement = true;
+  EmptyQueue();
+  *GamePtr<void*>(addr::kStratUiPtr) = nullptr;
+}
+
+void TestScrollPreserve() {
+  std::printf("Settlement scroll position preservation (real slider & card layout):\n");
+  static int32_t thumb_x = -1, thumb_y = -1;
+  static int32_t card_y[6] = {};
+  Replace(0x100a5fc10ULL, +[](void*, const int32_t* pos) {
+    thumb_x = pos[0];
+    thumb_y = pos[1];
+  });
+
+  static void* card_vt[8] = {};
+  card_vt[0x18 / 8] = reinterpret_cast<void*>(+[](void* self, int32_t y) {
+    const uint32_t idx = Get<uint32_t>(self, 0x10);
+    if (idx < 6u) card_y[idx] = y;
+  });
+  alignas(16) static char cards[6][0x20];
+  static void* card_ptrs[6];
+  for (uint32_t i = 0; i < 6; ++i) {
+    std::memset(cards[i], 0, sizeof(cards[i]));
+    Set(cards[i], 0x00, static_cast<void*>(card_vt));
+    Set(cards[i], 0x10, i);
+    card_ptrs[i] = cards[i];
+  }
+
+  static void* frame_vt[0x300 / 8] = {};
+  frame_vt[0x290 / 8] = reinterpret_cast<void*>(GameAddr(addr::kFnScrollingQueueOnWidgetEvent));
+
+  alignas(16) static char slider[0x440];
+  alignas(16) static char frame[0x1D0];
+  std::memset(slider, 0, sizeof(slider));
+  std::memset(frame, 0, sizeof(frame));
+  Set(slider, 0x00, reinterpret_cast<void*>(GameAddr(0x101ee91e0ULL)));
+  Set(slider, 0x14, int32_t{16});
+  Set(slider, 0x18, int32_t{200});
+  Set(slider, 0x118, int32_t{10});
+  Set(slider, 0x310, int32_t{0});
+  Set(slider, 0x314, int32_t{4});
+  Set(slider, 0x318, int32_t{0});
+  Set(slider, 0x430, static_cast<void*>(frame));
+
+  Set(frame, 0x00, static_cast<void*>(frame_vt));
+  Set(frame, 0x68, static_cast<void*>(card_ptrs));
+  Set(frame, 0x74, uint32_t{6});
+  Set(frame, 0x9C, uint32_t{2});   // 2 cols/row -> 3 rows of 2 cards
+  Set(frame, 0x14C, int32_t{50});  // card_height = 50 -> stride 51
+  Set(frame, 0x158, static_cast<void*>(slider));
+
+  auto set_val = GameFn<void (*)(void*, int32_t, uint8_t)>(addr::kFnUiVertSliderSetValue);
+  set_val(slider, 2, 1u);
+  Check(Get<int32_t>(slider, 0x318) == 2, "slider row set to 2");
+  Check(thumb_x == 8 && thumb_y == 110, "slider thumb moved to row 2",
+        std::to_string(thumb_x) + "," + std::to_string(thumb_y));
+  Check(card_y[0] == -101 && card_y[1] == -101 && card_y[2] == -50 && card_y[4] == 1,
+        "child card Y positions shifted to row 2",
+        std::to_string(card_y[0]) + "/" + std::to_string(card_y[2]) + "/" + std::to_string(card_y[4]));
+
+  set_val(slider, 99, 1u);
+  Check(Get<int32_t>(slider, 0x318) == 4 && thumb_y == 210, "slider clamps out-of-range row to max");
+
+  set_val(slider, 0, 1u);
+  Check(Get<int32_t>(slider, 0x318) == 0 && thumb_y == 10 && card_y[0] == 1 && card_y[2] == 52,
+        "slider resets cleanly to row 0");
+}
+
+// "AI always attacks": the game's own plan choice (0x100293bc0) for one side of a stand-in battle.
+struct BattleSide {
+  uint32_t type = 2;       // 2 open field, 3 siege, 4 sally
+  bool defender = true;
+  int32_t own = 100, enemy = 100;
+  bool can_withdraw = false;
+  bool deployed = true;
+  bool human = false;
+  uint32_t scripted_plan = 0;  // set by a battle script when not 0
+  uint32_t difficulty = 2;     // hard; easy never looks for an ambush spot, which needs a real map
+};
+
+uint32_t PlanOf(const BattleSide& s) {
+  alignas(16) static char battle[0x12000], alliance[0x21e0], gta[0x968], army[0x400], faction[0x400];
+  alignas(16) static char config[0x100], no_river[0x10], no_crossing[0x10];
+  static void* config_ptr = config;
+  for (auto [p, n] : {std::pair<char*, size_t>{battle, sizeof(battle)}, {alliance, sizeof(alliance)},
+                      {gta, sizeof(gta)}, {army, sizeof(army)}, {faction, sizeof(faction)}}) {
+    std::memset(p, 0, n);
+  }
+  config[0x68] = 1;  // no config_ai_battle.xml: the game uses its built-in values
+  *GamePtr<void*>(0x101dcb0a8ULL) = &config_ptr;
+  *GamePtr<void*>(0x103a1fea0ULL) = no_river;
+  *GamePtr<void*>(0x103a1fec0ULL) = no_crossing;
+  *GamePtr<void*>(0x103a11198ULL) = battle;
+  *GamePtr<void*>(addr::kBattleStatePtr) = battle;
+  Set(battle, 0, uint32_t{5});
+  Set(battle, 4, s.type);
+  Set(alliance, 0, static_cast<uint8_t>(s.defender));
+  Set(alliance, 1, static_cast<uint8_t>(s.can_withdraw));
+  Set(alliance, 0x2080, uint32_t{1});
+  Set(alliance, 0x88, static_cast<void*>(army));
+  Set(army, 0x70, static_cast<void*>(faction));
+  Set(faction, 0x1A0, uint32_t{s.human ? 1u : 0u});
+  Set(gta, 0, static_cast<void*>(alliance));
+  Set(gta, 0x18, static_cast<void*>(gta));
+  Set(gta, 0x860, static_cast<uint8_t>(s.defender));
+  Set(gta, 0x862, static_cast<uint8_t>(!s.deployed));
+  Set(gta, 0x863, static_cast<uint8_t>(s.deployed));
+  Set(gta, 0x868, s.difficulty);
+  Set(gta, 0x858, uint32_t{6000});  // ten minutes in
+  Set(gta, 0x8D4, s.own);
+  Set(gta, 0x8C4, s.own);
+  Set(gta, 0x90C, s.enemy);
+  if (s.scripted_plan) {
+    Set(gta, 8, uint8_t{1});
+    Set(gta, 0xC, s.scripted_plan);
+  }
+  for (int i = 0; i < 3; ++i) GameFn<void (*)(void*)>(0x100293bc0ULL)(gta);
+  return Get<uint32_t>(gta, 0xC);
+}
+
+int TestAlwaysAttack() {
+  enum : uint32_t { kAttack = 1, kDefend = 2, kWithdraw = 7, kStorm = 8, kHoldTown = 9, kSally = 10 };
+  struct Case {
+    const char* what;
+    BattleSide side;
+    uint32_t stock, bold;
+  };
+  const Case cases[] = {
+      {"even defender in the field", {}, kDefend, kAttack},
+      {"weaker defender in the field", {.own = 100, .enemy = 180}, kDefend, kAttack},
+      {"hopeless defender leaves", {.own = 10, .enemy = 100, .can_withdraw = true}, kWithdraw, kAttack},
+      {"ambushed defender", {.type = 1}, kDefend, kAttack},
+      {"attacker in the field", {.defender = false}, kAttack, kAttack},
+      {"defender still deploying", {.deployed = false, .difficulty = 0}, kDefend, kDefend},
+      {"town or fort under assault", {.type = 3}, kHoldTown, kHoldTown},
+      {"army storming a town", {.type = 3, .defender = false}, kStorm, kStorm},
+      {"besieger during a sally", {.type = 4}, kDefend, kDefend},
+      {"garrison sallying out", {.type = 4, .defender = false}, kSally, kSally},
+      {"the player's own side", {.human = true}, kDefend, kDefend},
+      {"plan fixed by a script", {.scripted_plan = kDefend}, kDefend, kDefend},
+  };
+  auto run = [&](bool on) {
+    for (const Case& c : cases) {
+      const uint32_t plan = PlanOf(c.side);
+      Check(plan == (on ? c.bold : c.stock), std::string(on ? "switched on: " : "stock: ") + c.what,
+            "plan " + std::to_string(plan));
+    }
+  };
+  run(false);
+  mfmtw::qol::Config cfg;
+  cfg.ai_always_attacks = true;
+  mfmtw::qol::SetConfigForTest(cfg);
+  Check(InstallInputBattleHooks().failed == 0, "hooks installed");
+  run(true);
+  std::printf("console_game_test (always attack): %d checks, %d failed\n", g_checks, g_failed);
+  return g_failed == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2 || !std::ifstream(argv[1])) {
     std::printf("console_game_test: skipped, no game executable here\n");
@@ -626,6 +1757,10 @@ int main(int argc, char** argv) {
   auto* devcon = GamePtr<char>(addr::kDevcon);
   Check(Get<uint32_t>(devcon, 0x0C) > 100, "command table");
   devcon[0x64] = 2;  // campaign map
+  if (argc > 3 && std::strcmp(argv[3], "animations") == 0) return TestAnimations();
+  if (argc > 3 && std::strcmp(argv[3], "region-tags") == 0) return TestRegionTags();
+  if (argc > 3 && std::strcmp(argv[3], "map-figures") == 0) return TestMapFigures();
+  if (argc > 3 && std::strcmp(argv[3], "always-attack") == 0) return TestAlwaysAttack();
   if (argc > 3 && std::strcmp(argv[3], "many-factions") == 0) {
     mfmtw::qol::Config big;
     big.expanded_console = big.m2ex_mode = big.extended_compat = true;
@@ -641,6 +1776,7 @@ int main(int argc, char** argv) {
     return TestManyFactions();
   }
   BuildCampaign();
+  if (argc > 3 && std::strcmp(argv[3], "return-to-city") == 0) return TestReturnToCity();
 
   std::printf("The game alone refuses these when typed, but not from a script:\n");
   for (const char* line : {"diplomatic_stance england spain allied", "force_diplomacy accept",
@@ -778,6 +1914,7 @@ int main(int argc, char** argv) {
   Expect("add_soldiers Ulfric 5", "Added 10 soldiers across 2 units");
   Expect("decimation_army Ulfric 10", "2 units (-10 soldiers)");
   Check(Get<int32_t>(g_man_units[0], 0x724) == 50, "soldier count");
+  TestSetHeir();
   Expect("kill_army Ulfric", "Destroyed the army of Ulfric (2 units)");
   Check(g_disbanded == 1, "army destroyed once");
   Expect("battle_time_multiplier 0.5", "set to 0.5");
@@ -810,6 +1947,9 @@ int main(int argc, char** argv) {
   // In a battle the campaign commands answer clearly.
   devcon[0x64] = 1;
   Expect("force_ally england", "only available on the campaign map");
+  devcon[0x64] = 2;
+  TestBuildQueue();
+  TestScrollPreserve();
 
   std::printf("console_game_test: %d checks, %d failed\n", g_checks, g_failed);
   return g_failed == 0 ? 0 : 1;

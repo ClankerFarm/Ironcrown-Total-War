@@ -1,7 +1,9 @@
 #include "hooks_modules.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "hook_engine.h"
@@ -265,6 +267,65 @@ HookStats InstallTextureRegistryCapHooks() {
   if (ok) {
     ++stats.installed;
     std::fprintf(stderr, "[ironcrown-feral] texture registry cap: 500 -> %zu\n", kEntries);
+  } else {
+    ++stats.failed;
+  }
+  return stats;
+}
+
+namespace {
+
+using CreateTextureFn = void* (*)(void* out_sp, void* gfx, const std::string* name,
+                                  uint32_t flags, uint32_t width, uint32_t height,
+                                  uint32_t format, uint32_t mip_levels, uint32_t usage);
+CreateTextureFn g_orig_create_texture = nullptr;
+
+// Fx::Display::AddTexture (0x1019805d0) packs up to 64 effect textures per 1024x1024 atlas
+// (8x8 grid of 128x128 tiles). When a mod has more than 64 effect textures, it creates another
+// atlas by calling Gfx::Graphics::CreateTexture (0x1018c7b30) with the same hardcoded name
+// "EffectsDisplay". TextureManager::CreateTexture (0x1018b2260) caches live textures by name,
+// so atlas #1+ receives atlas #0's Texture object; DrawIntoAtlas then overwrites atlas #0's
+// slots 0..N-1 with atlas #1's textures (corrupting spell/projectile sprites), and Material::==
+// also collapses batches by texture name. Give each additional atlas a distinct name keyed by
+// Fx::Display's current atlas count ((textures_end - textures_begin) / 16).
+void* DetourCreateTexture(void* out_sp, void* gfx, const std::string* name,
+                          uint32_t flags, uint32_t width, uint32_t height,
+                          uint32_t format, uint32_t mip_levels, uint32_t usage) {
+  if (name && *name == "EffectsDisplay") {
+    uint8_t** slot = *GamePtr<uint8_t**>(0x101dca300ULL);
+    uint8_t* display = slot ? *slot : nullptr;
+    if (display) {
+      uintptr_t vec_begin = 0;
+      uintptr_t vec_end = 0;
+      std::memcpy(&vec_begin, display + 0x78, sizeof(vec_begin));
+      std::memcpy(&vec_end, display + 0x80, sizeof(vec_end));
+      if (vec_end > vec_begin && ((vec_end - vec_begin) & 0xFu) == 0) {
+        const size_t atlas_index = (vec_end - vec_begin) >> 4;
+        const std::string unique_name = "EffectsDisplay_" + std::to_string(atlas_index);
+        std::fprintf(stderr, "[ironcrown-feral] effect atlas #%zu -> '%s'\n",
+                     atlas_index, unique_name.c_str());
+        return g_orig_create_texture(out_sp, gfx, &unique_name, flags, width, height,
+                                     format, mip_levels, usage);
+      }
+    }
+  }
+  return g_orig_create_texture(out_sp, gfx, name, flags, width, height,
+                               format, mip_levels, usage);
+}
+
+}  // namespace
+
+HookStats InstallEffectAtlasHooks() {
+  HookStats stats{};
+  static constexpr uint8_t kPrologue[15] = {
+      0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x44, 0x89,
+      0xc8, 0x44, 0x89, 0xc1, 0x48, 0x89, 0xfb,
+  };
+  if (InstallDetour(0x1018c7b30ULL, 15, kPrologue, sizeof(kPrologue),
+                    reinterpret_cast<void*>(&DetourCreateTexture),
+                    reinterpret_cast<void**>(&g_orig_create_texture),
+                    "EffectAtlasUniqueName")) {
+    ++stats.installed;
   } else {
     ++stats.failed;
   }

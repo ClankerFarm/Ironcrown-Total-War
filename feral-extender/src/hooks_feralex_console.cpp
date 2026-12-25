@@ -368,10 +368,13 @@ struct ParsedM2exConsoleCommand {
     GoToChar,
     AddSoldiers,
     DecimationArmy,
+    SetHeir,
+    EnterSettlement,
   };
   Kind kind = Kind::None;
   std::string target;
   std::string target2;
+  std::string target3;
   int64_t int_val = 0;
   int64_t int_val2 = 0;
   double float_val = 0.0;
@@ -572,6 +575,38 @@ ParsedM2exConsoleCommand ParseM2exConsoleCommand(const std::string& cmdline) {
       return out;
     }
     out.target = join(1, toks.size());
+    out.valid = true;
+    return out;
+  }
+
+  if (cmd == "set_heir") {
+    out.kind = K::SetHeir;
+    if (toks.size() < 2) {
+      out.error = "err: usage: set_heir <character>";
+      return out;
+    }
+    out.target = join(1, toks.size());
+    out.valid = true;
+    return out;
+  }
+
+  if (cmd == "enter_settlement") {
+    out.kind = K::EnterSettlement;
+    size_t end = toks.size();
+    constexpr const char* kCounter = "counter=";
+    if (end > 1 && toks[end - 1].rfind(kCounter, 0) == 0) {
+      out.target2 = toks[--end].substr(std::strlen(kCounter));
+      if (out.target2.empty() || out.target2.size() > 127) {
+        out.error = "err: enter_settlement needs a counter name after counter=";
+        return out;
+      }
+    }
+    if (end < 3) {
+      out.error = "err: usage: enter_settlement <settlement> <character> [counter=<event counter>]";
+      return out;
+    }
+    out.target3 = toks[1];
+    out.target = join(2, end);
     out.valid = true;
     return out;
   }
@@ -806,6 +841,130 @@ std::string RunGoToChar(const ParsedM2exConsoleCommand& p) {
   return "Camera moved to " + p.target + " (" + std::to_string(x) + ", " + std::to_string(y) + ")";
 }
 
+// set_heir: what the family tree's own button does, for any named character of the faction. A
+// character outside the family tree is taken into the family first, exactly as the game does for a
+// `heir` in descr_strat (0x100bf115a); otherwise its setter would leave the faction without an heir.
+std::string RunSetHeir(const ParsedM2exConsoleCommand& p) {
+  std::string err;
+  if (!CheckCampaignMutable(&err)) return err;
+  void* fac = nullptr;
+  void* ch = FindCharacterByName(p.target, &fac);
+  if (!ch || !fac) return "err: character '" + p.target + "' not found";
+  auto* rec = ReadField<uint8_t*>(ch, 0xC0);
+  void** vt = ReadField<void**>(ch, 0x00);
+  constexpr int32_t kNamedCharacter = 7;
+  if (!rec || !vt || !vt[0x100 / 8] || ReadField<void*>(rec, 0x268) != fac ||
+      reinterpret_cast<int32_t (*)(void*)>(vt[0x100 / 8])(ch) != kNamedCharacter) {
+    return "err: '" + p.target + "' is not a named character of a faction";
+  }
+  // +0x308: 1 alive, 2 male, 4 under age. +0x78: 1 leader, 2 heir. Same tests as 0x10020c2ac.
+  if ((ReadField<uint16_t>(rec, 0x308) & 0x7u) != 0x3u) {
+    return "err: '" + p.target + "' cannot be an heir (must be a living grown man)";
+  }
+  if ((rec[0x78] & 1u) != 0u) return "err: '" + p.target + "' is already the faction leader";
+  if (ReadField<void*>(fac, 0x190) == rec) return p.target + " is already the faction heir";
+  rec[0x309] |= 0x20u;
+  GameFn<void (*)(void*, void*, uint8_t)>(addr::kFnFactionSetHeir)(fac, rec, 1u);
+  if (ReadField<void*>(fac, 0x190) != rec) return "err: the game did not accept the new heir";
+  mfmtw::qol::DiagLog("console", "set_heir '%s'", p.target.c_str());
+  return p.target + " is now the faction heir";
+}
+
+// enter_settlement: puts a general on the map, with his army, into a settlement of his own faction,
+// wherever he stands. Scripts cannot do that otherwise: spawn_army never uses a city's tile, and
+// move_character leaves the army standing on top of the city. The same steps as the game's own
+// faction_emerge (0x10011475a): enter an empty settlement, or join the army that is already in it.
+// Everything is checked first; when there is no room nothing changes and he stays where he is.
+std::string TryEnterSettlement(const ParsedM2exConsoleCommand& p, bool* inside) {
+  std::string err;
+  if (!CheckCampaignMutable(&err)) return err;
+  void* campaign = *GamePtr<void*>(addr::kCampaignPtr);
+  if (GameFn<uint8_t (*)(void*)>(addr::kFnCampaignDeferKills)(campaign) != 0) {
+    return "err: the campaign is resolving an action; try again in a moment";
+  }
+  void* sett = LookupSettlementByName(p.target3);
+  if (!sett) return "err: settlement '" + p.target3 + "' not found";
+  void* fac = nullptr;
+  void* ch = FindCharacterByName(p.target, &fac);
+  if (!ch || !fac) return "err: character '" + p.target + "' not found";
+  if (ReadField<void*>(sett, 0x270) != fac) {
+    return "err: " + p.target3 + " does not belong to the faction of " + p.target;
+  }
+  const auto resident_in = [&] {
+    return GameFn<void* (*)(void*)>(addr::kFnCharacterGetSettlement)(ch);
+  };
+  if (resident_in() == sett) {
+    *inside = true;
+    return p.target + " is already in " + p.target3;
+  }
+  // Only a named general who leads a land army on the open map: not in another town, fort or ship,
+  // not besieging (army +0xF0), not in the middle of a move (+0x348, which the game's Settle respects).
+  constexpr int32_t kNamedCharacter = 7;
+  void** vt = ReadField<void**>(ch, 0x00);
+  void* army = CharacterArmy(ch);
+  if (!vt || !vt[0x100 / 8] ||
+      reinterpret_cast<int32_t (*)(void*)>(vt[0x100 / 8])(ch) != kNamedCharacter || !army ||
+      ReadField<void*>(army, 0x128) != ch || ReadField<uint8_t>(army, 0xC4) != 0 ||
+      ReadField<void*>(army, 0x168) || ReadField<void*>(army, 0xE0) || ReadField<void*>(ch, 0x160) ||
+      ReadField<void*>(army, 0xF0) ||
+      GameFn<void* (*)(void*)>(addr::kFnCharacterCurrentAction)(static_cast<char*>(ch) + 0x348)) {
+    return "err: '" + p.target + "' is not a named general standing on the map with his army";
+  }
+  if (ReadField<uint8_t>(sett, 0xF0) != 0) return "err: " + p.target3 + " is under siege";
+
+  const auto can_admit = GameFn<uint8_t (*)(void*, void*)>(addr::kFnResidenceCanAdmit);
+  void* resident = ReadField<void*>(sett, 0x68);
+  const bool admit = can_admit(sett, ch) != 0;
+  const std::string no_room = "err: no room in " + p.target3 + " for the army of " + p.target;
+  constexpr uint32_t kFullArmy = 20u;
+  if (!admit && (!resident || ReadField<uint8_t>(resident, 0xC4) != 0 ||
+                 ArmyUnitCount(resident) + ArmyUnitCount(army) > kFullArmy)) {
+    return no_room;
+  }
+  addr::Pos2i tile{}, from{};
+  if (!SettlementTile(sett, &tile.x, &tile.y) || !StratObjectTile(ch, &from.x, &from.y)) {
+    return "err: settlement not ready";
+  }
+
+  const auto place = [&](addr::Pos2i at) {
+    GameFn<void (*)(void*)>(addr::kFnCharacterLeaveTile)(ch);
+    GameFn<void (*)(void*, addr::Pos2i)>(addr::kFnCharacterPlaceAt)(ch, at);
+    GameFn<void (*)(void*)>(addr::kFnCharacterArriveOnTile)(ch);
+  };
+  place(tile);
+  if (!admit) {
+    // The game's own test includes the way there, so it can only be asked from the city's tile.
+    if (GameFn<uint8_t (*)(void*, void*, uint32_t)>(addr::kFnArmyMerge)(resident, army, 1u) == 0) {
+      place(from);
+      return no_room;
+    }
+    GameFn<void (*)(void*, uint32_t)>(addr::kFnCharacterSetMoveState)(ch, 2u);
+    GameFn<void (*)(void*, void*)>(addr::kFnArmyDoMerge)(resident, army);
+  }
+  GameFn<void (*)(void*)>(addr::kFnCharacterSettle)(ch);
+  RefreshSettlementUi(sett);
+  *inside = resident_in() == sett;
+  if (!*inside && CharacterArmy(ch) == army) place(from);  // never left standing on top of the city
+  mfmtw::qol::DiagLog("console", "enter_settlement '%s' %s: %s", p.target.c_str(), p.target3.c_str(),
+                      !*inside ? "refused" : admit ? "entered" : "joined the army inside");
+  if (!*inside) return "err: the game did not let " + p.target + " into " + p.target3;
+  return p.target + " is now in " + p.target3;
+}
+
+// counter=<name>: the event counter becomes 1 when he is inside, 0 when not, for the script to test.
+std::string RunEnterSettlement(const ParsedM2exConsoleCommand& p) {
+  bool inside = false;
+  const std::string msg = TryEnterSettlement(p, &inside);
+  if (!p.target2.empty() && CampaignActive()) {
+    struct { const char* str = nullptr; uint32_t hash = 0, pad = 0; } name;
+    GameFn<void (*)(void*, const char*)>(addr::kFnHashedStringAssign)(&name, p.target2.c_str());
+    GameFn<void (*)(void*, void*, int32_t)>(addr::kFnSetEventCounter)(
+        GamePtr<void>(addr::kEventCounterRegistry), &name, inside ? 1 : 0);
+    GameFn<void (*)(void*)>(addr::kFnHashedStringFree)(&name);
+  }
+  return msg;
+}
+
 std::string RunAddSoldiers(const ParsedM2exConsoleCommand& p) {
   std::string err;
   if (!CheckCampaignMutable(&err)) return err;
@@ -926,6 +1085,8 @@ bool TryHandleM2exConsoleCommand(const std::string& cmdline, std::string* out_me
             "go_to_capital [faction] | go_to_sett <settlement> | go_to_char <character> | go_to_pos <x> <y>\n"
             "show_counter <name> | show_counters\n"
             "give_settlement <faction> <settlement>\n"
+            "set_heir <character>\n"
+            "enter_settlement <settlement> <character> [counter=<event counter>]\n"
             "kill_army <character> | replen_soldiers <character|settlement> <percent>\n"
             "add_soldiers <character|settlement> <count> | decimation_army <character|settlement> [pct]\n"
             "battle_time_multiplier [0.0..10.0]\n"
@@ -966,6 +1127,12 @@ bool TryHandleM2exConsoleCommand(const std::string& cmdline, std::string* out_me
         break;
       case K::GoToChar:
         msg = RunGoToChar(parsed);
+        break;
+      case K::SetHeir:
+        msg = RunSetHeir(parsed);
+        break;
+      case K::EnterSettlement:
+        msg = RunEnterSettlement(parsed);
         break;
       case K::AddSoldiers:
         msg = RunAddSoldiers(parsed);

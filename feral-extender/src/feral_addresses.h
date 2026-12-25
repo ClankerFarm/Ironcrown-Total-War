@@ -230,8 +230,9 @@ inline constexpr uint64_t kFnUiBatchEnd = 0x1019fc290ULL;               // void(
 
 inline constexpr uint64_t kFnGtaUpdateUnits = 0x100292c30ULL;
 inline constexpr uint64_t kFnGtaUpdatePlans = 0x100293d20ULL;            // 17B clean
-inline constexpr uint64_t kFnBattleGetSettlement = 0x1008717e0ULL;       // (battlefield) -> settlement or null
-inline constexpr uint64_t kBattlefieldObjectPtr = 0x103a111b8ULL;
+// BATTLE_ANALYSER::Update(gta + 0x18): +0 GTA*, +8 situation (see qol BattleSituation). Its only caller,
+// 0x100293bc0, turns the situation into the plan at gta+0xc unless a script fixed the plan (gta+8).
+inline constexpr uint64_t kFnBattleAnalyserUpdate = 0x1003b17e0ULL;      // 17B clean
 inline constexpr uint64_t kFnUnitResetAiOrderState = 0x100336950ULL;
 inline constexpr uint64_t kFnUnitIsActive = 0x1002a9cd0ULL;
 inline constexpr uint64_t kFnUnitIsRoutingOrWithdrawing = 0x1002a9cb0ULL;
@@ -265,6 +266,20 @@ inline constexpr uint64_t kFnUiDisbandUnit = 0x10089a8f0ULL;          // 15B cle
 inline constexpr uint64_t kFnSetPopulation = 0x100473090ULL;
 inline constexpr uint64_t kFnRefreshSettlementUiRq = 0x100796470ULL;
 inline constexpr uint64_t kFnRefreshSettlementUiCq = 0x1007964a0ULL;
+
+// Settlement / Mercenary available-list scroll preservation (M2EX Mode)
+inline constexpr uint64_t kFnAvailConstrPopulate = 0x10079bc10ULL;    // 17B clean
+inline constexpr uint64_t kFnAvailTrainPopUnits = 0x100797bd0ULL;     // 20B clean
+inline constexpr uint64_t kFnAvailTrainPopRetrain = 0x100797e80ULL;   // 15B clean
+inline constexpr uint64_t kFnAvailTrainPopAgents = 0x100797e30ULL;    // 15B clean
+inline constexpr uint64_t kFnAvailTrainPopMercs = 0x100798020ULL;     // 17B clean
+inline constexpr uint64_t kVtOwnSettScrollCloseSlot = 0x101e129c8ULL;
+inline constexpr uint64_t kFnOwnSettScrollCloseExpected = 0x1002e8560ULL;
+inline constexpr uint64_t kVtOwnCharScrollCloseSlot = 0x101e24480ULL;
+inline constexpr uint64_t kFnOwnCharScrollCloseExpected = 0x100340d20ULL;
+inline constexpr uint64_t kFnUiSliderSetRange = 0x100b29610ULL;
+inline constexpr uint64_t kFnUiVertSliderSetValue = 0x100b29fe0ULL;
+inline constexpr uint64_t kFnScrollingQueueOnWidgetEvent = 0x100797aa0ULL;
 
 inline constexpr uint64_t kFogOfWarOn = 0x101faef6aULL;      // u8, flipped by toggle_fow
 inline constexpr uint64_t kPerfectSpyOn = 0x103a86258ULL;    // u8, flipped by toggle_perfect_spy
@@ -360,6 +375,13 @@ inline constexpr uint64_t kIoFileFirstFlag = 0x1039b0021ULL;       // uint8_t
 // ============================================================================
 // Garrison Battle / Army Management Hooks & Helpers
 // ============================================================================
+// Returning to a settlement or fort after a battle. A battle beside a city takes the city's army out
+// onto the city tile (0x100bc9e80); CHARACTER::Settle puts it back if the residence admits it.
+inline constexpr uint64_t kFnResidenceCanAdmit = 0x100710a70ULL;    // uint8_t(residence, character); 17B clean
+inline constexpr uint64_t kFnCharacterSettle = 0x1008b0490ULL;      // void(character); 17B clean
+inline constexpr uint64_t kFnStratMapResidenceAt = 0x100519c30ULL;  // residence*(unused, const Pos2i*)
+inline constexpr uint64_t kFnCharacterReleaseArmy = 0x1008afd40ULL; // void(character): army and leader part
+inline constexpr uint64_t kFnCharacterRetireCaptain = 0x1008b02e0ULL;  // void(character), as on entering a town
 inline constexpr uint64_t kFnArmySetFaction = 0x100bc8270ULL;
 inline constexpr uint64_t kFnArmyGetFaction = 0x100bbe220ULL;
 inline constexpr uint64_t kFnArmyCreateCaptain = 0x100bc5c80ULL;
@@ -720,6 +742,10 @@ inline constexpr uint64_t kFnSnapStratCamera = 0x10077ead0ULL;
 // FACTION::find_character_by_name: CHARACTER* (FACTION*, const char*), chars @+0x1E8 / count @+0x1F4.
 // Used by DEVCON kill_character exec 0x1004cff70.
 inline constexpr uint64_t kFnFactionFindCharacter = 0x1001fb660ULL;
+// FACTION::set_faction_heir: void (FACTION*, CHARACTER_RECORD* choice, u8 announce), vtable +0x58.
+// Demotes the current heir, installs `choice` (or picks one when null) and raises the heir events.
+// Its setter 0x10020b9c0 refuses a record outside the family (bit 0x20 at +0x309).
+inline constexpr uint64_t kFnFactionSetHeir = 0x10020c080ULL;
 // CHARACTER kill pair used by kill_character and ARMY::disband: set death type (rec+0x2c8),
 // then set_alive(ch, 1) flips rec+0x308 bit0 and runs the death path.
 inline constexpr uint64_t kFnCharacterSetDeathType = 0x1008aae80ULL;
@@ -729,6 +755,31 @@ inline constexpr uint64_t kFnCampaignDeferKills = 0x100bfae00ULL;
 // SETTLEMENT post-transfer refresh used by DEVCON capture_settlement (0x1004d0fd7): void (SETT*, u8).
 // Ownership transfer itself is SETTLEMENT vtable +0x140: (SETT*, CHARACTER* = 0, FACTION*, int reason = 5).
 inline constexpr uint64_t kFnSettlementAfterCapture = 0x10070f6f0ULL;
+// What a settlement can build and recruit right now, as its own scrolls and the AI ask for it.
+// Build: void(sett, BuildOptions*, u32 upgrades, u32 leave out what is queued, u32 0). Item 0x50 bytes:
+// +0 kind (0 upgrade, 1 new, 2 repair, 4 conversion), +8 chain, +0x20 level.
+inline constexpr uint64_t kFnSettlementBuildOptions = 0x1006a4df0ULL;
+inline constexpr uint64_t kFnBuildOptionsCount = 0x100c009d0ULL;    // u32(BuildOptions*)
+inline constexpr uint64_t kFnBuildOptionsAt = 0x100c009a0ULL;       // item*(BuildOptions*, u32)
+inline constexpr uint64_t kFnBuildOptionsFree = 0x1006ae3d0ULL;     // void(BuildOptions*), not the struct
+inline constexpr uint64_t kFnSettlementQueueBuilding = 0x1006ab350ULL;   // u8(sett, item*)
+inline constexpr uint64_t kFnSettlementCancelBuilding = 0x1006ab690ULL;  // void(sett, u32), with refund
+// Recruit: void(sett, std::vector<item>*), units and agents. Item 0x28 bytes, see kFnSettlementQueueRecruit.
+inline constexpr uint64_t kFnSettlementRecruitOptions = 0x1006a5690ULL;
+
+// Putting a general into a settlement, as console move_character (0x1004c3be1) and script
+// faction_emerge (0x10011475a) do it: off the tile, onto the other tile, then admit or merge.
+inline constexpr uint64_t kFnCharacterLeaveTile = 0x1008b71d0ULL;   // void(character)
+inline constexpr uint64_t kFnCharacterPlaceAt = 0x1008b77d0ULL;     // void(character, Pos2i by value)
+inline constexpr uint64_t kFnCharacterArriveOnTile = 0x1008b70c0ULL;  // void(character)
+inline constexpr uint64_t kFnCharacterCurrentAction = 0x100844d60ULL;  // action*(character + 0x348), or null
+inline constexpr uint64_t kFnCharacterSetMoveState = 0x1001eaaf0ULL;  // void(character, u32)
+// set_event_counter (exec 0x10010d760): void(&registry, HashedString16*, int32 value), makes the counter.
+inline constexpr uint64_t kFnSetEventCounter = 0x10027bc10ULL;
+inline constexpr uint64_t kEventCounterRegistry = 0x103a22558ULL;
+inline constexpr uint64_t kFnHashedStringAssign = 0x10023f210ULL;   // void(HashedString16*, const char*)
+inline constexpr uint64_t kFnHashedStringFree = 0x10023f0f0ULL;     // void(HashedString16*)
+
 // Script counter table (set_counter exec 0x1002c5430 -> 0x1002be610): **(ptr) = hash table
 // {u32 bucket_count @+0, entries @+8 (stride 0x18: char* key @+0, u32 hash @+8, int32 value @+0x10)}.
 inline constexpr uint64_t kScriptCounterTablePtrPtr = 0x1038cd7a8ULL;

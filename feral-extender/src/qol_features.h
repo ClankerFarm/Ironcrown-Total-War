@@ -44,6 +44,7 @@ struct Config {
   bool free_look = false;                // MFMTW_FREE_LOOK: hold the middle mouse button to turn and tilt the camera
   bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
   bool battle_ai_control = false;        // MFMTW_BATTLE_AI_CONTROL: Command+U toggles AI control of player army in battle
+  bool ai_always_attacks = false;        // MFMTW_AI_ALWAYS_ATTACKS: the enemy AI attacks in open battles instead of defending
   bool skip_intro_movies = false;  // MFMTW_SKIP_INTRO_MOVIES: skip startup splash/intro only, keep event popups
   bool unlimited_men = false;
   bool battle_speed_12x = false;  // MFMTW_BATTLE_SPEED_12X: battle fast-forward steps on to 12x
@@ -365,6 +366,8 @@ struct ParsedExtraCommand {
     FinishBuildings,      // <settlement>: the whole construction queue (vanilla process_cq)
     FinishRecruitment,    // <settlement>: the whole recruitment queue (vanilla process_rq)
     FinishQueues,         // <settlement>: both queues
+    BuildEverything,      // <settlement>: whatever it can build, level after level
+    RecruitEverything,    // <settlement>: one of whatever it can recruit
     Diplomacy,            // stance (a, b): allied / neutral / war (vanilla diplomatic_stance)
     StanceAll,            // stance [faction] with every other faction
     Yesman,               // AI always accepts the player's proposals (vanilla force_diplomacy)
@@ -496,6 +499,41 @@ void TiltCampaignView(float* eye_y, float* eye_z, float look_z, float fov_y, flo
 // camera target so off-map or extreme horizon raycasts never fling the camera away.
 bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],
                                    float out_aim[3]);
+
+// "AI always attacks": the battle AI's reading of the battle (BattleSituation, feral code 0x1003b17e0)
+// decides its plan. Returns the reading to use instead of `situation`: attack, when the AI would hold
+// its ground, lie in wait or withdraw in an open battle. Sieges and sallies stay as they are, and so
+// does the first reading (`deployed` false), which places the army.
+enum BattleSituation : uint32_t {
+  kSituationNone = 0,
+  kSituationWithdraw = 1,
+  kSituationAmbush = 2,
+  kSituationDefendSettlement = 3,
+  kSituationDefend = 4,
+  kSituationAttack = 5,  // 6 and 7 attack too
+  kSituationAttackSettlement = 8,
+  kSituationDefendLine = 9,
+  kSituationSallyOut = 10,
+};
+inline constexpr uint32_t kBattleTypeSiege = 3;
+inline constexpr uint32_t kBattleTypeSally = 4;
+uint32_t AlwaysAttackSituation(uint32_t situation, uint32_t battle_type, bool deployed,
+                               bool human_side);
+
+// The plan the game's battle AI follows (feral GTA +0xc).
+enum BattlePlan : uint32_t {
+  kPlanAttack = 1,
+  kPlanDefend = 2,
+  kPlanHide = 4,
+  kPlanScout = 6,
+  kPlanWithdraw = 7,
+  kPlanAttackSettlement = 8,
+  kPlanDefendSettlement = 9,
+  kPlanSallyOut = 10,
+};
+// Command+U: an army handed to the AI must fight, so a plan to withdraw, hide or only scout becomes the
+// plain task of its side. Every other plan, a defender's decision to attack included, stays the AI's own.
+uint32_t HandedOverPlan(uint32_t plan, uint32_t battle_type, bool defender);
 
 // No Heavy Fog: returns true for heavy/dense/thick fog pattern IDs (case-insensitive) while
 // leaving light fog, rain, storm, snow, blizzard, dusty, cloudy, and clear untouched.
@@ -650,5 +688,37 @@ bool ReconcileBattlePauseFlag(void* battle, const void* player, uint8_t* previou
 // True for a keyboard shortcut action that is not allowed to run: "toggle_sound" (Alt+S), which
 // ordinary camera movement with Option held could trigger.
 bool IsBlockedShortcutAction(const char* action);
+
+// Tracks which settlement/army and tab mode each scrollable settlement/mercenary UI card frame
+// last displayed, so repopulating the same list (after queuing or cancelling a unit or building)
+// keeps the player's scroll row instead of snapping back to row 0, while switching settlements,
+// changing tabs, or closing the scroll resets cleanly to the top.
+class ScrollPreserveTracker {
+ public:
+  static constexpr size_t kMaxFrames = 8;
+
+  struct Decision {
+    bool preserve = false;
+    int32_t saved_row = 0;
+  };
+
+  Decision BeginPopulate(const void* frame, const void* entity, int32_t mode,
+                         uint32_t card_count_before, int32_t current_row);
+  // Clamped row to apply after repopulation, or -1 if no SetValue call is needed.
+  static int32_t TargetRowAfterPopulate(const Decision& decision, bool slider_visible,
+                                        int32_t slider_max, bool zeroed_before_orig);
+  void Invalidate(const void* frame);
+  void Reset();
+
+ private:
+  struct Entry {
+    const void* frame = nullptr;
+    const void* entity = nullptr;
+    int32_t mode = 0;
+    bool valid = false;
+  };
+  Entry entries_[kMaxFrames]{};
+  size_t next_evict_ = 0;
+};
 
 }  // namespace mfmtw::qol

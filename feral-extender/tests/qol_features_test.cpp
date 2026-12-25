@@ -1509,6 +1509,37 @@ void TestBatch1Helpers() {
   const float crazy_cur[3] = {5000.0f, 10.0f, 100.0f};  // >2000m -> rejected
   assert(!ClampTacticalZoomCursorTarget(base, crazy_cur, aim));
 
+  // AI always attacks: only an AI side in an open battle, and only instead of a passive plan.
+  for (const uint32_t passive : {kSituationWithdraw, kSituationAmbush, kSituationDefend, kSituationDefendLine}) {
+    for (const uint32_t open : {0u, 1u, 2u}) {
+      assert(AlwaysAttackSituation(passive, open, true, false) == kSituationAttack);
+      assert(AlwaysAttackSituation(passive, open, false, false) == passive);  // Still placing the army.
+      assert(AlwaysAttackSituation(passive, open, true, true) == passive);    // The player's side.
+    }
+    assert(AlwaysAttackSituation(passive, kBattleTypeSiege, true, false) == passive);
+    assert(AlwaysAttackSituation(passive, kBattleTypeSally, true, false) == passive);
+  }
+  for (const uint32_t other : {0u, 3u, 5u, 6u, 7u, 8u, 10u}) {
+    assert(AlwaysAttackSituation(other, 2u, true, false) == other);
+  }
+
+  // Command+U: the army never leaves or hides, and the AI's own choice to attack or hold is kept.
+  for (const uint32_t idle : {kPlanWithdraw, kPlanHide, kPlanScout}) {
+    for (const uint32_t open : {0u, 1u, 2u}) {
+      assert(HandedOverPlan(idle, open, false) == kPlanAttack);
+      assert(HandedOverPlan(idle, open, true) == kPlanDefend);
+    }
+    assert(HandedOverPlan(idle, kBattleTypeSiege, false) == kPlanAttackSettlement);
+    assert(HandedOverPlan(idle, kBattleTypeSiege, true) == kPlanDefendSettlement);
+    assert(HandedOverPlan(idle, kBattleTypeSally, false) == kPlanSallyOut);
+    assert(HandedOverPlan(idle, kBattleTypeSally, true) == kPlanDefend);
+  }
+  for (const uint32_t own : {0u, 1u, 2u, 3u, 5u, 8u, 9u, 10u}) {
+    for (const uint32_t type : {0u, 1u, 2u, 3u, 4u}) {
+      assert(HandedOverPlan(own, type, false) == own && HandedOverPlan(own, type, true) == own);
+    }
+  }
+
   // Heavy fog weather filter: catches heavy/dense/thick fog only.
   assert(IsHeavyFogWeatherName("heavy fog"));
   assert(IsHeavyFogWeatherName("heavy fog winter"));
@@ -1735,7 +1766,70 @@ void TestPlacePanelAtPointer() {
   assert(s.y + 900.0f == 796.0f);
 }
 
+void TestScrollPreserveTracker() {
+  ScrollPreserveTracker tracker;
+  const int train_frame = 1, build_frame = 2;
+  const int sett_a = 10, sett_b = 20;
+
+  // First open of settlement A, Recruit tab: do not preserve (nothing shown yet).
+  auto d = tracker.BeginPopulate(&train_frame, &sett_a, 1, /*cards=*/0, /*row=*/0);
+  assert(!d.preserve && d.saved_row == 0);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 5, true) == -1);
+
+  // Player scrolls to row 3 and clicks recruit (PopulateUnits fires twice per click):
+  // both calls preserve exact row 3 with zero drift.
+  for (int pass = 0; pass < 2; ++pass) {
+    d = tracker.BeginPopulate(&train_frame, &sett_a, 1, /*cards=*/24, /*row=*/3);
+    assert(d.preserve && d.saved_row == 3);
+    assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 5, true) == 3);
+  }
+
+  // List shrinks (last unit on bottom row depleted): clamps row 4 -> new max 2.
+  d = tracker.BeginPopulate(&train_frame, &sett_a, 1, /*cards=*/20, /*row=*/4);
+  assert(d.preserve && d.saved_row == 4);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 2, true) == 2);
+
+  // List shrinks to fit on 1 page (slider hidden with stale max=2): do not restore.
+  d = tracker.BeginPopulate(&train_frame, &sett_a, 1, /*cards=*/12, /*row=*/2);
+  assert(d.preserve && d.saved_row == 2);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, /*slider_visible=*/false, 2, true) == -1);
+
+  // Switch to different settlement B while scrolled to row 3: reset to 0 (and force thumb reset
+  // when zeroed_before_orig is true).
+  d = tracker.BeginPopulate(&train_frame, &sett_b, 1, /*cards=*/24, /*row=*/3);
+  assert(!d.preserve && d.saved_row == 3);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 4, /*zeroed=*/true) == 0);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 4, /*zeroed=*/false) == -1);
+
+  // Switch Recruit (mode 1) -> Retrain (mode 2) on same settlement B: reset.
+  d = tracker.BeginPopulate(&train_frame, &sett_b, 2, /*cards=*/24, /*row=*/2);
+  assert(!d.preserve);
+
+  // Construction frame tracks independently from Recruitment frame.
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 0, /*cards=*/0, /*row=*/0);
+  assert(!d.preserve);
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 0, /*cards=*/18, /*row=*/2);
+  assert(d.preserve && d.saved_row == 2);
+  assert(ScrollPreserveTracker::TargetRowAfterPopulate(d, true, 3, false) == 2);
+
+  // Switching Build -> Repair (mode 0 -> 1) resets.
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 1, /*cards=*/18, /*row=*/2);
+  assert(!d.preserve);
+
+  // Switching panel away clears cards (card_count_before == 0 on return): resets.
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 1, /*cards=*/0, /*row=*/2);
+  assert(!d.preserve);
+
+  // Closing the settlement scroll invalidates the frame so reopening the same settlement resets.
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 1, /*cards=*/10, /*row=*/2);
+  assert(d.preserve);
+  tracker.Invalidate(&build_frame);
+  d = tracker.BeginPopulate(&build_frame, &sett_b, 1, /*cards=*/10, /*row=*/2);
+  assert(!d.preserve);
+}
+
 int main() {
+  TestScrollPreserveTracker();
   TestPlacePanelAtPointer();
   TestFreeLookInput();
   TestFreeLookBattleMath();

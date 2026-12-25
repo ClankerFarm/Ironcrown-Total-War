@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -85,7 +86,15 @@ uint32_t g_extra_pics_direct = 0;
 uint32_t g_extra_pics_stock_fb = 0;
 uint32_t g_extra_pics_generic_fb = 0;
 std::vector<HashedString16> g_extra_hidden_res;
-std::unordered_map<uint32_t, std::array<uint32_t, 6>> g_region_extra_hidden_res;
+// Hidden resources 64..255 per region, by the region's internal name. The name is the only key both
+// sides share: descr_regions is read in file order, but the regions on the map are numbered in the
+// order their colours turn up in map_regions.tga (0x10054344d copies the record found by colour).
+struct RegionNameHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view name) const { return std::hash<std::string_view>{}(name); }
+};
+std::unordered_map<std::string, std::array<uint32_t, 6>, RegionNameHash, std::equal_to<>>
+    g_region_extra_hidden_res;
 
 struct EventDescExtra {
   void* cul_pics[32]{};
@@ -1516,7 +1525,15 @@ int32_t HookedLookupHiddenResByName(void* bdb, const HashedString16* hs) {
   for (size_t i = 0; i < g_extra_hidden_res.size(); ++i) {
     const auto& cur = g_extra_hidden_res[i];
     if (cur.str && cur.hash == hs->hash && std::strcmp(cur.str, hs->str) == 0) {
-      return static_cast<int32_t>(64u + i);
+      // Only these callers can take a number above 63: the readers of descr_regions, of the EDB
+      // requirements and of descr_events. The others test a fixed engine name straight in the
+      // 64-bit field of the region (0x100204215, 0x1005277be, ...) and would read past it.
+      const uint64_t caller =
+          static_cast<uint64_t>(reinterpret_cast<uintptr_t>(__builtin_return_address(0))) -
+          MainSlide();
+      const bool wide = caller == 0x100890c05ULL || caller == 0x100a4b82fULL ||
+                        caller == 0x10036df2eULL;
+      return wide ? static_cast<int32_t>(64u + i) : -1;
     }
   }
   return -1;
@@ -1552,7 +1569,11 @@ uint8_t EvalHiddenResForObj(void* cond, void* obj) {
   }
   const uint32_t extra = idx - 64u;
   if (extra >= 192u) return 0u;
-  const auto it = g_region_extra_hidden_res.find(region_id);
+  // The region record starts with its name (HashedString), copied from descr_regions.
+  const char* name =
+      *reinterpret_cast<const char* const*>(map + 0xB0u + static_cast<size_t>(region_id) * 0x318u);
+  if (!name) return 0u;
+  const auto it = g_region_extra_hidden_res.find(std::string_view(name));
   if (it == g_region_extra_hidden_res.end()) return 0u;
   return ((it->second[extra >> 5] >> (extra & 31u)) & 1u) != 0u ? 1u : 0u;
 }
@@ -2295,12 +2316,47 @@ struct AtlasNodeVec {
 };
 static_assert(sizeof(AtlasNodeVec) == 0x10u);
 
+struct UiIconAtlasPage {
+  char* filename;
+  uint32_t w;
+  uint32_t h;
+  uint8_t flag;
+  uint8_t pad0[7];
+  void* obj;
+  uint32_t root_w;
+  uint32_t root_h;
+  uint32_t leaf_x;
+  uint32_t leaf_y;
+  uint32_t alloc_w;
+  uint32_t alloc_h;
+  uint8_t border_flag;
+  uint8_t pad1[7];
+  AtlasNode* leaf_node;
+  uint32_t* tex_id_ptr;
+};
+static_assert(sizeof(UiIconAtlasPage) == 0x50u);
+
+struct UiIconAtlasSet {
+  UiIconAtlasPage* pages;
+  void* entries;
+  uint32_t page_count;
+  uint32_t entry_count;
+  int32_t set_kind;
+  uint32_t pad;
+};
+static_assert(sizeof(UiIconAtlasSet) == 0x20u);
+
 void HookedAtlasNodeVecPushBack(void* vec_ptr, const void* elem) {
   if (!vec_ptr || !elem) return;
   auto* vec = static_cast<AtlasNodeVec*>(vec_ptr);
   void* vtable = GamePtr<void>(addr::kAtlasNodeVtable);
-  if (vec->count >= vec->cap) {
-    const uint32_t new_cap = (vec->cap < 128u) ? 256u : (vec->cap * 2u);
+  // UiIconAtlas::AllocRect (0x100632d80) hands out raw interior pointers into
+  // vec->data (&root->tex_id and root AtlasNode*) to pages and external UI callers.
+  // Pre-size to 1024 slots before the first element is pushed so reallocation never
+  // invalidates those callers, and still relocate kUiIconAtlasGlobal pages if a mod
+  // ever grows past 1024 atlas textures.
+  if ((vec->count == 0u && vec->cap < 1024u) || vec->count >= vec->cap) {
+    const uint32_t new_cap = (vec->cap < 512u) ? 1024u : (vec->cap * 2u);
     auto op_new_arr = GameFn<void* (*)(size_t)>(addr::kFnGameOperatorNewArray);
     auto op_del_arr = GameFn<void (*)(void*)>(addr::kFnGameOperatorDeleteArray);
     auto* new_arr =
@@ -2308,12 +2364,42 @@ void HookedAtlasNodeVecPushBack(void* vec_ptr, const void* elem) {
     if (!new_arr) return;
     AtlasNode* old_arr = vec->data;
     const uint32_t n = vec->count;
+    const uintptr_t old_begin = reinterpret_cast<uintptr_t>(old_arr);
+    const uintptr_t old_end = old_begin + static_cast<uintptr_t>(n) * sizeof(AtlasNode);
+    const uintptr_t new_begin = reinterpret_cast<uintptr_t>(new_arr);
     for (uint32_t i = 0; i < n; ++i) {
       std::memcpy(&new_arr[i], &old_arr[i], sizeof(AtlasNode));
       new_arr[i].vtable = vtable;
+      const uintptr_t parent_addr = reinterpret_cast<uintptr_t>(new_arr[i].parent);
+      if (old_arr && parent_addr >= old_begin && parent_addr < old_end) {
+        new_arr[i].parent =
+            reinterpret_cast<AtlasNode*>(new_begin + (parent_addr - old_begin));
+      }
       for (int k = 0; k < 3; ++k) {
         if (new_arr[i].child[k] && new_arr[i].child[k]->parent == &old_arr[i]) {
           new_arr[i].child[k]->parent = &new_arr[i];
+        }
+      }
+    }
+    if (old_arr && n > 0u) {
+      auto* const atlas_base = GamePtr<uint8_t>(addr::kUiIconAtlasGlobal);
+      if (vec_ptr == atlas_base + 0x68u) {
+        auto* sets = reinterpret_cast<UiIconAtlasSet*>(atlas_base);
+        for (int s = 0; s < 3; ++s) {
+          if (!sets[s].pages || sets[s].page_count == 0u) continue;
+          for (uint32_t p = 0; p < sets[s].page_count; ++p) {
+            auto& page = sets[s].pages[p];
+            const uintptr_t leaf_addr = reinterpret_cast<uintptr_t>(page.leaf_node);
+            if (leaf_addr >= old_begin && leaf_addr < old_end) {
+              page.leaf_node =
+                  reinterpret_cast<AtlasNode*>(new_begin + (leaf_addr - old_begin));
+            }
+            const uintptr_t tex_addr = reinterpret_cast<uintptr_t>(page.tex_id_ptr);
+            if (tex_addr >= old_begin && tex_addr < old_end) {
+              page.tex_id_ptr =
+                  reinterpret_cast<uint32_t*>(new_begin + (tex_addr - old_begin));
+            }
+          }
         }
       }
     }
@@ -3155,7 +3241,7 @@ __attribute__((used)) void MfmtwRegionSetHiddenRes(void* region_desc, int32_t id
   const uint32_t uidx = static_cast<uint32_t>(idx);
   // descr_regions is parsed region by region in ascending order, once per campaign start or
   // load. A lower region id than the last one seen means a new parse: drop the previous
-  // campaign's extended bits (the region order differs between campaigns), otherwise they
+  // campaign's extended bits (a region's tags can differ between campaigns), otherwise they
   // leaked into the next campaign of the same session (HookedBuildingDbClear runs only at exit).
   static uint32_t s_last_region_id = 0;
   const uintptr_t arr_base = GetLiveRegionsDbBase();
@@ -3173,9 +3259,10 @@ __attribute__((used)) void MfmtwRegionSetHiddenRes(void* region_desc, int32_t id
     auto* words = reinterpret_cast<uint32_t*>(bitfield_base);
     words[uidx >> 5] |= (1u << (uidx & 31u));
   } else if (uidx < 256u) {
-    if (region_id >= 512u) return;
+    const char* name = *reinterpret_cast<const char* const*>(region_desc);
+    if (!name || !*name) return;
     const uint32_t extra = uidx - 64u;
-    auto& arr = g_region_extra_hidden_res[region_id];
+    auto& arr = g_region_extra_hidden_res[name];
     arr[extra >> 5] |= (1u << (extra & 31u));
   }
 }
@@ -3550,12 +3637,15 @@ __attribute__((naked)) void StubRebelEduCheck() {
 // ---------------------------------------------------------------------------------------------
 // SETTLEMENT building container (SETTLEMENT+0x790): by_chain[128] at +0x000, list[128] at +0x400,
 // count at +0x800. by_chain is indexed by BUILDING_CHAIN+0x18 (the chain's EDB index). TESTWUP has
-// 191 chains, so chains 128..190 wrote into list[idx-128] (and reads returned list entries): a
+// 198 chains, so chains 128..197 wrote into list[idx-128] (and reads returned list entries): a
 // building of chain 129 (temple_undead_barrow) overwrote list[1] = the core castle of Druadach ->
 // "has not been given a core building" + duplicate list entry -> double destroy SIGSEGV
-// (2026-12-19 10:40, 0x100a4d8e0 <- 0x10069cd97). Fix: by_chain is only used for idx < 128; for
-// idx >= 128 writes are dropped and reads scan the settlement's own list (stateless, never stale).
-// All 12 by_chain accesses in the binary are patched (5 writes, 5 inline reads, 2 getters).
+// (2026-12-19 10:40, 0x100a4d8e0 <- 0x10069cd97), and missed HasChain/HasChainAtLevel (0x1001cbef0,
+// 0x1001cbf10) read list[idx-128] == NULL for chains 192..197 so PopulateBuildOptions re-offered
+// already-built buildings as unclickable transparent cards (and falsely hid unbuilt chains 128+).
+// Fix: by_chain is only used for idx < 128; for idx >= 128 writes are dropped and reads scan the
+// settlement's own list (stateless, never stale). All 14 by_chain accesses are patched (5 writes,
+// 5 inline reads, 2 getters, HasChain, HasChainAtLevel), installed cross-mod for every mod.
 // ---------------------------------------------------------------------------------------------
 // In: rdi = container, esi = chain idx. Out: rax = building or 0. Preserves all other regs.
 __attribute__((naked, used)) void MfmtwBldFindByChain() {
@@ -5017,109 +5107,8 @@ HookStats InstallLimitExtenderHooks() {
                             kStubBrowserLoadRdx.data(), kStubBrowserLoadRdx.size(),
                             "BrowserChainsLoadRdx"));
 
-    // SETTLEMENT building container by_chain[128] overflow for EDB chains >= 128 (see stubs).
-    {
-      int bld_ok = 0;
-      static constexpr uint8_t kBldAdd1[8] = {0x48, 0x89, 0x34, 0xc7, 0x48, 0x8b, 0x46, 0x48};
-      const auto kBldAdd1Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblStoreRsi));
-      {
-        const bool ok = InstallCallPatch(0x1001c9ec2ULL, sizeof(kBldAdd1), kBldAdd1,
-                                         kBldAdd1Stub.data(), kBldAdd1Stub.size(), "BldTblStoreAdd1");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldAdd2[8] = {0x48, 0x89, 0x34, 0xc7, 0x48, 0x8b, 0x46, 0x48};
-      const auto kBldAdd2Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblStoreRsi));
-      {
-        const bool ok = InstallCallPatch(0x1001cb2c2ULL, sizeof(kBldAdd2), kBldAdd2,
-                                         kBldAdd2Stub.data(), kBldAdd2Stub.size(), "BldTblStoreAdd2");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldAdd3[8] = {0x49, 0x89, 0x04, 0xce, 0x48, 0x8b, 0x48, 0x48};
-      const auto kBldAdd3Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblStoreRaxR14));
-      {
-        const bool ok = InstallCallPatch(0x1001cbffbULL, sizeof(kBldAdd3), kBldAdd3,
-                                         kBldAdd3Stub.data(), kBldAdd3Stub.size(), "BldTblStoreAdd3");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldRem1[8] = {0x48, 0xc7, 0x04, 0xcb, 0x00, 0x00, 0x00, 0x00};
-      const auto kBldRem1Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblClearRbx));
-      {
-        const bool ok = InstallCallPatch(0x1001cb371ULL, sizeof(kBldRem1), kBldRem1,
-                                         kBldRem1Stub.data(), kBldRem1Stub.size(), "BldTblClearRemove1");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldRem2[8] = {0x48, 0xc7, 0x04, 0xcb, 0x00, 0x00, 0x00, 0x00};
-      const auto kBldRem2Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblClearRbx));
-      {
-        const bool ok = InstallCallPatch(0x1001cb446ULL, sizeof(kBldRem2), kBldRem2,
-                                         kBldRem2Stub.data(), kBldRem2Stub.size(), "BldTblClearRemove2");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldLoadR12[8] = {0x4c, 0x8b, 0xa4, 0xc1, 0x90, 0x07, 0x00, 0x00};
-      const auto kBldLoadR12Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblLoadR12));
-      {
-        const bool ok = InstallCallPatch(0x1001cc883ULL, sizeof(kBldLoadR12), kBldLoadR12,
-                                         kBldLoadR12Stub.data(), kBldLoadR12Stub.size(), "BldTblLoadR12");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldTestRcx[9] = {0x48, 0x83, 0xbc, 0xd1, 0x90, 0x07, 0x00, 0x00, 0x00};
-      const auto kBldTestRcxStub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblTestRcxRdx));
-      {
-        const bool ok = InstallCallPatch(0x1001cc8d9ULL, sizeof(kBldTestRcx), kBldTestRcx,
-                                         kBldTestRcxStub.data(), kBldTestRcxStub.size(), "BldTblTestRcxRdx");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldTestR12a[9] = {0x49, 0x83, 0xbc, 0xc4, 0x90, 0x07, 0x00, 0x00, 0x00};
-      const auto kBldTestR12aStub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblTestR12Rax));
-      {
-        const bool ok = InstallCallPatch(0x1001ce71cULL, sizeof(kBldTestR12a), kBldTestR12a,
-                                         kBldTestR12aStub.data(), kBldTestR12aStub.size(), "BldTblTestR12Rax1");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldTestR12b[9] = {0x49, 0x83, 0xbc, 0xc4, 0x90, 0x07, 0x00, 0x00, 0x00};
-      const auto kBldTestR12bStub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblTestR12Rax));
-      {
-        const bool ok = InstallCallPatch(0x1001ce74cULL, sizeof(kBldTestR12b), kBldTestR12b,
-                                         kBldTestR12bStub.data(), kBldTestR12bStub.size(), "BldTblTestR12Rax2");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldLoadR14[8] = {0x4d, 0x8b, 0xb4, 0xc6, 0x90, 0x07, 0x00, 0x00};
-      const auto kBldLoadR14Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldTblLoadR14));
-      {
-        const bool ok = InstallCallPatch(0x1001ce8ceULL, sizeof(kBldLoadR14), kBldLoadR14,
-                                         kBldLoadR14Stub.data(), kBldLoadR14Stub.size(), "BldTblLoadR14");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldGet1[5] = {0x48, 0x8b, 0x04, 0xc7, 0x5d};
-      const auto kBldGet1Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldGetByChain));
-      {
-        const bool ok = InstallCallPatch(0x1001c9e66ULL, sizeof(kBldGet1), kBldGet1,
-                                         kBldGet1Stub.data(), kBldGet1Stub.size(), "BldTblGetByChain1");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      static constexpr uint8_t kBldGet2[5] = {0x48, 0x8b, 0x04, 0xc7, 0x5d};
-      const auto kBldGet2Stub = make_abs_jump_stub(reinterpret_cast<void*>(&StubBldGetByChain));
-      {
-        const bool ok = InstallCallPatch(0x1001c9e76ULL, sizeof(kBldGet2), kBldGet2,
-                                         kBldGet2Stub.data(), kBldGet2Stub.size(), "BldTblGetByChain2");
-        record(ok);
-        if (ok) ++bld_ok;
-      }
-      std::fprintf(stderr,
-                   "[ironcrown-feral][limits] settlement building table >128 chains: %d/12 sites\n",
-                   bld_ok);
-    }
+  // SETTLEMENT building container by_chain[128] guards (14 sites) are installed cross-mod in
+  // InstallCrossModLimitGuards() so every mod with >128 building chains is protected.
   }
 
   // 6. descr_character.txt (31 -> 64 factions, 7 -> 32 cultures)
@@ -5561,21 +5550,485 @@ HookStats InstallLimitExtenderHooks() {
   return stats;
 }
 
-// Two crash guards that need no raised cap, so they are installed for every mod.
-HookStats InstallCrossModLimitGuards() {
+// ---------------------------------------------------------------------------------------------
+// Construction queue (SETTLEMENT+0x480). It notes which chains are already queued in u16[128] at
+// +0x000, indexed by BUILDING_CHAIN+0x18; a combined word sits at +0x100, the conversion count at
+// +0x102, the six 0x50-byte items at +0x108, head +0x2E8, count +0x2F0. A chain numbered 128 or
+// higher wrote its flag bit into the fields after the table: 128 the combined word, 129 the
+// conversion count (nothing else could be queued), 132 and up the queued items themselves. A set
+// bit turned level 0 of a one-level chain into level 1 (a level that does not exist: unbuildable,
+// wrong picture) and turns done past the total (65535 turns left).
+// Fix: the per-chain words are never written, and the three places that read them look at the
+// queued items instead (nothing to keep in step, also after a load).
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+constexpr size_t kCqItems = 0x108u, kCqItemSize = 0x50u, kCqHead = 0x2E8u, kCqCount = 0x2F0u;
+constexpr size_t kCqConvertCount = 0x102u, kCqSettlement = 0x300u;
+constexpr uint32_t kCqSlots = 6u;
+std::atomic<uint32_t> g_cq_removed{0};
+
+template <typename T>
+T& Field(void* base, size_t off) {
+  return *reinterpret_cast<T*>(static_cast<char*>(base) + off);
+}
+
+// Item: +0x0 kind (0 upgrade, 1 new, 2 repair, 4 conversion), +0x8 chain, +0x10 building,
+// +0x20 level, +0x30 turns, +0x34 turns done, +0x38 percent, +0x48 paid.
+char* CqItem(void* queue, uint32_t i) {
+  const uint32_t slot = (Field<uint32_t>(queue, kCqHead) + i) % kCqSlots;
+  return static_cast<char*>(queue) + kCqItems + slot * kCqItemSize;
+}
+
+uint32_t CqCount(void* queue) { return std::min(Field<uint32_t>(queue, kCqCount), kCqSlots); }
+
+// The game's flag bits: 1 = construction of some sort queued, 2 = repair queued.
+uint16_t CqKindBit(uint32_t kind) { return kind == 2u ? 2u : (kind <= 1u || kind == 4u) ? 1u : 0u; }
+
+bool CqChainQueued(void* queue, void* chain, uint16_t want) {
+  if (!queue || !chain) return false;
+  const bool shared = Field<uint8_t>(chain, 0xABu) != 0u;  // these chains share one flag
+  for (uint32_t i = 0; i < CqCount(queue); ++i) {
+    char* item = CqItem(queue, i);
+    if ((CqKindBit(Field<uint32_t>(item, 0x0u)) & want) == 0u) continue;
+    if (Field<uint32_t>(item, 0x38u) == 100u) continue;  // finishing: the game has let go of it
+    void* other = Field<void*>(item, 0x8u);
+    if (!other) continue;
+    if (shared ? Field<uint8_t>(other, 0xABu) != 0u
+               : Field<uint32_t>(other, 0x18u) == Field<uint32_t>(chain, 0x18u)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Points at a building level that does not exist.
+bool CqItemBroken(void* item) {
+  const uint32_t kind = Field<uint32_t>(item, 0x0u);
+  if (kind > 4u) return true;
+  if (kind == 3u) return false;
+  void* chain = Field<void*>(item, 0x8u);
+  return !chain || Field<uint32_t>(item, 0x20u) >= Field<uint32_t>(chain, 0xF8u);
+}
+
+// 0x1001cc730: should this option be left out of the construction list?
+uint8_t HookedCqHides(void* queue, void* item) {
+  if (Field<uint16_t>(queue, kCqConvertCount) != 0u) return 1u;
+  const uint16_t bit = CqKindBit(Field<uint32_t>(item, 0x0u));
+  const uint32_t kind = Field<uint32_t>(item, 0x0u);
+  return CqChainQueued(queue, Field<void*>(item, 0x8u), kind == 3u ? 2u : bit) ? 1u : 0u;
+}
+
+// 0x1001cc5d0: is a repair of this chain queued?
+uint8_t HookedCqRepairQueued(void* queue, void* chain) {
+  return CqChainQueued(queue, chain, 2u) ? 1u : 0u;
+}
+
+// 0x1001cc7a0: may this item be added? 0 yes, 2 already queued, 5 cannot be built, 6 out of date.
+using CqCanAddFn = int32_t (*)(void*, void*);
+CqCanAddFn g_orig_cq_can_add = nullptr;
+
+int32_t HookedCqCanAdd(void* queue, void* item) {
+  const int32_t result = g_orig_cq_can_add(queue, item);
+  if (result == 1 || result == 2) return result;
+  const uint32_t kind = Field<uint32_t>(item, 0x0u);
+  if (kind <= 4u && kind != 3u &&
+      CqChainQueued(queue, Field<void*>(item, 0x8u), CqKindBit(kind))) {
+    return 2;
+  }
+  if (CqItemBroken(item)) return 5;
+  // An upgrade to the level the building already has: the list on screen is older than the building.
+  void* building = Field<void*>(item, 0x10u);
+  if (kind == 0u && building && Field<uint8_t>(building, 0x50u) == Field<uint32_t>(item, 0x20u)) {
+    return 6;
+  }
+  return result;
+}
+
+// Takes out what can never be built (queued by an older version and saved) and pays it back the way
+// the game's own cancel (0x1006ab690) does; puts damaged turn counts right.
+void CqRepair(void* queue) {
+  char* sett = Field<char*>(queue, kCqSettlement);
+  for (uint32_t i = CqCount(queue); i-- > 0u;) {
+    char* item = CqItem(queue, i);
+    const uint32_t total = Field<uint32_t>(item, 0x30u);
+    if (CqItemBroken(item)) {
+      std::fprintf(stderr, "[ironcrown-feral][buildings] removed a queued building that cannot be "
+                           "built (kind %u, level %u, %u turns)\n",
+                   Field<uint32_t>(item, 0x0u), Field<uint32_t>(item, 0x20u), total);
+      if (sett && Field<uint8_t>(item, 0x48u) != 0u) {
+        Field<uint8_t>(item, 0x48u) = 0u;
+        const int32_t amount = GameFn<int32_t (*)(void*)>(0x100c00520ULL)(item);
+        GameFn<void (*)(void*, int32_t, int32_t)>(0x1004731e0ULL)(sett + 0x2130, amount, 1);
+        Field<int32_t>(sett, 0x2C4u) -= amount;
+      }
+      GameFn<void (*)(void*, uint32_t)>(0x1001ccf70ULL)(queue, i);
+      ++g_cq_removed;
+      continue;
+    }
+    if (total == 0u) continue;  // repairs: the game always queues them with 0 turns (0x10021fb5a)
+    if (Field<uint32_t>(item, 0x34u) >= total || Field<uint32_t>(item, 0x38u) >= 100u) {
+      Field<uint32_t>(item, 0x34u) = total - 1u;
+      Field<uint32_t>(item, 0x38u) = (total - 1u) * 100u / total;
+    }
+  }
+}
+
+// 0x1001cd770: a construction queue advances (turn start and process_cq).
+using CqAdvanceFn = void (*)(void*, void*, void*, void*);
+CqAdvanceFn g_orig_cq_advance = nullptr;
+
+void HookedCqAdvance(void* queue, void* sett, void* ctx, void* governor) {
+  CqRepair(queue);
+  g_orig_cq_advance(queue, sett, ctx, governor);
+}
+
+std::array<uint8_t, 14> MakeAbsJumpStub(void* target) {
+  std::array<uint8_t, 14> stub{0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
+  const uint64_t addr = reinterpret_cast<uint64_t>(target);
+  std::memcpy(stub.data() + 6u, &addr, sizeof(addr));
+  return stub;
+}
+
+void* FindBldInContainer(const void* container, uint32_t chain_idx) {
+  if (!container) return nullptr;
+  if (chain_idx < 128u) {
+    return reinterpret_cast<void* const*>(container)[chain_idx];
+  }
+  const auto* base = static_cast<const char*>(container);
+  const uint32_t count = std::min(*reinterpret_cast<const uint32_t*>(base + 0x800u), 128u);
+  const auto* list = reinterpret_cast<void* const*>(base + 0x400u);
+  for (uint32_t i = 0; i < count; ++i) {
+    void* bld = list[i];
+    if (!bld) continue;
+    const void* ch = *reinterpret_cast<void* const*>(static_cast<const char*>(bld) + 0x48u);
+    if (ch && *reinterpret_cast<const uint32_t*>(static_cast<const char*>(ch) + 0x18u) == chain_idx) {
+      return bld;
+    }
+  }
+  return nullptr;
+}
+
+// 0x1001cbef0: SettlementBuildingContainer::HasChain(container, chain)
+uint8_t HookedBldContainerHasChain(const void* container, const void* chain) {
+  if (!container || !chain) return 0u;
+  const uint32_t idx =
+      *reinterpret_cast<const uint32_t*>(static_cast<const char*>(chain) + 0x18u);
+  return FindBldInContainer(container, idx) != nullptr ? 1u : 0u;
+}
+
+// 0x1001cbf10: SettlementBuildingContainer::HasChainAtLevel(container, chain, min_level)
+uint8_t HookedBldContainerHasChainAtLevel(const void* container, const void* chain,
+                                          uint32_t min_level) {
+  if (!container || !chain) return 0u;
+  const uint32_t idx =
+      *reinterpret_cast<const uint32_t*>(static_cast<const char*>(chain) + 0x18u);
+  void* bld = FindBldInContainer(container, idx);
+  if (!bld) return 0u;
+  const uint32_t level =
+      *reinterpret_cast<const uint8_t*>(static_cast<const char*>(bld) + 0x50u);
+  return level >= min_level ? 1u : 0u;
+}
+
+extern "C" {
+
+// Called from StubCqModFlags (0x1001cbb5f, 0x1001cbb7d, 0x1001cbcbf, 0x1001cbcdd).
+__attribute__((visibility("hidden"), used)) uint32_t MfmtwCqChainFlags(void* sett, void* building) {
+  if (!sett || !building) return 0u;
+  void* queue = static_cast<char*>(sett) + 0x480u;
+  void* chain = Field<void*>(building, 0x48u);
+  uint32_t flags = 0u;
+  if (CqChainQueued(queue, chain, 1u)) flags |= 1u;
+  if (CqChainQueued(queue, chain, 2u)) flags |= 2u;
+  return flags;
+}
+
+// Called from StubCqCoreQueued (0x1001ce518).
+__attribute__((visibility("hidden"), used)) uint32_t MfmtwCqCoreQueued(void* sett,
+                                                                       uint64_t flag_off) {
+  if (!sett) return 0u;
+  void* queue = static_cast<char*>(sett) + 0x480u;
+  const bool shared = (flag_off == 0x100u);
+  const uint32_t want_idx = static_cast<uint32_t>(flag_off >> 1);
+  for (uint32_t i = 0; i < CqCount(queue); ++i) {
+    char* item = CqItem(queue, i);
+    if ((CqKindBit(Field<uint32_t>(item, 0x0u)) & 1u) == 0u) continue;
+    if (Field<uint32_t>(item, 0x38u) == 100u) continue;
+    void* other = Field<void*>(item, 0x8u);
+    if (!other) continue;
+    const bool is_shared = Field<uint8_t>(other, 0xABu) != 0u;
+    if (shared ? (is_shared || Field<uint32_t>(other, 0x18u) == want_idx)
+               : (!is_shared && Field<uint32_t>(other, 0x18u) == want_idx)) {
+      return 1u;
+    }
+  }
+  return 0u;
+}
+
+// 0x1001cbb5f / 0x1001cbb7d / 0x1001cbcbf / 0x1001cbcdd: movzwl 0x480(%rcx,%rax), %eax
+// In: rcx = settlement, r12 = building. Out: eax = queue flags (bit 0 build, bit 1 repair).
+__attribute__((naked)) void StubCqModFlags() {
+  __asm__ volatile(
+      "pushq %rbp\n"
+      "movq %rsp, %rbp\n"
+      "pushq %rcx\n"
+      "pushq %rdx\n"
+      "pushq %rsi\n"
+      "pushq %rdi\n"
+      "pushq %r8\n"
+      "pushq %r9\n"
+      "pushq %r10\n"
+      "pushq %r11\n"
+      "andq $-16, %rsp\n"
+      "movq %rcx, %rdi\n"
+      "movq %r12, %rsi\n"
+      "callq _MfmtwCqChainFlags\n"
+      "leaq -64(%rbp), %rsp\n"
+      "popq %r11\n"
+      "popq %r10\n"
+      "popq %r9\n"
+      "popq %r8\n"
+      "popq %rdi\n"
+      "popq %rsi\n"
+      "popq %rdx\n"
+      "popq %rcx\n"
+      "popq %rbp\n"
+      "retq\n");
+}
+
+// 0x1001ce518: testb $0x1, 0x480(%rbx,%rdx). Followed by cmovel %ecx, %eax (%rdx is dead after).
+__attribute__((naked)) void StubCqCoreQueued() {
+  __asm__ volatile(
+      "pushq %rbp\n"
+      "movq %rsp, %rbp\n"
+      "pushq %rax\n"
+      "pushq %rcx\n"
+      "pushq %rsi\n"
+      "pushq %rdi\n"
+      "pushq %r8\n"
+      "pushq %r9\n"
+      "pushq %r10\n"
+      "pushq %r11\n"
+      "andq $-16, %rsp\n"
+      "movq %rbx, %rdi\n"
+      "movq %rdx, %rsi\n"
+      "callq _MfmtwCqCoreQueued\n"
+      "movl %eax, %edx\n"
+      "leaq -64(%rbp), %rsp\n"
+      "popq %r11\n"
+      "popq %r10\n"
+      "popq %r9\n"
+      "popq %r8\n"
+      "popq %rdi\n"
+      "popq %rsi\n"
+      "popq %rcx\n"
+      "popq %rax\n"
+      "popq %rbp\n"
+      "testb $0x1, %dl\n"
+      "retq\n");
+}
+
+}  // extern "C"
+
+HookStats InstallBuildingTableGuards() {
+  HookStats stats{};
+  int bld_ok = 0;
+  auto record = [&](bool ok) {
+    if (ok) {
+      ++stats.installed;
+      ++bld_ok;
+    } else {
+      ++stats.failed;
+    }
+  };
+  static constexpr uint8_t kBldAdd1[8] = {0x48, 0x89, 0x34, 0xc7, 0x48, 0x8b, 0x46, 0x48};
+  const auto kBldAdd1Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblStoreRsi));
+  record(InstallCallPatch(0x1001c9ec2ULL, sizeof(kBldAdd1), kBldAdd1, kBldAdd1Stub.data(),
+                          kBldAdd1Stub.size(), "BldTblStoreAdd1"));
+  static constexpr uint8_t kBldAdd2[8] = {0x48, 0x89, 0x34, 0xc7, 0x48, 0x8b, 0x46, 0x48};
+  const auto kBldAdd2Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblStoreRsi));
+  record(InstallCallPatch(0x1001cb2c2ULL, sizeof(kBldAdd2), kBldAdd2, kBldAdd2Stub.data(),
+                          kBldAdd2Stub.size(), "BldTblStoreAdd2"));
+  static constexpr uint8_t kBldAdd3[8] = {0x49, 0x89, 0x04, 0xce, 0x48, 0x8b, 0x48, 0x48};
+  const auto kBldAdd3Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblStoreRaxR14));
+  record(InstallCallPatch(0x1001cbffbULL, sizeof(kBldAdd3), kBldAdd3, kBldAdd3Stub.data(),
+                          kBldAdd3Stub.size(), "BldTblStoreAdd3"));
+  static constexpr uint8_t kBldRem1[8] = {0x48, 0xc7, 0x04, 0xcb, 0x00, 0x00, 0x00, 0x00};
+  const auto kBldRem1Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblClearRbx));
+  record(InstallCallPatch(0x1001cb371ULL, sizeof(kBldRem1), kBldRem1, kBldRem1Stub.data(),
+                          kBldRem1Stub.size(), "BldTblClearRemove1"));
+  static constexpr uint8_t kBldRem2[8] = {0x48, 0xc7, 0x04, 0xcb, 0x00, 0x00, 0x00, 0x00};
+  const auto kBldRem2Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblClearRbx));
+  record(InstallCallPatch(0x1001cb446ULL, sizeof(kBldRem2), kBldRem2, kBldRem2Stub.data(),
+                          kBldRem2Stub.size(), "BldTblClearRemove2"));
+  static constexpr uint8_t kBldLoadR12[8] = {0x4c, 0x8b, 0xa4, 0xc1, 0x90, 0x07, 0x00, 0x00};
+  const auto kBldLoadR12Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblLoadR12));
+  record(InstallCallPatch(0x1001cc883ULL, sizeof(kBldLoadR12), kBldLoadR12, kBldLoadR12Stub.data(),
+                          kBldLoadR12Stub.size(), "BldTblLoadR12"));
+  static constexpr uint8_t kBldTestRcx[9] = {0x48, 0x83, 0xbc, 0xd1, 0x90, 0x07, 0x00, 0x00, 0x00};
+  const auto kBldTestRcxStub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblTestRcxRdx));
+  record(InstallCallPatch(0x1001cc8d9ULL, sizeof(kBldTestRcx), kBldTestRcx, kBldTestRcxStub.data(),
+                          kBldTestRcxStub.size(), "BldTblTestRcxRdx"));
+  static constexpr uint8_t kBldTestR12a[9] = {0x49, 0x83, 0xbc, 0xc4, 0x90, 0x07, 0x00, 0x00, 0x00};
+  const auto kBldTestR12aStub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblTestR12Rax));
+  record(InstallCallPatch(0x1001ce71cULL, sizeof(kBldTestR12a), kBldTestR12a,
+                          kBldTestR12aStub.data(), kBldTestR12aStub.size(), "BldTblTestR12Rax1"));
+  static constexpr uint8_t kBldTestR12b[9] = {0x49, 0x83, 0xbc, 0xc4, 0x90, 0x07, 0x00, 0x00, 0x00};
+  const auto kBldTestR12bStub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblTestR12Rax));
+  record(InstallCallPatch(0x1001ce74cULL, sizeof(kBldTestR12b), kBldTestR12b,
+                          kBldTestR12bStub.data(), kBldTestR12bStub.size(), "BldTblTestR12Rax2"));
+  static constexpr uint8_t kBldLoadR14[8] = {0x4d, 0x8b, 0xb4, 0xc6, 0x90, 0x07, 0x00, 0x00};
+  const auto kBldLoadR14Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldTblLoadR14));
+  record(InstallCallPatch(0x1001ce8ceULL, sizeof(kBldLoadR14), kBldLoadR14, kBldLoadR14Stub.data(),
+                          kBldLoadR14Stub.size(), "BldTblLoadR14"));
+  static constexpr uint8_t kBldGet1[5] = {0x48, 0x8b, 0x04, 0xc7, 0x5d};
+  const auto kBldGet1Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldGetByChain));
+  record(InstallCallPatch(0x1001c9e66ULL, sizeof(kBldGet1), kBldGet1, kBldGet1Stub.data(),
+                          kBldGet1Stub.size(), "BldTblGetByChain1"));
+  static constexpr uint8_t kBldGet2[5] = {0x48, 0x8b, 0x04, 0xc7, 0x5d};
+  const auto kBldGet2Stub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubBldGetByChain));
+  record(InstallCallPatch(0x1001c9e76ULL, sizeof(kBldGet2), kBldGet2, kBldGet2Stub.data(),
+                          kBldGet2Stub.size(), "BldTblGetByChain2"));
+  static constexpr uint8_t kPreBldHasChain[17] = {
+      0x55, 0x48, 0x89, 0xe5, 0x8b, 0x46, 0x18, 0x48, 0x83,
+      0x3c, 0xc7, 0x00, 0x0f, 0x95, 0xc0, 0x5d, 0xc3};
+  record(InstallDetour(0x1001cbef0ULL, 17, kPreBldHasChain, sizeof(kPreBldHasChain),
+                       reinterpret_cast<void*>(&HookedBldContainerHasChain), nullptr,
+                       "BldTblHasChain"));
+  static constexpr uint8_t kPreBldHasChainAtLevel[14] = {
+      0x55, 0x48, 0x89, 0xe5, 0x8b, 0x46, 0x18, 0x48, 0x8b, 0x04, 0xc7, 0x48, 0x85, 0xc0};
+  record(InstallDetour(0x1001cbf10ULL, 14, kPreBldHasChainAtLevel, sizeof(kPreBldHasChainAtLevel),
+                       reinterpret_cast<void*>(&HookedBldContainerHasChainAtLevel), nullptr,
+                       "BldTblHasChainAtLevel"));
+  std::fprintf(stderr,
+               "[ironcrown-feral][limits] settlement building table >128 chains: %d/14 sites\n",
+               bld_ok);
+  return stats;
+}
+
+HookStats InstallConstructionQueueGuards() {
   HookStats stats{};
   auto record = [&](bool ok) {
     if (ok) ++stats.installed;
     else ++stats.failed;
   };
+  // The per-chain writes (set on add, cleared on removal).
+  static constexpr uint8_t kSetBuild[5] = {0x66, 0x83, 0x0c, 0x43, 0x01};
+  static constexpr uint8_t kSetRepair[5] = {0x66, 0x83, 0x0c, 0x43, 0x02};
+  static constexpr uint8_t kClearBuild[5] = {0x66, 0x83, 0x24, 0x43, 0xfe};
+  static constexpr uint8_t kClearRepair[5] = {0x66, 0x83, 0x24, 0x43, 0xfd};
+  static constexpr uint8_t kNop5[5] = {0x0f, 0x1f, 0x44, 0x00, 0x00};
+  record(PatchBytes(0x1001cc626ULL, kSetBuild, kNop5, 5, "CqChainFlagSetBuild"));
+  record(PatchBytes(0x1001cc660ULL, kSetRepair, kNop5, 5, "CqChainFlagSetRepair"));
+  record(PatchBytes(0x1001cc6b6ULL, kClearBuild, kNop5, 5, "CqChainFlagClearBuild"));
+  record(PatchBytes(0x1001cc6feULL, kClearRepair, kNop5, 5, "CqChainFlagClearRepair"));
+  // The read inside can-add: movzwl (%rbx,%rax),%eax -> xor %eax,%eax; nop; nop.
+  static constexpr uint8_t kReadFlag[4] = {0x0f, 0xb7, 0x04, 0x03};
+  static constexpr uint8_t kNoFlag[4] = {0x31, 0xc0, 0x90, 0x90};
+  record(PatchBytes(0x1001cc81eULL, kReadFlag, kNoFlag, 4, "CqChainFlagRead"));
+  // Queue flag reads inside CalculateModifiersWithQueue (0x1001cbad0) and
+  // CalculateProjectedStateWithQueue (0x1001ce4a0).
+  static constexpr uint8_t kModFlagsRead[8] = {0x0f, 0xb7, 0x84, 0x01, 0x80, 0x04, 0x00, 0x00};
+  const auto kModFlagsStub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubCqModFlags));
+  record(InstallCallPatch(0x1001cbb5fULL, sizeof(kModFlagsRead), kModFlagsRead, kModFlagsStub.data(),
+                          kModFlagsStub.size(), "CqModFlagsPass1Shared"));
+  record(InstallCallPatch(0x1001cbb7dULL, sizeof(kModFlagsRead), kModFlagsRead, kModFlagsStub.data(),
+                          kModFlagsStub.size(), "CqModFlagsPass1Chain"));
+  record(InstallCallPatch(0x1001cbcbfULL, sizeof(kModFlagsRead), kModFlagsRead, kModFlagsStub.data(),
+                          kModFlagsStub.size(), "CqModFlagsPass2Shared"));
+  record(InstallCallPatch(0x1001cbcddULL, sizeof(kModFlagsRead), kModFlagsRead, kModFlagsStub.data(),
+                          kModFlagsStub.size(), "CqModFlagsPass2Chain"));
+  static constexpr uint8_t kCoreQueuedRead[8] = {0xf6, 0x84, 0x13, 0x80, 0x04, 0x00, 0x00, 0x01};
+  const auto kCoreQueuedStub = MakeAbsJumpStub(reinterpret_cast<void*>(&StubCqCoreQueued));
+  record(InstallCallPatch(0x1001ce518ULL, sizeof(kCoreQueuedRead), kCoreQueuedRead,
+                          kCoreQueuedStub.data(), kCoreQueuedStub.size(), "CqProjectedCoreQueued"));
+  static constexpr uint8_t kPreCanAdd[20] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41,
+                                             0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50,
+                                             0x49, 0x89, 0xf7, 0x48, 0x89, 0xfb};
+  record(InstallDetour(0x1001cc7a0ULL, 20, kPreCanAdd, sizeof(kPreCanAdd),
+                       reinterpret_cast<void*>(&HookedCqCanAdd),
+                       reinterpret_cast<void**>(&g_orig_cq_can_add), "CqCanAdd"));
+  static constexpr uint8_t kPreHides[20] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41,
+                                            0x56, 0x53, 0x50, 0xb0, 0x01, 0x66, 0x83,
+                                            0xbf, 0x02, 0x01, 0x00, 0x00, 0x00};
+  record(InstallDetour(0x1001cc730ULL, 20, kPreHides, sizeof(kPreHides),
+                       reinterpret_cast<void*>(&HookedCqHides), nullptr, "CqHidesQueuedChain"));
+  static constexpr uint8_t kPreRepair[17] = {0x55, 0x48, 0x89, 0xe5, 0x8b, 0x46, 0x18, 0x48, 0x01,
+                                             0xc0, 0x80, 0xbe, 0xab, 0x00, 0x00, 0x00, 0x00};
+  record(InstallDetour(0x1001cc5d0ULL, 17, kPreRepair, sizeof(kPreRepair),
+                       reinterpret_cast<void*>(&HookedCqRepairQueued), nullptr, "CqRepairQueued"));
+  static constexpr uint8_t kPreAdvance[14] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41,
+                                              0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50};
+  record(InstallDetour(0x1001cd770ULL, 14, kPreAdvance, sizeof(kPreAdvance),
+                       reinterpret_cast<void*>(&HookedCqAdvance),
+                       reinterpret_cast<void**>(&g_orig_cq_advance), "CqAdvanceRepair"));
+  return stats;
+}
 
-  // The stock push_back reads its source element after freeing the old buffer.
+}  // namespace
+
+uint32_t RemovedQueueItemCount() { return g_cq_removed.load(); }
+
+// Crash guards that need no raised cap, so they are installed for every mod.
+HookStats InstallCrossModLimitGuards() {
+  HookStats stats = InstallConstructionQueueGuards();
+  const HookStats bld_stats = InstallBuildingTableGuards();
+  stats.installed += bld_stats.installed;
+  stats.failed += bld_stats.failed;
+  auto record = [&](bool ok) {
+    if (ok) ++stats.installed;
+    else ++stats.failed;
+  };
+
+  // The stock push_back reads its source element after freeing the old buffer,
+  // and UiIconAtlas::AllocRect (0x100632d80) hands out raw interior pointers into
+  // AtlasNodeVec::data (&root->tex_id). Raise the constructor's initial capacity
+  // from 8 -> 1024 slots so it does not reallocate, and relocate page pointers in
+  // HookedAtlasNodeVecPushBack if it ever grows past 1024.
+  {
+    static constexpr uint8_t kOldAtlasCap[8] = {0x48, 0xc7, 0x47, 0x70, 0x08, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kNewAtlasCap[8] = {0x48, 0xc7, 0x47, 0x70, 0x00, 0x04, 0x00, 0x00};
+    record(PatchBytes(0x100630cc2ULL, kOldAtlasCap, kNewAtlasCap, sizeof(kOldAtlasCap),
+                      "UiIconAtlas_ctor_cap"));
+    static constexpr uint8_t kOldAtlasAlloc[5] = {0xbf, 0x00, 0x02, 0x00, 0x00};
+    static constexpr uint8_t kNewAtlasAlloc[5] = {0xbf, 0x00, 0x00, 0x01, 0x00};
+    record(PatchBytes(0x100630ccaULL, kOldAtlasAlloc, kNewAtlasAlloc, sizeof(kOldAtlasAlloc),
+                      "UiIconAtlas_ctor_alloc"));
+  }
   static constexpr uint8_t kPreAtlasPush[17] = {
       0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
       0x41, 0x54, 0x53, 0x50, 0x48, 0x89, 0xf3};
   record(InstallDetour(addr::kFnAtlasNodeVecPushBack, 17, kPreAtlasPush, sizeof(kPreAtlasPush),
                        reinterpret_cast<void*>(&HookedAtlasNodeVecPushBack), nullptr,
                        "AtlasNodeVec::push_back"));
+
+  // Map figures of a character (the strat_model lines of descr_character.txt, picked by the trait
+  // effect `Level`). The list itself has no limit, but the game reads any Level above 10 as 10, so
+  // a 12th figure could never be shown. Now up to 127. Every one of these places then also limits
+  // the number to the last line of that faction's list, so lists of up to 11 behave as before.
+  // The two Title sites use the number for an optional title text and fall back without one.
+  {
+    static constexpr uint8_t kOldFigureCap[8] = {0x83, 0xf8, 0x0a, 0xba, 0x0a, 0x00, 0x00, 0x00};
+    static constexpr uint8_t kNewFigureCap[8] = {0x83, 0xf8, 0x7f, 0xba, 0x7f, 0x00, 0x00, 0x00};
+    record(PatchBytes(0x1008a0ee0ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap1"));
+    record(PatchBytes(0x1008a1c8bULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap2"));
+    record(PatchBytes(0x1008a1dddULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap3"));
+    record(PatchBytes(0x1008a1f31ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap4"));
+    record(PatchBytes(0x1008ae004ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap5"));
+    record(PatchBytes(0x1008afb98ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap6"));
+    record(PatchBytes(0x1008afd96ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCap7"));
+    record(PatchBytes(0x1008b56a4ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCapTitle1"));
+    record(PatchBytes(0x100970065ULL, kOldFigureCap, kNewFigureCap, sizeof(kOldFigureCap),
+                      "MapFigureCapTitle2"));
+  }
 
   // Siege engine lookup fallback for extended cultures + NULL guard in CreateSiegeEngine.
   {

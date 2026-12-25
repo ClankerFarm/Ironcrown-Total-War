@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.6"
+    static let defaultVersion = "0.4.7-beta.1"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -695,7 +695,6 @@ struct LauncherSettings: Codable, Equatable {
     var m2exMode: Bool = false
     var wasdCamera: Bool = false
     var displayMode: DisplayModeOption = .feralDefault
-    var viewportFix: Bool = true
     var skipIntroMovies: Bool = false
     var showFpsOverlay: Bool = false
     var fpsLimit: FpsLimitOption = .off
@@ -710,6 +709,7 @@ struct LauncherSettings: Codable, Equatable {
     var fixedCameraAngle: Bool = false
     var hideBattleHud: Bool = false
     var battleAiControl: Bool = false
+    var aiAlwaysAttacks: Bool = false
     var unlimitedReinforcements: Bool = false
     var noHeavyFog: Bool = false
     var unitKillCounts: Bool = false
@@ -755,7 +755,6 @@ struct LauncherSettings: Codable, Equatable {
 
         wasdCamera = try c.decodeIfPresent(Bool.self, forKey: .wasdCamera) ?? false
         displayMode = (try? c.decodeIfPresent(DisplayModeOption.self, forKey: .displayMode)) ?? .feralDefault
-        viewportFix = try c.decodeIfPresent(Bool.self, forKey: .viewportFix) ?? true
         skipIntroMovies = try c.decodeIfPresent(Bool.self, forKey: .skipIntroMovies) ?? false
         showFpsOverlay = try c.decodeIfPresent(Bool.self, forKey: .showFpsOverlay) ?? false
         fpsLimit = (try? c.decodeIfPresent(FpsLimitOption.self, forKey: .fpsLimit)) ?? .off
@@ -769,6 +768,7 @@ struct LauncherSettings: Codable, Equatable {
         fixedCameraAngle = try c.decodeIfPresent(Bool.self, forKey: .fixedCameraAngle) ?? false
         hideBattleHud = try c.decodeIfPresent(Bool.self, forKey: .hideBattleHud) ?? false
         battleAiControl = try c.decodeIfPresent(Bool.self, forKey: .battleAiControl) ?? false
+        aiAlwaysAttacks = try c.decodeIfPresent(Bool.self, forKey: .aiAlwaysAttacks) ?? false
         unlimitedReinforcements = try c.decodeIfPresent(Bool.self, forKey: .unlimitedReinforcements) ?? false
         noHeavyFog = try c.decodeIfPresent(Bool.self, forKey: .noHeavyFog) ?? false
         unitKillCounts = try c.decodeIfPresent(Bool.self, forKey: .unitKillCounts) ?? false
@@ -832,6 +832,7 @@ struct LauncherSettings: Codable, Equatable {
                 fixedCameraAngle = false
                 hideBattleHud = false
                 battleAiControl = false
+                aiAlwaysAttacks = false
                 unlimitedReinforcements = false
                 noHeavyFog = false
                 unitKillCounts = false
@@ -864,7 +865,6 @@ struct LauncherSettings: Codable, Equatable {
             hasActiveMod: hasActiveMod,
             m2exMode: m2exMode,
             overrideDisplayFullscreen: overrideDisplayFullscreen,
-            viewportFix: viewportFix,
             skipFeralLauncher: skipFeralLauncher,
             diagnosticLogging: diagnosticLogging,
             extraArgs: extraArgs,
@@ -889,6 +889,7 @@ struct LauncherSettings: Codable, Equatable {
             fixedCameraAngle: fixedCameraAngle,
             hideBattleHud: hideBattleHud,
             battleAiControl: battleAiControl,
+            aiAlwaysAttacks: aiAlwaysAttacks,
             unlimitedReinforcements: unlimitedReinforcements,
             noHeavyFog: noHeavyFog,
             unitKillCounts: unitKillCounts,

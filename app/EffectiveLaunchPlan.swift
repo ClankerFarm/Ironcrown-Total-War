@@ -18,6 +18,7 @@ enum IroncrownExtra: String, CaseIterable, Codable, Identifiable, Comparable {
     case fixedCameraAngle
     case hideBattleHud
     case battleAiControl
+    case aiAlwaysAttacks
     case unlimitedReinforcements
     case noHeavyFog
     case unitKillCounts
@@ -49,7 +50,6 @@ struct EffectiveLaunchInput: Equatable {
     var m2exMode: Bool
     /// Derived from `DisplayModeOption`: `nil` for Feral default, `true` for fullscreen, `false` for windowed.
     var overrideDisplayFullscreen: Bool?
-    var viewportFix: Bool
     var skipFeralLauncher: Bool
     var diagnosticLogging: Bool
     var extraArgs: String
@@ -74,6 +74,7 @@ struct EffectiveLaunchInput: Equatable {
     var fixedCameraAngle: Bool
     var hideBattleHud: Bool
     var battleAiControl: Bool
+    var aiAlwaysAttacks: Bool
     var unlimitedReinforcements: Bool
     var noHeavyFog: Bool
     var unitKillCounts: Bool
@@ -90,7 +91,6 @@ struct EffectiveLaunchInput: Equatable {
         hasActiveMod: Bool = false,
         m2exMode: Bool = false,
         overrideDisplayFullscreen: Bool? = nil,
-        viewportFix: Bool = true,
         skipFeralLauncher: Bool = true,
         diagnosticLogging: Bool = false,
         extraArgs: String = "",
@@ -115,6 +115,7 @@ struct EffectiveLaunchInput: Equatable {
         fixedCameraAngle: Bool = false,
         hideBattleHud: Bool = false,
         battleAiControl: Bool = false,
+        aiAlwaysAttacks: Bool = false,
         unlimitedReinforcements: Bool = false,
         noHeavyFog: Bool = false,
         unitKillCounts: Bool = false,
@@ -130,7 +131,6 @@ struct EffectiveLaunchInput: Equatable {
         self.hasActiveMod = hasActiveMod
         self.m2exMode = m2exMode
         self.overrideDisplayFullscreen = overrideDisplayFullscreen
-        self.viewportFix = viewportFix
         self.skipFeralLauncher = skipFeralLauncher
         self.diagnosticLogging = diagnosticLogging
         self.extraArgs = extraArgs
@@ -155,6 +155,7 @@ struct EffectiveLaunchInput: Equatable {
         self.fixedCameraAngle = fixedCameraAngle
         self.hideBattleHud = hideBattleHud
         self.battleAiControl = battleAiControl
+        self.aiAlwaysAttacks = aiAlwaysAttacks
         self.unlimitedReinforcements = unlimitedReinforcements
         self.noHeavyFog = noHeavyFog
         self.unitKillCounts = unitKillCounts
@@ -172,11 +173,10 @@ struct EffectiveLaunchPlan: Equatable {
     let resolvedMode: ResolvedLaunchMode
     let m2exMode: Bool
     let activeExtras: [IroncrownExtra]
-    /// The full extender (hooks, input, crash handler) is needed.
+    /// The full extender (hooks, input, crash handler) is needed. The library itself is always
+    /// loaded: without this it runs in viewport-only mode, with just the picture-size fix and
+    /// the engine crash guards.
     let needsExtender: Bool
-    /// The picture-size fix is on. Without `needsExtender` the library loads in viewport-only
-    /// mode, where it applies that fix and nothing else.
-    let viewportFix: Bool
     let shouldApplyFeralPreferences: Bool
     let shouldClearStaleVFSOverride: Bool
     let shouldStageAIOverrides: Bool
@@ -194,9 +194,6 @@ struct EffectiveLaunchPlan: Equatable {
     var isStockBaseGame: Bool {
         resolvedMode == .stockBaseGame && !needsExtender
     }
-
-    /// The extender library is injected, in full or viewport-only mode.
-    var loadsExtenderLibrary: Bool { needsExtender || viewportFix }
 
     /// `savedFullscreen` is the window mode the game itself has stored. It only matters while the
     /// launcher leaves the window mode alone, so the cursor hooks still match what the game will use.
@@ -219,6 +216,7 @@ struct EffectiveLaunchPlan: Equatable {
         if input.fixedCameraAngle { extras.append(.fixedCameraAngle) }
         if input.hideBattleHud { extras.append(.hideBattleHud) }
         if input.battleAiControl { extras.append(.battleAiControl) }
+        if input.aiAlwaysAttacks { extras.append(.aiAlwaysAttacks) }
         if input.unlimitedReinforcements { extras.append(.unlimitedReinforcements) }
         if input.noHeavyFog { extras.append(.noHeavyFog) }
         if input.unitKillCounts { extras.append(.unitKillCounts) }
@@ -313,6 +311,7 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_NO_CAMERA_TILT"] = input.fixedCameraAngle ? "1" : "0"
             env["MFMTW_HIDE_BATTLE_HUD"] = input.hideBattleHud ? "1" : "0"
             env["MFMTW_BATTLE_AI_CONTROL"] = input.battleAiControl ? "1" : "0"
+            env["MFMTW_AI_ALWAYS_ATTACKS"] = input.aiAlwaysAttacks ? "1" : "0"
             env["MFMTW_UNLIMITED_MEN"] = input.unlimitedReinforcements ? "1" : "0"
             env["MFMTW_NO_HEAVY_FOG"] = input.noHeavyFog ? "1" : "0"
             env["MFMTW_UNIT_KILL_COUNTS"] = input.unitKillCounts ? "1" : "0"
@@ -323,14 +322,14 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_SESSION_TIMER"] = input.showSessionTimer ? "1" : "0"
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
 
-            env["MFMTW_VIEWPORT_FIX"] = input.viewportFix ? "1" : "0"
+            env["MFMTW_VIEWPORT_FIX"] = "1"
             env["MFMTW_WINDOWED"] = (input.overrideDisplayFullscreen ?? savedFullscreen) == false ? "1" : "0"
 
             if input.diagnosticLogging {
                 env["MFMTW_DIAGNOSTIC_LOG"] = "1"
                 env["IRONCROWN_FERAL_LOG"] = "1"
             }
-        } else if input.viewportFix {
+        } else {
             env["MFMTW_VIEWPORT_ONLY"] = "1"
         }
 
@@ -345,7 +344,6 @@ struct EffectiveLaunchPlan: Equatable {
             m2exMode: input.m2exMode,
             activeExtras: extras,
             needsExtender: needsExtender,
-            viewportFix: input.viewportFix,
             shouldApplyFeralPreferences: shouldApplyFeralPreferences,
             shouldClearStaleVFSOverride: shouldClearStaleVFSOverride,
             shouldStageAIOverrides: shouldStageAIOverrides,

@@ -291,10 +291,39 @@ ScopedPatchVerifyOnly::~ScopedPatchVerifyOnly() {
   g_patch_verify_only = prev_;
 }
 
+namespace {
+
+bool g_known_binary = false;
+
+// Reads bytes that Ironcrown detours later, so it is only valid before any hook is installed.
+bool TextMatchesKnownBinary() {
+  if (g_text_start == 0 || g_text_end <= g_text_start) return false;
+
+  constexpr uint64_t kNightFightVa = 0x1008af450ULL;
+  constexpr uint64_t kSetBattleSpeedVa = 0x100508250ULL;
+  const uintptr_t nf_addr = GameAddr(kNightFightVa);
+  const uintptr_t sp_addr = GameAddr(kSetBattleSpeedVa);
+  if (nf_addr < g_text_start || nf_addr + 16 > g_text_end) return false;
+  if (sp_addr < g_text_start || sp_addr + 16 > g_text_end) return false;
+
+  static constexpr uint8_t kExpectedNightFight[12] = {
+      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x87, 0xc0, 0x00, 0x00, 0x00, 0x83};
+  static constexpr uint8_t kExpectedSetBattleSpeed[12] = {
+      0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x0f, 0x57, 0xc9};
+
+  return std::memcmp(reinterpret_cast<const void*>(nf_addr), kExpectedNightFight,
+                     sizeof(kExpectedNightFight)) == 0 &&
+         std::memcmp(reinterpret_cast<const void*>(sp_addr), kExpectedSetBattleSpeed,
+                     sizeof(kExpectedSetBattleSpeed)) == 0;
+}
+
+}  // namespace
+
 void InitHookEngine(uintptr_t main_slide, uintptr_t text_start, uintptr_t text_end) {
   g_main_slide = main_slide;
   g_text_start = text_start;
   g_text_end = text_end;
+  g_known_binary = TextMatchesKnownBinary();
 }
 
 uintptr_t MainSlide() { return g_main_slide; }
@@ -316,26 +345,7 @@ void* EmitNearCode(const void* code, size_t len) {
   return EmitNearCodeLocked(code, len);
 }
 
-bool IsKnownFeralBinary() {
-  if (g_text_start == 0 || g_text_end <= g_text_start) return false;
-
-  constexpr uint64_t kNightFightVa = 0x1008af450ULL;
-  constexpr uint64_t kSetBattleSpeedVa = 0x100508250ULL;
-  const uintptr_t nf_addr = GameAddr(kNightFightVa);
-  const uintptr_t sp_addr = GameAddr(kSetBattleSpeedVa);
-  if (nf_addr < g_text_start || nf_addr + 16 > g_text_end) return false;
-  if (sp_addr < g_text_start || sp_addr + 16 > g_text_end) return false;
-
-  static constexpr uint8_t kExpectedNightFight[12] = {
-      0x55, 0x48, 0x89, 0xe5, 0x48, 0x8b, 0x87, 0xc0, 0x00, 0x00, 0x00, 0x83};
-  static constexpr uint8_t kExpectedSetBattleSpeed[12] = {
-      0x55, 0x48, 0x89, 0xe5, 0x53, 0x50, 0x48, 0x89, 0xfb, 0x0f, 0x57, 0xc9};
-
-  return std::memcmp(reinterpret_cast<const void*>(nf_addr), kExpectedNightFight,
-                     sizeof(kExpectedNightFight)) == 0 &&
-         std::memcmp(reinterpret_cast<const void*>(sp_addr), kExpectedSetBattleSpeed,
-                     sizeof(kExpectedSetBattleSpeed)) == 0;
-}
+bool IsKnownFeralBinary() { return g_known_binary; }
 
 bool WriteMemory(uintptr_t addr, const void* data, size_t len, bool make_exec) {
   if (addr == 0 || data == nullptr || len == 0) return false;

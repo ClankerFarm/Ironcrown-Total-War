@@ -630,6 +630,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
       mfmtw::feral::InstallCasOverflowFixHooks();
       mfmtw::feral::InstallUiTexturePageCapHooks();
       mfmtw::feral::InstallTextureRegistryCapHooks();
+      mfmtw::feral::InstallEffectAtlasHooks();
       mfmtw::feral::InstallEngineSafetyHooks();
       mfmtw::feral::InstallCrossModLimitGuards();
       mfmtw::feral::InstallBattleAllianceSafetyHooks();
@@ -684,6 +685,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
   accumulate(mfmtw::feral::InstallCasOverflowFixHooks());
   accumulate(mfmtw::feral::InstallUiTexturePageCapHooks());
   accumulate(mfmtw::feral::InstallTextureRegistryCapHooks());
+  accumulate(mfmtw::feral::InstallEffectAtlasHooks());
   accumulate(mfmtw::feral::InstallEngineSafetyHooks());
   accumulate(mfmtw::feral::InstallCrossModLimitGuards());
   accumulate(mfmtw::feral::InstallBattleAllianceSafetyHooks());
@@ -696,6 +698,7 @@ __attribute__((constructor)) void IroncrownFeralInit() {
     accumulate(mfmtw::feral::InstallExtendedRegionsHooks());
     accumulate(mfmtw::feral::InstallExtendedFactionsHooks());
     accumulate(mfmtw::feral::InstallCombatFixHooks());
+    accumulate(mfmtw::feral::InstallCharacterVoiceHooks());
     accumulate(mfmtw::feral::InstallM2exEngineHooks());
     accumulate(mfmtw::feral::InstallM2exCapsHooks());
   }

@@ -159,6 +159,7 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/hooks_campaign_ui.cpp \
   feral-extender/src/hooks_garrison.cpp \
   feral-extender/src/hooks_combat_fixes.cpp \
+  feral-extender/src/hooks_character_voice.cpp \
   feral-extender/src/hooks_battle_terrain.cpp \
   feral-extender/src/hooks_cas_fix.cpp \
   feral-extender/src/hooks_engine_safety.cpp \
@@ -193,6 +194,30 @@ echo "== Console commands through the real game code (skipped without an install
 game="${IRONCROWN_FERAL_BINARY:-../Medieval II Total War/Medieval II Total War.app/Contents/MacOS/Medieval II Total War}"
 "$out/console_game_test" "$game" 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 "$out/console_game_test" "$game" "" many-factions 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" return-to-city 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" animations 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" region-tags 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" map-figures 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" always-attack 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+
+echo "== Battle data through the real game code (IRONCROWN_MOD_DATA=<staged mod>/data checks a mod too)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O1 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/battle_data_test.cpp \
+  "$out/libironcrown_feral.dylib" -Wl,-rpath,"$out" \
+  -o "$out/battle_data_test"
+"$out/battle_data_test" "$game" 2>"$out/battle.log" || { tail -20 "$out/battle.log" >&2; exit 1; }
+if [[ -n "${IRONCROWN_MOD_DATA:-}" ]]; then
+  "$out/battle_data_test" "$game" "$IRONCROWN_MOD_DATA" 2>"$out/battle.log" || { tail -20 "$out/battle.log" >&2; exit 1; }
+fi
+
+echo "== Character campaign voices through the real game code (skipped without an installed game)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -O1 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/character_voice_test.cpp \
+  "$out/libironcrown_feral.dylib" -Wl,-rpath,"$out" \
+  -o "$out/character_voice_test"
+"$out/character_voice_test" "$game" 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 
 if command -v swiftc >/dev/null 2>&1; then
   echo "== Swift Phase 2 translator & preferences unit test"

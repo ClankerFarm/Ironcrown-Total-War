@@ -44,6 +44,8 @@ the garrison are present, and its units.
 separate native army. The field army retains its 20-unit limit, and the
 defender roster follows the settlement tier. A full army can enter a settlement
 that holds only its garrison.
+An army that leaves its city to fight beside it returns
+to the city after the battle, next to the garrison.
 
 ## Replenishment
 

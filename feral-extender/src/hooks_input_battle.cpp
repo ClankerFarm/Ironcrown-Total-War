@@ -517,6 +517,7 @@ BattleMenuGetBottomHudCropFn g_orig_get_bottom_hud_crop = nullptr;
 
 using GtaUpdatePlansFn = void (*)(uint8_t*);
 GtaUpdatePlansFn g_orig_gta_update_plans = nullptr;
+void (*g_orig_battle_analyser_update)(uint8_t*) = nullptr;
 
 bool g_player_ai_control_active = false;
 std::vector<void*> g_ai_toggled_units;
@@ -577,26 +578,60 @@ void HookedGtaUpdatePlans(uint8_t* gta) {
   if (gta && g_player_ai_control_active &&
       std::find(g_ai_toggled_gtas.begin(), g_ai_toggled_gtas.end(), static_cast<void*>(gta)) !=
           g_ai_toggled_gtas.end()) {
-    auto* obj = reinterpret_cast<uint32_t*>(gta + 0x0cu);
-    const bool is_attacker = (gta[0x860u] != 0u);
-    if (is_attacker) {
-      if (*obj == 7u || *obj == 1u || *obj == 4u || *obj == 6u) {
-        void* battlefield = *GamePtr<void*>(addr::kBattlefieldObjectPtr);
-        const bool is_siege =
-            battlefield != nullptr &&
-            GameFn<void* (*)(void*)>(addr::kFnBattleGetSettlement)(battlefield) != nullptr;
-        const uint32_t forced = is_siege ? 8u : 2u;
-        mfmtw::qol::DiagLog("battle", "AI control attacker objective %u -> %u", *obj, forced);
-        *obj = forced;
-      }
-    } else {
-      if (*obj == 7u || *obj == 4u || *obj == 6u) {
-        mfmtw::qol::DiagLog("battle", "AI control defender objective %u -> 1", *obj);
-        *obj = 1u;
-      }
+    const uint8_t* battle = *GamePtr<const uint8_t*>(addr::kBattleStatePtr);
+    auto* plan = reinterpret_cast<uint32_t*>(gta + 0x0cu);
+    const bool defender = gta[0x860u] != 0u;
+    const uint32_t wanted = mfmtw::qol::HandedOverPlan(
+        *plan, battle ? *reinterpret_cast<const uint32_t*>(battle + 4u) : 0u, defender);
+    if (wanted != *plan) {
+      mfmtw::qol::DiagLog("battle", "AI control %s plan %u -> %u", defender ? "defender" : "attacker",
+                          *plan, wanted);
+      *plan = wanted;
     }
   }
   g_orig_gta_update_plans(gta);
+}
+
+// Is a human's own army in this alliance? Offsets as in ApplyBattleAiControl.
+bool AllianceHasHuman(const uint8_t* alliance) {
+  const uint32_t n_primary = *reinterpret_cast<const uint32_t*>(alliance + 0x2080u);
+  const uint32_t n_reinf = *reinterpret_cast<const uint32_t*>(alliance + 0x21b0u);
+  const uint32_t total = std::min(n_primary + n_reinf, 64u);
+  for (uint32_t j = 0u; j < total; ++j) {
+    const auto* army = *reinterpret_cast<const uint8_t* const*>(alliance + 0x88u + j * 0x80u);
+    if (!army) continue;
+    const auto* faction = *reinterpret_cast<const uint8_t* const*>(army + 0x70u);
+    if (faction && *reinterpret_cast<const uint32_t*>(faction + 0x1a0u) != 0u) return true;
+  }
+  return false;
+}
+
+// "AI always attacks": the game reads the battle as usual, then an AI side that would hold, hide or
+// withdraw in the open is told to attack. The game's own code turns that into orders.
+void HookedBattleAnalyserUpdate(uint8_t* analyser) {
+  g_orig_battle_analyser_update(analyser);
+  const uint8_t* gta = *reinterpret_cast<uint8_t* const*>(analyser);
+  const uint8_t* battle = *GamePtr<const uint8_t*>(addr::kBattleStatePtr);
+  if (!gta || !battle) return;
+  const uint8_t* alliance = *reinterpret_cast<const uint8_t* const*>(gta);
+  if (!alliance) return;
+  auto* situation = reinterpret_cast<uint32_t*>(analyser + 8u);
+  const uint32_t before = *situation;
+  const uint32_t after = mfmtw::qol::AlwaysAttackSituation(
+      before, *reinterpret_cast<const uint32_t*>(battle + 4u), gta[0x863u] != 0u,
+      AllianceHasHuman(alliance));
+  if (after == before) return;
+  *situation = after;
+  static const uint8_t* logged_gta = nullptr;
+  static uint32_t logged_situation = 0u;
+  if (logged_gta != gta || logged_situation != before) {
+    logged_gta = gta;
+    logged_situation = before;
+    std::fprintf(stderr, "[ironcrown-feral][ai] always attack: enemy AI wanted to %s, told to attack\n",
+                 before == mfmtw::qol::kSituationWithdraw ? "withdraw"
+                 : before == mfmtw::qol::kSituationAmbush ? "lie in wait"
+                                                          : "hold its ground");
+  }
 }
 
 void ResetBattleAiControlState() {
@@ -2291,6 +2326,17 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void*>(&HookedGtaUpdatePlans),
                          reinterpret_cast<void**>(&g_orig_gta_update_plans),
                          "GTA::UpdatePlans_ai_control"));
+  }
+
+  if (cfg.ai_always_attacks) {
+    static constexpr uint8_t kPreBattleAnalyserUpdate[17] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+        0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x78};
+    record(InstallDetour(addr::kFnBattleAnalyserUpdate, 17, kPreBattleAnalyserUpdate,
+                         sizeof(kPreBattleAnalyserUpdate),
+                         reinterpret_cast<void*>(&HookedBattleAnalyserUpdate),
+                         reinterpret_cast<void**>(&g_orig_battle_analyser_update),
+                         "BATTLE_ANALYSER::Update_always_attack"));
   }
 
   if (cfg.cmd_drag || cfg.m2ex_mode) {

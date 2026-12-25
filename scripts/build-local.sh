@@ -71,6 +71,7 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/hooks_campaign_ui.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_garrison.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_combat_fixes.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_character_voice.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_battle_terrain.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_cas_fix.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_engine_safety.cpp" \

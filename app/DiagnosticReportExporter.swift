@@ -74,7 +74,6 @@ enum DiagnosticReportExporter {
         out.append("M2EX Mode:              \(plan.m2exMode ? "ON" : "off")")
         out.append("Resolved Launch Mode:   \(plan.resolvedMode.rawValue)")
         out.append("Active Extras:          \(plan.activeExtras.isEmpty ? "(none)" : plan.activeExtras.map(\.rawValue).joined(separator: ", "))")
-        out.append("Viewport Fix (Now):     \(settings.viewportFix ? "ENABLED" : "disabled")")
         out.append("Viewport Fix (Launch):  \(ViewportFixReport.load(from: latestLaunchURL, now: now).summary)")
         out.append("Full Diag Log (Now):    \(settings.diagnosticLogging ? "ENABLED" : "disabled")")
         if let lastLaunch {
