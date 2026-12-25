@@ -978,13 +978,11 @@ final class IroncrownViewModel: ObservableObject {
                 }
             }
 
-            if plan.loadsExtenderLibrary {
-                for (key, value) in plan.extenderEnvironment {
-                    env[key] = value
-                }
-                if let extenderURL {
-                    env["DYLD_INSERT_LIBRARIES"] = extenderURL.path
-                }
+            for (key, value) in plan.extenderEnvironment {
+                env[key] = value
+            }
+            if let extenderURL {
+                env["DYLD_INSERT_LIBRARIES"] = extenderURL.path
             }
             if plan.needsExtender {
                 if let campaignAIURL {
@@ -1014,7 +1012,7 @@ final class IroncrownViewModel: ObservableObject {
                 appVersion: bundledVersion,
                 feralVersion: validation.feralVersion ?? "unknown",
                 feralAppPath: validation.appBundleURL?.path ?? "",
-                extenderDylibPath: (plan.loadsExtenderLibrary ? extenderURL?.path : nil) ?? "",
+                extenderDylibPath: extenderURL?.path ?? "",
                 launchMode: settings.launchMode.rawValue,
                 gameDir: validation.resolvedInstallDir,
                 modDir: modDir,
@@ -1056,12 +1054,12 @@ final class IroncrownViewModel: ObservableObject {
                 "=== Ironcrown Launch ===",
                 "Timestamp (UTC): \(launchedAt)",
                 "Launcher Version: \(bundledVersion) | Feral Version: \(validation.feralVersion ?? "unknown")",
-                "Resolved Mode: \(plan.resolvedMode.rawValue) | M2EX Mode: \(plan.m2exMode ? "ON" : "off") | Active Extras: \(extrasList) | Extender: \((plan.loadsExtenderLibrary && extenderURL != nil) ? (plan.needsExtender ? "ON" : "viewport fix only") : "off")",
+                "Resolved Mode: \(plan.resolvedMode.rawValue) | M2EX Mode: \(plan.m2exMode ? "ON" : "off") | Active Extras: \(extrasList) | Extender: \(extenderURL != nil ? (plan.needsExtender ? "ON" : "viewport fix only") : "off")",
                 "Target: \(settings.launchMode.rawValue) | Extended Limits: \(plan.extendedLimits ? "ON" : "off") | Diagnostic Logging: \(settings.diagnosticLogging ? "ON" : "off")",
                 "Binary: \(executableURL.path)",
                 "Data Dir: \(dataDirURL.path)",
-                "Extender Dylib: \((plan.loadsExtenderLibrary ? extenderURL?.path : nil) ?? "(not loaded)")",
-                plan.viewportFix ? ViewportFixReport.requestedHeader : "Viewport Fix: off",
+                "Extender Dylib: \(extenderURL?.path ?? "(not loaded)")",
+                ViewportFixReport.requestedHeader,
                 "Mod Dir: \(modDir.isEmpty ? "(none)" : modDir)",
                 "Mod Cfg: \((modDir.isEmpty || activeModCfg.isEmpty) ? "(none)" : activeModCfg)",
                 "VFS Mod Name: \(stagedModResult?.vfsModName ?? "(none)")",

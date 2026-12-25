@@ -71,7 +71,7 @@ struct M2exModeTests {
         var s = LauncherSettings()
         let p1 = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(p1.resolvedMode == .stockBaseGame, "state 1 must be stockBaseGame")
-        expect(!p1.needsExtender && p1.loadsExtenderLibrary, "state 1 must load the library in viewport-only mode")
+        expect(!p1.needsExtender && p1.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "state 1 must load the library in viewport-only mode")
 
         // 2. M2EX off + Extras on
         s.autoGarrisons = true
@@ -103,6 +103,17 @@ struct M2exModeTests {
         let pLook = EffectiveLaunchPlan.resolve(look.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(pLook.resolvedMode == .extrasOnly && pLook.activeExtras.contains(.freeLook), "free look must work without M2EX Mode")
         expect(pLook.extenderEnvironment["MFMTW_FREE_LOOK"] == "1", "free look must reach the game")
+        expect(p2.extenderEnvironment["MFMTW_AI_ALWAYS_ATTACKS"] == "0", "AI always attacks must stay off until switched on")
+        for m2ex in [false, true] {
+            var bold = LauncherSettings()
+            bold.m2exMode = m2ex
+            bold.aiAlwaysAttacks = true
+            let pBold = EffectiveLaunchPlan.resolve(bold.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+            expect(pBold.activeExtras.contains(.aiAlwaysAttacks) && pBold.extenderEnvironment["MFMTW_AI_ALWAYS_ATTACKS"] == "1",
+                   "AI always attacks must reach the game with and without M2EX Mode")
+            let kept = (try? JSONEncoder().encode(bold)).flatMap { try? JSONDecoder().decode(LauncherSettings.self, from: $0) }
+            expect(kept?.aiAlwaysAttacks == true, "AI always attacks must survive saving the settings")
+        }
         for m2ex in [false, true] {
             var angle = LauncherSettings()
             angle.m2exMode = m2ex
@@ -334,9 +345,15 @@ struct M2exModeTests {
     }
 
     private static func testViewportFixInEveryMode() {
-        expect(LauncherSettings().viewportFix, "viewport fix must default to on")
-        let saved = try! JSONDecoder().decode(LauncherSettings.self, from: Data(#"{"settingsSchemaVersion": 2}"#.utf8))
-        expect(saved.viewportFix, "settings saved before 0.4.2 must get the viewport fix")
+        // The off switch was removed in 0.4.7: a saved "off" from an older version must be ignored.
+        let saved = try! JSONDecoder().decode(
+            LauncherSettings.self, from: Data(#"{"settingsSchemaVersion": 2, "viewportFix": false}"#.utf8))
+        let savedPlan = EffectiveLaunchPlan.resolve(saved.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(savedPlan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "a saved off must not disable the viewport fix")
+        var savedFull = saved
+        savedFull.m2exMode = true
+        let savedFullPlan = EffectiveLaunchPlan.resolve(savedFull.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(savedFullPlan.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == "1", "a saved off must not disable the fix in M2EX Mode")
 
         for mode in DisplayModeOption.allCases {
             for hasMod in [false, true] {
@@ -350,7 +367,6 @@ struct M2exModeTests {
                         let label = "\(mode.rawValue) mod=\(hasMod) m2ex=\(m2ex) extra=\(extra)"
                         let on = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: hasMod, modCompatibility: nil))
                         let full = m2ex || extra || mode == .windowed
-                        expect(on.loadsExtenderLibrary, "library must load: \(label)")
                         expect(on.needsExtender == full, "the fix alone must not pull in the full extender: \(label)")
                         if full {
                             expect(on.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == "1", "full extender must apply the fix: \(label)")
@@ -358,13 +374,6 @@ struct M2exModeTests {
                         } else {
                             expect(on.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "must be viewport-only: \(label)")
                         }
-
-                        s.viewportFix = false
-                        let off = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: hasMod, modCompatibility: nil))
-                        expect(off.loadsExtenderLibrary == full, "switching the fix off must restore the stock launch: \(label)")
-                        expect(off.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == (full ? "0" : nil), "the switch must reach the extender: \(label)")
-                        expect(off.resolvedMode == on.resolvedMode && off.isStockBaseGame == on.isStockBaseGame,
-                               "the fix must not change how the game is launched: \(label)")
                     }
                 }
             }

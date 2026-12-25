@@ -350,12 +350,7 @@ struct IroncrownView: View {
                         .labelsHidden()
                         .frame(maxWidth: 280, alignment: .trailing)
                     }
-                    settingsSwitchRow(
-                        "Keep picture at full size",
-                        "Stops the game picture from shrinking inside its window. Works in every window mode.",
-                        isOn: $vm.settings.viewportFix
-                    )
-                    if vm.settings.viewportFix, let warning = vm.lastViewportFix.warning {
+                    if let warning = vm.lastViewportFix.warning {
                         Label(warning, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.orange)
@@ -521,6 +516,9 @@ struct IroncrownView: View {
                         feature("AI control toggle in battle (Command+U)",
                                 "Press Command+U during battle to hand control of your army to the battle AI, and press it again to take control back.",
                                 isOn: $vm.settings.battleAiControl)
+                        feature("AI always attacks in open battles",
+                                "Enemy armies come at you instead of holding their ground, hiding or withdrawing, even when you started the battle. Armies in cities, castles and forts still defend, and so do besiegers when you sally out.",
+                                isOn: $vm.settings.aiAlwaysAttacks)
                         feature("Remove reinforcement limit",
                                 "Allows all reinforcing armies to enter the battlefield at once.",
                                 isOn: $vm.settings.unlimitedReinforcements)

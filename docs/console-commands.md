@@ -49,6 +49,8 @@ each new target is also written to the log.
 
 | Command | Does |
 | --- | --- |
+| `build_everything <settlement>` | Builds everything the settlement can have, at once and free of charge: it upgrades the walls, then every building level after level until its construction list is empty. Money and population are the same afterwards. City/castle conversions are left alone, and of buildings that exclude each other (temples) the first one is built. |
+| `recruit_everything <settlement>` | Recruits one of every unit and agent the settlement can recruit, at once and free of charge, also when the pool is empty at the moment. |
 | `build_all <settlement>` | Completes every building queued in that settlement, all slots at once. |
 | `recruit_all <settlement>` | Completes every unit queued for recruitment there. |
 | `finish_queues <settlement>` | Both of the above. |
@@ -57,6 +59,10 @@ each new target is also written to the log.
 | `add_population <settlement> <amount>` | Adds or removes any amount of population (minimum 400). Vanilla caps this at 4,000. |
 | `max_population [faction]` | Raises every settlement of a faction to at least 50,000 people. |
 | `refill_pools [faction]` | Refills every recruitment pool of a faction to 99 (alias `remove_unit_caps`). |
+
+The five queue commands above finish everything that can be finished in one go, however many turns it
+needs. A building that cannot be finished does not hold up the ones queued behind it. What is left stays
+queued, and the answer says why (not enough money, no free recruitment slot, or requirements not met).
 
 ## Armies
 
@@ -111,6 +117,8 @@ campaign refuse during a battle and in restricted hotseat games.
 | `show_counter <name>` | Shows a script counter (`set_counter`/`inc_counter`). |
 | `show_counters` | Lists every script counter with its value. |
 | `give_settlement <faction> <settlement>` | Gives the settlement to any faction (`player` = you), the same transfer as vanilla `capture_settlement`; not a diplomatic transgression. |
+| `set_heir <character>` | Makes a grown man of a faction its heir, also when he is not in the family tree. Mods can use it in a campaign script: `console_command set_heir <name or label>`. |
+| `enter_settlement <settlement> <character> [counter=<name>]` | Puts a general and his army into a settlement of his own faction, from anywhere on the map. When an army is inside already, he joins it. Refused, with nothing changed, when there is no room, during a siege, or when he is not standing on the open map with his army. With `counter=`, a script can test the result: the event counter becomes 1 when he is inside and 0 when he is not. |
 | `kill_army <character>` | Destroys the army led by that character, the character included. A character without an army is killed alone. |
 | `replen_soldiers <character \| settlement> <percent>` | Refills each unit of the character's army or the settlement's garrison by `percent` (1–100) of its full size. Generals' bodyguards are skipped. |
 | `add_soldiers <character \| settlement> <count>` | Adds up to `count` soldiers to each unit, never above full size. |

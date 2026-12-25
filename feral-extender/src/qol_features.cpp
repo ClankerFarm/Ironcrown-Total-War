@@ -153,6 +153,7 @@ void InitFromEnv() {
   g_cfg.no_camera_tilt = EnvFlag("MFMTW_NO_CAMERA_TILT");
   g_cfg.hide_battle_hud = EnvFlag("MFMTW_HIDE_BATTLE_HUD");
   g_cfg.battle_ai_control = EnvFlag("MFMTW_BATTLE_AI_CONTROL");
+  g_cfg.ai_always_attacks = EnvFlag("MFMTW_AI_ALWAYS_ATTACKS");
   g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
   g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
@@ -260,7 +261,7 @@ void InitFromEnv() {
                g_cfg.improved_campaign_ai ? "on" : "off",
                g_cfg.improved_battle_ai ? "on" : "off",
                g_cfg.easy_nightfight ? "on" : "off");
-  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s no_heavy_fog=%s kill_counts=%s no_cam_tilt=%s unlock_factions=%s free_look=%s\n",
+  std::fprintf(stderr, "qol: campaign_rotate=%s universal_armour=%s pop_disband=%s no_cutscenes=%s always_deploy=%s tac_zoom=%s free_cam=%s hide_hud=%s ai_ctrl=%s skip_intro=%s unlimited_men=%s no_adoption=%s no_heavy_fog=%s kill_counts=%s no_cam_tilt=%s unlock_factions=%s free_look=%s ai_always_attacks=%s\n",
                g_cfg.campaign_rotate_camera ? "on" : "off",
                g_cfg.universal_armour ? "on" : "off",
                g_cfg.pop_on_disband ? "on" : "off",
@@ -277,7 +278,8 @@ void InitFromEnv() {
                g_cfg.unit_kill_counts ? "on" : "off",
                g_cfg.no_camera_tilt ? "on" : "off",
                g_cfg.unlock_all_factions ? "on" : "off",
-               g_cfg.free_look ? "on" : "off");
+               g_cfg.free_look ? "on" : "off",
+               g_cfg.ai_always_attacks ? "on" : "off");
   std::fprintf(stderr, "qol: battle_speed_12x=%s clear_markers=%s run_by_default=%s drag_rotate_key=%s compat_mode=%s extended_limits=%s ext_regions=%s ext_factions=%s fix_pike=%s fix_2h=%s fix_gun=%s\n",
                g_cfg.battle_speed_12x ? "on" : "off",
                g_cfg.clear_formation_markers ? "on" : "off",
@@ -814,6 +816,10 @@ ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline) {
     return parse_settlement(K::FinishBuildings, "err: usage: build_all <settlement>");
   if (cmd == "recruit_all" || cmd == "finish_recruitment" || cmd == "finish_rq")
     return parse_settlement(K::FinishRecruitment, "err: usage: recruit_all <settlement>");
+  if (cmd == "build_everything")
+    return parse_settlement(K::BuildEverything, "err: usage: build_everything <settlement>");
+  if (cmd == "recruit_everything")
+    return parse_settlement(K::RecruitEverything, "err: usage: recruit_everything <settlement>");
   if (cmd == "finish_queues")
     return parse_settlement(K::FinishQueues, "err: usage: finish_queues <settlement>");
   if (cmd == "annex") {
@@ -876,6 +882,7 @@ const std::vector<std::string>& ExtraHelpLines() {
       "-- Ironcrown Feral: expanded console --",
       "Treasury: add_money [faction] <amt> | set_money [faction] <amt> (no 40k cap)",
       "Settlements: build_all <sett> | recruit_all <sett> | finish_queues <sett>",
+      "Testing: build_everything <sett> | recruit_everything <sett> (free, all it can have)",
       "Realm-wide: finish_all_buildings [faction] | finish_all_recruitment [faction]",
       "People: add_population <sett> <amt> | max_population [faction] | refill_pools [faction]",
       "Movement: refill_mp [faction] | unlimited_movement [on|off] | movement_status",
@@ -1370,6 +1377,28 @@ void TiltCampaignView(float* eye_y, float* eye_z, float look_z, float fov_y, flo
   *eye_z = look_z - reach * std::cos(elevation);
 }
 
+uint32_t AlwaysAttackSituation(uint32_t situation, uint32_t battle_type, bool deployed,
+                               bool human_side) {
+  if (human_side || !deployed) return situation;
+  if (battle_type == kBattleTypeSiege || battle_type == kBattleTypeSally) return situation;
+  switch (situation) {
+    case kSituationWithdraw:
+    case kSituationAmbush:
+    case kSituationDefend:
+    case kSituationDefendLine:
+      return kSituationAttack;
+    default:
+      return situation;
+  }
+}
+
+uint32_t HandedOverPlan(uint32_t plan, uint32_t battle_type, bool defender) {
+  if (plan != kPlanWithdraw && plan != kPlanHide && plan != kPlanScout) return plan;
+  if (battle_type == kBattleTypeSiege) return defender ? kPlanDefendSettlement : kPlanAttackSettlement;
+  if (defender) return kPlanDefend;
+  return battle_type == kBattleTypeSally ? kPlanSallyOut : kPlanAttack;
+}
+
 bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],
                                    float out_aim[3]) {
   if (!base_target || !cursor_xyz || !out_aim) return false;
@@ -1405,6 +1434,76 @@ bool IsHeavyFogWeatherName(const char* name) {
 
 bool IsBlockedShortcutAction(const char* action) {
   return action && std::strcmp(action, "toggle_sound") == 0;
+}
+
+ScrollPreserveTracker::Decision ScrollPreserveTracker::BeginPopulate(const void* frame,
+                                                                     const void* entity,
+                                                                     int32_t mode,
+                                                                     uint32_t card_count_before,
+                                                                     int32_t current_row) {
+  Decision out{};
+  out.saved_row = current_row > 0 ? current_row : 0;
+  if (!frame || !entity) {
+    Invalidate(frame);
+    return out;
+  }
+
+  Entry* slot = nullptr;
+  for (Entry& e : entries_) {
+    if (e.frame == frame) {
+      slot = &e;
+      break;
+    }
+  }
+  if (!slot) {
+    for (Entry& e : entries_) {
+      if (!e.frame || !e.valid) {
+        slot = &e;
+        break;
+      }
+    }
+  }
+  if (!slot) {
+    slot = &entries_[next_evict_ % kMaxFrames];
+    ++next_evict_;
+  }
+
+  if (slot->frame == frame && slot->valid && slot->entity == entity && slot->mode == mode &&
+      card_count_before > 0u) {
+    out.preserve = true;
+  }
+  slot->frame = frame;
+  slot->entity = entity;
+  slot->mode = mode;
+  slot->valid = true;
+  return out;
+}
+
+int32_t ScrollPreserveTracker::TargetRowAfterPopulate(const Decision& decision, bool slider_visible,
+                                                      int32_t slider_max, bool zeroed_before_orig) {
+  if (!slider_visible || slider_max <= 0) return -1;
+  if (decision.preserve && decision.saved_row > 0) {
+    return std::clamp(decision.saved_row, 0, slider_max);
+  }
+  if (zeroed_before_orig && decision.saved_row > 0) {
+    return 0;
+  }
+  return -1;
+}
+
+void ScrollPreserveTracker::Invalidate(const void* frame) {
+  if (!frame) return;
+  for (Entry& e : entries_) {
+    if (e.frame == frame) {
+      e.valid = false;
+      e.entity = nullptr;
+    }
+  }
+}
+
+void ScrollPreserveTracker::Reset() {
+  for (Entry& e : entries_) e = Entry{};
+  next_evict_ = 0;
 }
 
 }  // namespace mfmtw::qol

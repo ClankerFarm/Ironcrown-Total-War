@@ -31,10 +31,10 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 
 **M2EX Mode** is an optional master toggle (off by default) that brings a broad suite of engine enhancements, balance fixes, and mod-compatibility extensions to Feral's native macOS game. It is **inspired by M2EX** and takes a similar approach to unlocking new possibilities and optimizations on macOS:
 
-- **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, and more).
+- **Expanded Engine Limits:** Supports large total-conversion mods that exceed stock limits (factions, regions, cultures, building chains, hidden resources, map figures, icon/effect atlases, and more).
 - **Combat & AI Improvements:** Optional runtime fixes and improved campaign/battle AI data overrides applied cleanly without editing mod files (while preserving custom mod formations and faction AI profiles).
-- **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, base-game unlock all factions, and expanded mod configuration support.
-- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown applies only the picture size fix and engine crash guards. Turn off **Keep picture at full size** as well to launch the unmodified game with no runtime extension loaded.
+- **Extended Campaign & Battle Controls:** Includes 12× battle speed, formation drag & rotate, extended camera zoom, 360° campaign camera, preserved scroll position in settlement panels, custom general campaign voices ([docs/character-voices.md](docs/character-voices.md)), base-game unlock all factions, and expanded mod configuration support.
+- **Clean Opt-In Design:** When **M2EX Mode** and all **Features** toggles are off, Ironcrown applies only the picture size fix and engine crash guards.
 
 ## Features
 
@@ -59,6 +59,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
 - **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly. Over a spot where a unit does not fit, the formation slides to the nearest one that does.
 - **Battle AI Control (`⌘ Command` + `U`):** Optional toggle that hands your whole army to the battle AI so you can watch, and takes it back.
+- **AI Always Attacks in Open Battles:** Optional toggle. Enemy armies come at you instead of holding their ground, hiding or withdrawing, even when you started the battle. Armies in cities, castles and forts still defend.
 - **Mute (`⌥ Option` + `M`):** Turns the game's sound off and on when Ironcrown's runtime features are active.
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
 - **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
@@ -73,7 +74,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 
 ### Display, Performance & Diagnostics
 - **Display Mode, Frame Rate Limit & Overlays:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable optional on-screen FPS counter and session timer overlays.
-- **Keep Picture at Full Size:** Stops Feral's engine from shrinking the game picture inside its window. On by default in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
+- **Full-Size Picture:** Stops Feral's engine from shrinking the game picture inside its window. Always on, in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
 - **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
 - **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).

@@ -49,6 +49,7 @@ uint64_t ConsumeBattleAllianceMask64();
 HookStats InstallCasOverflowFixHooks();
 HookStats InstallUiTexturePageCapHooks();
 HookStats InstallTextureRegistryCapHooks();
+HookStats InstallEffectAtlasHooks();
 HookStats InstallLimitExtenderHooks();
 HookStats InstallExtendedRegionsHooks();
 HookStats InstallExtendedFactionsHooks();
@@ -57,7 +58,8 @@ HookStats InstallBattleAllianceSafetyHooks();
 // Crash guards that do not depend on M2EX Mode or on a mod exceeding the stock caps.
 HookStats InstallEngineSafetyHooks();       // hooks_engine_safety.cpp
 HookStats InstallSoundWatchHooks();         // hooks_sound_watch.cpp: mute log, Alt+S block
-HookStats InstallCrossModLimitGuards();     // hooks_limits.cpp: atlas vector, siege engine lookup
+HookStats InstallCrossModLimitGuards();     // hooks_limits.cpp: construction queue, atlas vector, siege engine lookup
+uint32_t RemovedQueueItemCount();           // hooks_limits.cpp: unbuildable queued buildings taken out so far
 HookStats InstallTeardownGuardHook();       // hooks_garrison.cpp
 HookStats InstallMovieInputHooks();
 HookStats InstallInputBattleHooks();
@@ -68,6 +70,7 @@ HookStats InstallCampaignUiHooks();
 HookStats InstallGarrisonHooks();
 HookStats InstallCombatFixHooks();
 HookStats InstallBattleTerrainGuardHooks();
+HookStats InstallCharacterVoiceHooks();  // hooks_character_voice.cpp (M2EX Mode)
 HookStats InstallM2exEngineHooks();
 void OnM2exCampaignTurnStart(void* faction);
 bool TryHandleM2exConsoleCommand(const std::string& cmdline, std::string* out_message);
