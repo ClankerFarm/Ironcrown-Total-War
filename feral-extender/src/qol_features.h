@@ -39,7 +39,7 @@ struct Config {
   bool pop_on_disband = false;
   bool no_event_cutscenes = false;
   bool always_allow_deployment = false;  // MFMTW_ALWAYS_ALLOW_DEPLOYMENT: always allow pre-battle deployment phase
-  bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: Z key in-place FOV zoom in battle
+  bool tactical_zoom = false;            // MFMTW_TACTICAL_ZOOM: N key in-place optical zoom in battle
   bool free_battle_camera = false;       // MFMTW_FREE_BATTLE_CAMERA: disable wall/gate/building camera collision
   bool free_look = false;                // MFMTW_FREE_LOOK: hold the middle mouse button to turn and tilt the camera
   bool hide_battle_hud = false;          // MFMTW_HIDE_BATTLE_HUD: K key toggles battle HUD visibility
@@ -61,8 +61,10 @@ struct Config {
   bool extended_factions = false;// MFMTW_EXTENDED_FACTIONS: Phase 5B >31 factions (64)
   bool fix_pikemen = false;    // MFMTW_FIX_PIKEMEN=0 disables pikemen secondary/rank fix (under M2EX Mode)
   bool fix_two_handers = false; // MFMTW_FIX_TWO_HANDERS=0 disables two-handed melee fix (under M2EX Mode)
-  bool fix_gunpowder = false;  // MFMTW_FIX_GUNPOWDER=0 disables fire-by-rank/aim fix (under M2EX Mode)
-  bool viewport_fix = true;    // MFMTW_VIEWPORT_FIX=0 leaves Feral's presentation viewport alone
+  bool fix_gunpowder = false;     // MFMTW_FIX_GUNPOWDER=0 disables fire-by-rank/aim fix (under M2EX Mode)
+  bool enhanced_graphics = false; // MFMTW_ENHANCED_GRAPHICS: master toggle for non-AI graphics upgrades
+  bool blood_pools = false;       // MFMTW_BLOOD_POOLS: native Metal deferred battlefield blood pools
+  bool viewport_fix = true;       // MFMTW_VIEWPORT_FIX=0 leaves Feral's presentation viewport alone
   bool viewport_only = false;  // MFMTW_VIEWPORT_ONLY: install the viewport fix and nothing else
   bool windowed = false;       // MFMTW_WINDOWED: free mouse cursor outside game window
 };
@@ -468,6 +470,13 @@ PanelSpot PlacePanelAtPointer(float pointer_x, float pointer_y, float panel_w, f
 inline constexpr float kFreeLookMinPitch = -1.40f;  // about 80 degrees down
 inline constexpr float kFreeLookMaxPitch = 0.44f;   // about 25 degrees up
 
+// How much closer the battle camera's near cut-off (1 m in the engine, made for a camera that stays
+// 3 m up) has to be so the ground in view is not cut away, which shows as black. 1 at normal heights;
+// goes down in halves, so it does not change a little every frame, to kBattleNearScaleMin.
+inline constexpr float kBattleNearScaleMin = 1.0f / 32.0f;
+float BattleNearScale(const float eye[3], const float look[3], float vertical_fov, float aspect,
+                      float ground_y);
+
 float WrapAngle(float rad);  // to [-pi, pi]
 float ViewPitch(const float eye[3], const float look[3]);
 
@@ -497,6 +506,10 @@ void TiltCampaignView(float* eye_y, float* eye_z, float look_z, float fov_y, flo
 
 // Tactical Zoom (`N`): validate and clamp a cursor ground point relative to the current RTS
 // camera target so off-map or extreme horizon raycasts never fling the camera away.
+// Pure optical FOV target for modern Total War-style N tactical zoom (~2x magnification,
+// clamped cleanly to [0.35, 0.55] rad; falls back to M2TW's 45-degree default FOV if invalid).
+float ComputeTacticalZoomTargetFov(float base_fov);
+
 bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],
                                    float out_aim[3]);
 

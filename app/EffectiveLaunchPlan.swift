@@ -84,6 +84,8 @@ struct EffectiveLaunchInput: Equatable {
     var showFpsOverlay: Bool
     var showSessionTimer: Bool
     var fpsLimit: FpsLimitOption
+    var enhancedGraphics: Bool
+    var bloodPools: Bool
     var modCompatibility: ModCompatibilityReport?
 
     init(
@@ -125,6 +127,8 @@ struct EffectiveLaunchInput: Equatable {
         showFpsOverlay: Bool = false,
         showSessionTimer: Bool = false,
         fpsLimit: FpsLimitOption = .off,
+        enhancedGraphics: Bool = false,
+        bloodPools: Bool = false,
         modCompatibility: ModCompatibilityReport? = nil
     ) {
         self.launchMode = launchMode
@@ -165,6 +169,8 @@ struct EffectiveLaunchInput: Equatable {
         self.showFpsOverlay = showFpsOverlay
         self.showSessionTimer = showSessionTimer
         self.fpsLimit = fpsLimit
+        self.enhancedGraphics = enhancedGraphics
+        self.bloodPools = bloodPools
         self.modCompatibility = modCompatibility
     }
 }
@@ -321,6 +327,8 @@ struct EffectiveLaunchPlan: Equatable {
             env["MFMTW_FPS_OVERLAY"] = input.showFpsOverlay ? "1" : "0"
             env["MFMTW_SESSION_TIMER"] = input.showSessionTimer ? "1" : "0"
             env["MFMTW_FPS_LIMIT"] = String(input.fpsLimit.rawValue)
+            env["MFMTW_ENHANCED_GRAPHICS"] = input.enhancedGraphics ? "1" : "0"
+            env["MFMTW_BLOOD_POOLS"] = input.bloodPools ? "1" : "0"
 
             env["MFMTW_VIEWPORT_FIX"] = "1"
             env["MFMTW_WINDOWED"] = (input.overrideDisplayFullscreen ?? savedFullscreen) == false ? "1" : "0"
@@ -331,6 +339,8 @@ struct EffectiveLaunchPlan: Equatable {
             }
         } else {
             env["MFMTW_VIEWPORT_ONLY"] = "1"
+            env["MFMTW_ENHANCED_GRAPHICS"] = input.enhancedGraphics ? "1" : "0"
+            env["MFMTW_BLOOD_POOLS"] = input.bloodPools ? "1" : "0"
         }
 
         var warnings: [String] = []

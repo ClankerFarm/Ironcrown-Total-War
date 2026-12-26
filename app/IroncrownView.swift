@@ -356,9 +356,37 @@ struct IroncrownView: View {
                             .foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    settingsSwitchRow("Skip startup intro movies", isOn: $vm.settings.skipIntroMovies)
+                    settingsSwitchRow("Skip opening videos", "Skips the logos and intro film before the main menu.",
+                                      isOn: $vm.settings.skipIntroMovies)
                         .help("Starts faster and avoids movie playback problems on macOS.")
+                    settingsSwitchRow("Skip the Feral launcher", "Starts the game directly, without the original launcher window.",
+                                      isOn: $vm.settings.skipFeralLauncher)
                     settingsSwitchRow("Show frame rate", isOn: $vm.settings.showFpsOverlay)
+                    HStack(alignment: .center, spacing: 12) {
+                        Text("Frame rate limit")
+                            .font(.body)
+                        Spacer(minLength: 12)
+                        selectionMenu("Frame rate limit", selection: $vm.settings.fpsLimit,
+                                      options: [FpsLimitOption.off, .fps120, .fps60, .fps30],
+                                      value: \.self, label: \.label)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .frame(maxWidth: 160, alignment: .trailing)
+                        .help("Limit the frame rate to reduce power use and heat.")
+                    }
+                }
+
+                settingsGroup("Graphics") {
+                    settingsSwitchRow(
+                        "Enhanced graphics",
+                        "Sharper shadows and textures, richer light and contrast, and detailed units at longer distances.",
+                        isOn: $vm.settings.enhancedGraphics
+                    )
+                    settingsSwitchRow(
+                        "Battlefield blood pools",
+                        "Leaves blood on the ground where men and horses fall.",
+                        isOn: $vm.settings.bloodPools
+                    )
                 }
             }
             .padding(.horizontal, 6)
@@ -508,7 +536,7 @@ struct IroncrownView: View {
                                 "Gives you a pre-battle deployment phase to arrange formations, even when ambushed or surprise-attacked.",
                                 isOn: $vm.settings.alwaysAllowDeployment)
                         feature("Tactical zoom (N key)",
-                                "Press N in battle to zoom in toward your cursor and hide the HUD. Press N again or move the camera to return to normal.",
+                                "Press N in battle for a smooth in-place optical zoom (like later Total War games) without moving your camera or hiding the HUD. Press N again or Escape to zoom back out.",
                                 isOn: $vm.settings.tacticalZoom)
                         feature("Hide battle HUD (K key)",
                                 "Press K in battle to hide or show the entire battle interface.",
@@ -616,21 +644,6 @@ struct IroncrownView: View {
                     .help("Command-drag moves a formation. Hold this key and drag to turn it; use the other key to multi-select units.")
                     .disabled(!vm.settings.m2exMode)
                     .opacity(vm.settings.m2exMode ? 1.0 : 0.55)
-                    Divider().opacity(0.55)
-                    HStack(alignment: .center, spacing: 12) {
-                        Text("Frame rate limit")
-                            .font(.body)
-                        Spacer(minLength: 12)
-                        selectionMenu("Frame rate limit", selection: $vm.settings.fpsLimit,
-                                      options: [FpsLimitOption.off, .fps120, .fps60, .fps30],
-                                      value: \.self, label: \.label)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .frame(maxWidth: 160, alignment: .trailing)
-                        .help("Limit the frame rate to reduce power use and heat.")
-                    }
-                    Divider().opacity(0.55)
-                    settingsSwitchRow("Skip the game’s startup options", isOn: $vm.settings.skipFeralLauncher)
                 }
                 settingsGroup("Troubleshooting") {
                     settingsSwitchRow(

@@ -1771,6 +1771,10 @@ int main(int argc, char** argv) {
       all.installed += more.installed;
       all.failed += more.failed;
     }
+    // The campaign constructor appends to this list. The game's startup function 0x1003b83f0 gives
+    // it 8 places, but MapGame does not run startup functions, and a capacity of 0 never grows.
+    *GamePtr<void*>(0x1038d6f28ULL) = new uint64_t[8]();
+    *GamePtr<uint64_t>(0x1038d6f30ULL) = 8;  // capacity 8, size 0
     OnGameMainEnterFactions();
     Check(all.failed == 0 && IsExtendedFactionsActive(), "64-faction layout installed");
     return TestManyFactions();

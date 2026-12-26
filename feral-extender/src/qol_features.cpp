@@ -156,6 +156,8 @@ void InitFromEnv() {
   g_cfg.ai_always_attacks = EnvFlag("MFMTW_AI_ALWAYS_ATTACKS");
   g_cfg.skip_intro_movies = EnvFlag("MFMTW_SKIP_INTRO_MOVIES");
   g_cfg.unlimited_men = EnvFlag("MFMTW_UNLIMITED_MEN");
+  g_cfg.enhanced_graphics = EnvFlag("MFMTW_ENHANCED_GRAPHICS");
+  g_cfg.blood_pools = EnvFlag("MFMTW_BLOOD_POOLS");
   g_cfg.garrisons = EnvFlag("MFMTW_GARRISONS");
   {
     const char* scope = std::getenv("MFMTW_GARRISON_SCOPE");
@@ -292,6 +294,9 @@ void InitFromEnv() {
                g_cfg.fix_pikemen ? "on" : "off",
                g_cfg.fix_two_handers ? "on" : "off",
                g_cfg.fix_gunpowder ? "on" : "off");
+  std::fprintf(stderr, "qol: enhanced_graphics=%s blood_pools=%s\n",
+               g_cfg.enhanced_graphics ? "on" : "off",
+               g_cfg.blood_pools ? "on" : "off");
 }
 
 const Config& GetConfig() { return g_cfg; }
@@ -1269,6 +1274,32 @@ float WrapAngle(float rad) {
   return std::remainder(rad, 2.0f * kPi);
 }
 
+float BattleNearScale(const float eye[3], const float look[3], float vertical_fov, float aspect,
+                      float ground_y) {
+  if (!eye || !look || !std::isfinite(vertical_fov) || !std::isfinite(aspect) ||
+      !std::isfinite(ground_y) || vertical_fov <= 0.05f || vertical_fov >= 3.0f) {
+    return 1.0f;
+  }
+  const float dx = look[0] - eye[0];
+  const float dy = look[1] - eye[1];
+  const float dz = look[2] - eye[2];
+  const float length = std::sqrt(dx * dx + dy * dy + dz * dz);
+  const float height = eye[1] - ground_y;
+  if (!std::isfinite(length) || length < 1e-4f || !std::isfinite(height)) return 1.0f;
+  const float down = -dy / length;
+  const float level = std::sqrt(std::max(0.0f, 1.0f - down * down));
+  const float half_y = std::tan(vertical_fov * 0.5f);
+  const float half_x = half_y * std::clamp(aspect, 1.0f, 4.0f);
+  // Depth of flat ground at the bottom edge of the view is height / (down + half_y * level). The
+  // last term allows for ground that rises toward the camera at about 20 degrees.
+  const float steepest = down + half_y * level + 0.35f * std::hypot(half_x, 1.0f);
+  if (steepest <= 0.05f) return 1.0f;  // Looking up: no ground close by.
+  const float wanted = 0.8f * height / steepest;
+  float scale = 1.0f;
+  while (scale > wanted && scale > kBattleNearScaleMin) scale *= 0.5f;
+  return scale;
+}
+
 float ViewPitch(const float eye[3], const float look[3]) {
   return std::atan2(look[1] - eye[1], std::hypot(look[0] - eye[0], look[2] - eye[2]));
 }
@@ -1397,6 +1428,17 @@ uint32_t HandedOverPlan(uint32_t plan, uint32_t battle_type, bool defender) {
   if (battle_type == kBattleTypeSiege) return defender ? kPlanDefendSettlement : kPlanAttackSettlement;
   if (defender) return kPlanDefend;
   return battle_type == kBattleTypeSally ? kPlanSallyOut : kPlanAttack;
+}
+
+float ComputeTacticalZoomTargetFov(float base_fov) {
+  constexpr float kDefaultFov = 0.7853982f;  // 45 degrees (M2TW battle default)
+  if (!std::isfinite(base_fov) || base_fov < 0.40f || base_fov > 1.80f) {
+    base_fov = kDefaultFov;
+  }
+  float target = base_fov * 0.50f;  // ~2x optical magnification, matching modern Total War
+  if (target < 0.35f) target = 0.35f;
+  if (target > 0.55f) target = 0.55f;
+  return target;
 }
 
 bool ClampTacticalZoomCursorTarget(const float base_target[3], const float cursor_xyz[3],

@@ -23,6 +23,7 @@ struct M2exModeTests {
         testExtraToggleRoundTrip()
         try testStaleVFSOverrideCleanup()
         testRestoredFeatures()
+        testSkipStartupOptionsTurnedOnOnce()
         testSavedWindowMode()
         testViewportFixInEveryMode()
         try testViewportFixReport()
@@ -34,13 +35,16 @@ struct M2exModeTests {
 
     private static func testFreshDefaults() {
         let s = LauncherSettings()
-        expect(s.settingsSchemaVersion == 2, "fresh schema version must be 2")
+        expect(s.settingsSchemaVersion == 3, "fresh schema version must be 3")
+        expect(s.skipFeralLauncher, "fresh skipFeralLauncher must default to true")
         expect(s.m2exMode == false, "fresh m2exMode must default to false")
         expect(s.displayMode == .feralDefault, "fresh displayMode must default to .feralDefault")
         expect(s.skipIntroMovies == false, "fresh skipIntroMovies must default to false")
         expect(s.unitHealthBars == false, "fresh unitHealthBars must default to false")
         expect(s.noHeavyFog == false, "fresh noHeavyFog must default to false")
         expect(s.unitKillCounts == false, "fresh unitKillCounts must default to false")
+        expect(s.enhancedGraphics == false, "fresh enhancedGraphics must default to false")
+        expect(s.bloodPools == false, "fresh bloodPools must default to false")
         expect(s.showFpsOverlay == false, "fresh showFpsOverlay must default to false")
         expect(s.fpsLimit == .off, "fresh fpsLimit must default to .off")
         expect(s.hasSeenFeralMigrationNotice == false, "fresh hasSeenFeralMigrationNotice must default to false")
@@ -60,7 +64,26 @@ struct M2exModeTests {
         let plan = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(plan.isStockBaseGame, "fresh settings must resolve to stock base game")
         expect(!plan.needsExtender, "fresh stock base game must not need extender")
-        expect(plan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "fresh stock base game must request the viewport fix and nothing else")
+        expect(plan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1", "MFMTW_ENHANCED_GRAPHICS": "0", "MFMTW_BLOOD_POOLS": "0"],
+               "fresh stock base game must request the viewport fix with enhanced graphics and blood pools off")
+        var gfxOnSettings = s
+        gfxOnSettings.enhancedGraphics = true
+        gfxOnSettings.bloodPools = true
+        let gfxOnPlan = EffectiveLaunchPlan.resolve(gfxOnSettings.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
+        expect(gfxOnPlan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1", "MFMTW_ENHANCED_GRAPHICS": "1", "MFMTW_BLOOD_POOLS": "1"],
+               "turning enhancedGraphics and bloodPools on must emit =1")
+        if let encodedOn = try? JSONEncoder().encode(gfxOnSettings),
+           let decodedOn = try? JSONDecoder().decode(LauncherSettings.self, from: encodedOn) {
+            expect(decodedOn.enhancedGraphics == true, "enhancedGraphics=true must round-trip")
+            expect(decodedOn.bloodPools == true, "bloodPools=true must round-trip")
+        } else {
+            fail("enhancedGraphics/bloodPools=true JSON coding failed")
+        }
+        if let older = try? JSONDecoder().decode(LauncherSettings.self, from: Data(#"{"settingsSchemaVersion": 3}"#.utf8)) {
+            expect(!older.enhancedGraphics && !older.bloodPools, "settings saved before these options existed must get them off")
+        } else {
+            fail("settings without graphics options must decode")
+        }
         expect(!plan.shouldStageAIOverrides, "fresh stock base game must not stage AI overrides")
         expect(!plan.shouldApplyFeralPreferences, "fresh stock base game must not mutate Feral Preferences Data")
         expect(plan.shouldClearStaleVFSOverride, "fresh stock base game must clear stale Ironcrown VFS override")
@@ -71,7 +94,7 @@ struct M2exModeTests {
         var s = LauncherSettings()
         let p1 = EffectiveLaunchPlan.resolve(s.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
         expect(p1.resolvedMode == .stockBaseGame, "state 1 must be stockBaseGame")
-        expect(!p1.needsExtender && p1.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "state 1 must load the library in viewport-only mode")
+        expect(!p1.needsExtender && p1.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1", "MFMTW_ENHANCED_GRAPHICS": "0", "MFMTW_BLOOD_POOLS": "0"], "state 1 must load the library in viewport-only mode with enhanced graphics and blood pools off")
 
         // 2. M2EX off + Extras on
         s.autoGarrisons = true
@@ -206,7 +229,7 @@ struct M2exModeTests {
         }
         """.data(using: .utf8)!
         let decoded = try! JSONDecoder().decode(LauncherSettings.self, from: legacyJSON)
-        expect(decoded.settingsSchemaVersion == 2, "migration must bump schema to 2")
+        expect(decoded.settingsSchemaVersion == 3, "migration must bump schema to 3")
         expect(decoded.m2exMode == false, "migration must never infer m2exMode consent from enableExtender")
         expect(decoded.autoGarrisons == true && decoded.garrisonScope == .all, "unique extra must be preserved")
         expect(decoded.replenishEnabled == true && decoded.replenish == .fast, "replenish rate must be preserved")
@@ -326,6 +349,20 @@ struct M2exModeTests {
         }
     }
 
+    private static func testSkipStartupOptionsTurnedOnOnce() {
+        for json in [#"{"skipFeralLauncher": false}"#,
+                     #"{"settingsSchemaVersion": 2, "skipFeralLauncher": false}"#,
+                     #"{"settingsSchemaVersion": 2}"#] {
+            let upgraded = try! JSONDecoder().decode(LauncherSettings.self, from: Data(json.utf8))
+            expect(upgraded.skipFeralLauncher, "older settings must get skipFeralLauncher turned on: \(json)")
+        }
+        // Turned off after the upgrade: the choice must survive a restart.
+        var s = LauncherSettings()
+        s.skipFeralLauncher = false
+        let reloaded = try! JSONDecoder().decode(LauncherSettings.self, from: try! JSONEncoder().encode(s))
+        expect(!reloaded.skipFeralLauncher, "turning skipFeralLauncher off after the upgrade must be kept")
+    }
+
     private static func testSavedWindowMode() {
         for mode in DisplayModeOption.allCases {
             for saved in [nil, false, true] as [Bool?] {
@@ -349,7 +386,7 @@ struct M2exModeTests {
         let saved = try! JSONDecoder().decode(
             LauncherSettings.self, from: Data(#"{"settingsSchemaVersion": 2, "viewportFix": false}"#.utf8))
         let savedPlan = EffectiveLaunchPlan.resolve(saved.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
-        expect(savedPlan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "a saved off must not disable the viewport fix")
+        expect(savedPlan.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1", "MFMTW_ENHANCED_GRAPHICS": "0", "MFMTW_BLOOD_POOLS": "0"], "a saved off must not disable the viewport fix")
         var savedFull = saved
         savedFull.m2exMode = true
         let savedFullPlan = EffectiveLaunchPlan.resolve(savedFull.makeLaunchInput(hasActiveMod: false, modCompatibility: nil))
@@ -372,7 +409,7 @@ struct M2exModeTests {
                             expect(on.extenderEnvironment["MFMTW_VIEWPORT_FIX"] == "1", "full extender must apply the fix: \(label)")
                             expect(on.extenderEnvironment["MFMTW_VIEWPORT_ONLY"] == nil, "full extender must not be viewport-only: \(label)")
                         } else {
-                            expect(on.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1"], "must be viewport-only: \(label)")
+                            expect(on.extenderEnvironment == ["MFMTW_VIEWPORT_ONLY": "1", "MFMTW_ENHANCED_GRAPHICS": "0", "MFMTW_BLOOD_POOLS": "0"], "must be viewport-only: \(label)")
                         }
                     }
                 }

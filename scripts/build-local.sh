@@ -56,11 +56,16 @@ clang++ -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c 
   -I "$REPO_ROOT/feral-extender/src" \
   "$REPO_ROOT/feral-extender/src/fps_overlay.mm" \
   -o "$STAGING/fps_overlay.o"
+clang++ -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I "$REPO_ROOT/feral-extender/src" \
+  "$REPO_ROOT/feral-extender/src/graphics_metal.mm" \
+  -o "$STAGING/graphics_metal.o"
 clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   -I "$REPO_ROOT/feral-extender/src" \
   "$STAGING/input_cocoa.o" \
   "$STAGING/window_cocoa.o" \
   "$STAGING/fps_overlay.o" \
+  "$STAGING/graphics_metal.o" \
   "$REPO_ROOT/feral-extender/src/feral_extender_entry.cpp" \
   "$REPO_ROOT/feral-extender/src/hook_engine.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_input_battle.cpp" \
@@ -73,6 +78,9 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/hooks_combat_fixes.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_character_voice.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_battle_terrain.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_graphics.cpp" \
+  "$REPO_ROOT/feral-extender/src/blood_pools.cpp" \
+  "$REPO_ROOT/feral-extender/src/hooks_blood_pools.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_cas_fix.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_engine_safety.cpp" \
   "$REPO_ROOT/feral-extender/src/hooks_sound_watch.cpp" \
@@ -88,7 +96,7 @@ clang++ -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   "$REPO_ROOT/feral-extender/src/feralex_config.cpp" \
   "$REPO_ROOT/feral-extender/src/qol_features.cpp" \
   "$REPO_ROOT/feral-extender/src/garrison.cpp" \
-  -framework AppKit -framework Foundation \
+  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore \
   -install_name @loader_path/libironcrown_feral.dylib \
   -o "$STAGE_APP/Contents/Resources/extender/libironcrown_feral.dylib"
 chmod 755 "$STAGE_APP/Contents/Resources/extender/libironcrown_feral.dylib"

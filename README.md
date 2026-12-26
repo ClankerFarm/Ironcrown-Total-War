@@ -22,7 +22,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.4.6-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.5.0-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
@@ -66,7 +66,7 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Run by Default:** Right-click move orders make units run; hold `⌃ Control` to walk.
 - **Redraw Grouped Formations:** Right-drag with a grouped selection to draw a new line and change its width without ungrouping.
 - **Battle Speed up to 12×:** Step past 6× speed using Ultra Fast-Forward or `Page Up` / `Page Down`.
-- **Tactical Zoom (`N`)** (zooms toward your cursor), **Free Battle Camera**, and **Hide Battle HUD (`K`)** toggles.
+- **Tactical Zoom (`N`)** (smooth in-place optical zoom without moving your camera or hiding the HUD), **Free Battle Camera**, and **Hide Battle HUD (`K`)** toggles.
 - **Free Look (middle mouse button):** Optional toggle. Hold the middle button and move the mouse to turn and tilt the camera in battle and on the campaign map. The pointer is hidden until you let go, and the view stays where you leave it; double-click the button to return to the normal view.
 - **Fixed Battle Camera Angle:** Optional toggle that keeps the battle camera at the same tilt at every zoom level.
 - **Skip Heavy Fog in Battles** and **Unit Kill and Prisoner Counts** on battle unit cards.
@@ -74,10 +74,12 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Steady Destination Markers:** Hold `Space` to see where your units are going. Markers follow new orders while you hold it.
 - **Skip Battle Cutscenes** and **Remove Reinforcement Limit**.
 
-### Display, Performance & Diagnostics
-- **Display Mode, Frame Rate Limit & Overlays:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped), and enable optional on-screen FPS counter and session timer overlays.
+### Display, Graphics, Performance & Diagnostics
+- **Enhanced Graphics:** Optional Metal graphics upgrade under **Play → Graphics** (off by default) adding sharper 4096×4096 battle shadows, 16× anisotropic texture filtering, extended unit detail distances, richer lighting and contrast, filmic tone mapping, sharpening, and ambient occlusion.
+- **Battlefield Blood Pools:** Optional Metal 3D decal effect under **Play → Graphics** (off by default) that leaves blood pools on the battlefield where soldiers and horses fall, including accumulation in ditches and chokepoints.
+- **Display Mode, Frame Rate Limit & Overlays:** Choose Game Default, Fullscreen, or Windowed, cap FPS to 30 / 60 / 120 FPS (or leave uncapped) right from **Play → Display**, and enable optional on-screen FPS counter and session timer overlays.
 - **Full-Size Picture:** Stops Feral's engine from shrinking the game picture inside its window. Always on, in every window mode, for the base game and mods. The launcher warns you if the fix could not be applied on the last launch.
-- **Skip Intro Movies** & **Skip Feral Pre-Launcher** options.
+- **Skip opening videos** & **Skip the Feral launcher** options under **Play → Display** (**Skip the Feral launcher** is on by default so the game starts directly).
 - **Diagnostic Logging & Crash Reports:** Enable **Full Diagnostic Logging** in **Advanced** and inspect logs/crash reports directly from the launcher ([docs/diagnostics.md](docs/diagnostics.md)).
 - **In-App Updates:** Open the **Updates** tab to check for, download, and install new releases directly from GitHub Releases (with SHA-256 verification when provided).
 

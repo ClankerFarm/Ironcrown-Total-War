@@ -1497,6 +1497,13 @@ void TestBatch1Helpers() {
     assert(std::fabs(look[1] - 10.0f) < 0.01f);
   }
 
+  // Modern Total War-style N tactical zoom optical FOV calculation (~2x zoom, clamped [0.35, 0.55]).
+  assert(std::fabs(ComputeTacticalZoomTargetFov(0.7853982f) - 0.3926991f) < 0.001f);
+  assert(std::fabs(ComputeTacticalZoomTargetFov(0.50f) - 0.35f) < 0.001f);
+  assert(std::fabs(ComputeTacticalZoomTargetFov(1.40f) - 0.55f) < 0.001f);
+  assert(std::fabs(ComputeTacticalZoomTargetFov(0.0f) - 0.3926991f) < 0.001f);
+  assert(std::fabs(ComputeTacticalZoomTargetFov(9.0f) - 0.3926991f) < 0.001f);
+
   // Mouse-aimed Tactical Zoom target validation & clamp.
   const float base[3] = {100.0f, 10.0f, 100.0f};
   const float near_cur[3] = {140.0f, 12.0f, 130.0f};
@@ -1557,6 +1564,37 @@ void TestBatch1Helpers() {
 }
 
 bool Near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+void TestBattleNearScale() {
+  // At the engine's own heights nothing changes, whichever way the camera looks.
+  for (float height : {3.0f, 5.0f, 20.0f, 100.0f}) {
+    for (float pitch = kFreeLookMinPitch; pitch <= kFreeLookMaxPitch; pitch += 0.1f) {
+      const float eye[3] = {10.0f, 200.0f + height, -40.0f};
+      float look[3] = {10.0f, eye[1], -30.0f};
+      SetViewPitch(eye, look, pitch);
+      assert(BattleNearScale(eye, look, 1.309f, 2.05f, 200.0f) == 1.0f);
+    }
+  }
+  // Close to the ground, no visible ground may be nearer than the cut-off (1 m x scale).
+  for (float height = 0.1f; height < 3.0f; height += 0.05f) {
+    for (float pitch = -1.55f; pitch <= 0.3f; pitch += 0.05f) {
+      const float eye[3] = {0.0f, 50.0f + height, 0.0f};
+      float look[3] = {0.0f, eye[1], 10.0f};
+      SetViewPitch(eye, look, pitch);
+      const float scale = BattleNearScale(eye, look, 1.309f, 2.05f, 50.0f);
+      assert(scale >= kBattleNearScaleMin && scale <= 1.0f);
+      const float bottom = std::sin(-pitch) + std::tan(1.309f * 0.5f) * std::cos(pitch);
+      if (bottom > 0.0f) assert(scale < height / bottom);
+    }
+  }
+  // Straight down from 10 cm, on the ground, and nonsense input.
+  const float eye[3] = {0.0f, 50.1f, 0.0f};
+  const float down[3] = {0.0f, 40.0f, 0.0f};
+  assert(BattleNearScale(eye, down, 1.309f, 2.05f, 50.0f) < 0.08f);
+  assert(BattleNearScale(eye, down, 1.309f, 2.05f, 60.0f) == kBattleNearScaleMin);
+  assert(BattleNearScale(eye, eye, 1.309f, 2.05f, 50.0f) == 1.0f);
+  assert(BattleNearScale(eye, down, 1.309f, 2.05f, NAN) == 1.0f);
+}
 
 void TestFreeLookInput() {
   InputFilterState st;
@@ -1831,6 +1869,7 @@ void TestScrollPreserveTracker() {
 int main() {
   TestScrollPreserveTracker();
   TestPlacePanelAtPointer();
+  TestBattleNearScale();
   TestFreeLookInput();
   TestFreeLookBattleMath();
   TestFreeLookCampaignMath();

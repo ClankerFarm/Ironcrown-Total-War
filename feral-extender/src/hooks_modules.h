@@ -70,6 +70,16 @@ HookStats InstallCampaignUiHooks();
 HookStats InstallGarrisonHooks();
 HookStats InstallCombatFixHooks();
 HookStats InstallBattleTerrainGuardHooks();
+HookStats InstallGraphicsHooks();        // hooks_graphics.cpp (Tier 1 graphics toggles)
+HookStats InstallBloodPoolHooks();       // hooks_blood_pools.cpp (soldier death & 3D camera hooks)
+void ResetBloodPoolsForBattleExit();     // hooks_blood_pools.cpp (clear pools on battle exit)
+void InstallMetalGraphicsHooks();        // graphics_metal.mm (Metal shaders, post-FX & blood pools)
+// Game thread, when a battle frame's 2D UI starts: captures that frame's blood and camera for the
+// Metal encoder thread (graphics_metal.mm).
+void QueueBloodForFrame();
+// Factor for the battle camera's near cut-off this frame, 1 unless it is almost on the ground
+// (hooks_camera_speed.cpp; applied in hooks_blood_pools.cpp HookedApplyCamera).
+float BattleCameraNearScale();
 HookStats InstallCharacterVoiceHooks();  // hooks_character_voice.cpp (M2EX Mode)
 HookStats InstallM2exEngineHooks();
 void OnM2exCampaignTurnStart(void* faction);
@@ -87,6 +97,8 @@ float M2exRightClickDragPixels();
 
 // Step battle speed using M2EX 9-point preset table (hooks_camera_speed.cpp).
 void TriggerBattleSpeedStep(bool accel, bool fine_step);
+// Clears N tactical zoom state when a battle ends (hooks_camera_speed.cpp).
+void ResetTacticalZoomState();
 
 // Current battlefield ground point under the mouse cursor (hooks_input_battle.cpp).
 bool GetBattleCursorGroundPos(float out_xyz[3]);

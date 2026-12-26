@@ -1,6 +1,7 @@
 #include "hooks_modules.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -813,35 +814,64 @@ float HookedHeightMapGetHeight(void* hm, uint8_t include_buildings, float x, flo
 struct TacticalZoomState {
   bool zoomed = false;
   bool interp_active = false;
-  float base_fov = 0.0f;
-  float cur_fov = 0.0f;
-  bool has_target_pan = false;
-  bool pan_active = false;
-  float base_target[3] = {};
-  float aim_target[3] = {};
-  float cur_target[3] = {};
+  float base_fov = 0.7853982f;  // 45 degrees (M2TW battle default)
+  float cur_fov = 0.7853982f;
+  std::chrono::steady_clock::time_point last_tick{};
+  bool has_last_tick = false;
 };
 TacticalZoomState g_tactical_zoom{};
+std::atomic<bool> g_tactical_zoom_reset_req{false};
+
+// The terrain object kFnBattleGetGroundHeight reads; null until the battlefield is loaded.
+constexpr uint64_t kAddrBattleTerrain = 0x103a1fd80ULL;
+float g_battle_near_scale = 1.0f;
+
+// Once per frame, after the camera has moved and before anything is drawn: every layer of a frame
+// must use the same near cut-off or their depths do not match.
+void UpdateBattleNearScale(const void* cam_mgr) {
+  float scale = 1.0f;
+  if (cam_mgr && IsBattleCameraActive() && !IsStratCameraActive() &&
+      *GamePtr<void*>(addr::kBattleStatePtr) && *GamePtr<void*>(kAddrBattleTerrain)) {
+    const auto* mgr = static_cast<const uint8_t*>(cam_mgr);
+    float eye[3];
+    float look[3];
+    std::memcpy(eye, mgr, sizeof(eye));
+    std::memcpy(look, mgr + 0x44, sizeof(look));
+    if (std::isfinite(eye[0]) && std::isfinite(eye[1]) && std::isfinite(eye[2])) {
+      auto get_ground_y =
+          GameFn<float (*)(uint32_t, float, float)>(addr::kFnBattleGetGroundHeight);
+      float ground_y = get_ground_y(0u, eye[0], eye[2]);
+      const float with_buildings = get_ground_y(1u, eye[0], eye[2]);
+      if (with_buildings > ground_y && with_buildings <= eye[1]) ground_y = with_buildings;
+      scale = mfmtw::qol::BattleNearScale(
+          eye, look, *reinterpret_cast<const float*>(mgr + 0x10c),
+          *reinterpret_cast<const float*>(mgr + 0x118), ground_y);
+    }
+  }
+  if (scale < 1.0f && g_battle_near_scale == 1.0f) {
+    mfmtw::qol::DiagLog("camera", "close to the ground: near cut-off x%.3f", scale);
+  }
+  g_battle_near_scale = scale;
+}
 
 void HookedCamMgrUpdate(void* cam_mgr, float dt) {
-  if (cam_mgr && mfmtw::qol::GetConfig().free_look && TickBattleFreeLook(cam_mgr, dt)) {
-    // The view was turned by hand: leaving tactical zoom must not slide the camera back.
-    g_tactical_zoom.has_target_pan = false;
-    g_tactical_zoom.pan_active = false;
+  if (cam_mgr && mfmtw::qol::GetConfig().free_look) {
+    (void)TickBattleFreeLook(cam_mgr, dt);
   }
   g_orig_cam_mgr_update(cam_mgr, dt);
+  UpdateBattleNearScale(cam_mgr);
   if (!cam_mgr || !mfmtw::qol::GetConfig().tactical_zoom) return;
 
   const bool in_battle = IsBattleCameraActive() && !IsStratCameraActive();
   auto set_fov = GameFn<void (*)(void*, float)>(addr::kFnCamMgrSetFov);
   auto* fov_ptr = reinterpret_cast<float*>(static_cast<uint8_t*>(cam_mgr) + 0x10cu);
 
-  if (!in_battle) {
+  if (g_tactical_zoom_reset_req.exchange(false, std::memory_order_relaxed) || !in_battle) {
     (void)ConsumeTacticalZoomToggle();
-    (void)ConsumeTacticalZoomMoveCancel();
-    SetTacticalZoomHidesHud(false);
+    (void)ConsumeTacticalZoomCancel();
+    SetTacticalZoomActive(false);
     if (g_tactical_zoom.zoomed || g_tactical_zoom.interp_active) {
-      if (g_tactical_zoom.base_fov >= 0.4f && g_tactical_zoom.base_fov <= 2.0f) {
+      if (g_tactical_zoom.base_fov >= 0.40f && g_tactical_zoom.base_fov <= 1.80f) {
         set_fov(cam_mgr, g_tactical_zoom.base_fov);
       }
       g_tactical_zoom = {};
@@ -849,103 +879,77 @@ void HookedCamMgrUpdate(void* cam_mgr, float dt) {
     return;
   }
 
+  // Modern Total War-style N tactical zoom: pure in-place optical telephoto FOV zoom.
+  // Never moves kBattleRtsTargetXyz (no camera teleporting) and never hides the HUD (K does that).
   if (ConsumeTacticalZoomToggle()) {
     if (!g_tactical_zoom.zoomed) {
       if (!g_tactical_zoom.interp_active) {
         float cur = *fov_ptr;
-        if (!(cur >= 0.4f && cur <= 2.0f)) cur = 1.3089969f;
+        if (!std::isfinite(cur) || cur < 0.40f || cur > 1.80f) cur = 0.7853982f;
         g_tactical_zoom.base_fov = cur;
         g_tactical_zoom.cur_fov = cur;
       }
-      g_tactical_zoom.has_target_pan = false;
-      g_tactical_zoom.pan_active = false;
-      if (IsRtsBattleCameraActive()) {
-        auto* rts_target = GamePtr<float>(addr::kBattleRtsTargetXyz);
-        float cursor_xyz[3] = {};
-        float aim_xyz[3] = {};
-        if (rts_target && GetBattleCursorGroundPos(cursor_xyz) &&
-            mfmtw::qol::ClampTacticalZoomCursorTarget(rts_target, cursor_xyz, aim_xyz)) {
-          for (int i = 0; i < 3; ++i) {
-            g_tactical_zoom.base_target[i] = rts_target[i];
-            g_tactical_zoom.cur_target[i] = rts_target[i];
-            g_tactical_zoom.aim_target[i] = aim_xyz[i];
-          }
-          g_tactical_zoom.has_target_pan = true;
-          g_tactical_zoom.pan_active = true;
-        }
-      }
       g_tactical_zoom.zoomed = true;
       g_tactical_zoom.interp_active = true;
-      SetTacticalZoomHidesHud(true);
-      mfmtw::qol::DiagLog("camera", "tactical zoom ON (base_fov=%.3f cursor_aim=%d)",
-                          g_tactical_zoom.base_fov, g_tactical_zoom.has_target_pan ? 1 : 0);
+      g_tactical_zoom.has_last_tick = false;
+      SetTacticalZoomActive(true);
+      mfmtw::qol::DiagLog("camera", "tactical zoom ON (base_fov=%.3f target_fov=%.3f)",
+                          g_tactical_zoom.base_fov,
+                          mfmtw::qol::ComputeTacticalZoomTargetFov(g_tactical_zoom.base_fov));
     } else {
       g_tactical_zoom.zoomed = false;
       g_tactical_zoom.interp_active = true;
-      g_tactical_zoom.pan_active = g_tactical_zoom.has_target_pan && IsRtsBattleCameraActive();
-      SetTacticalZoomHidesHud(false);
+      g_tactical_zoom.has_last_tick = false;
+      SetTacticalZoomActive(false);
       mfmtw::qol::DiagLog("camera", "tactical zoom OFF (N)");
     }
   }
 
-  if (ConsumeTacticalZoomMoveCancel() && g_tactical_zoom.zoomed) {
+  if (ConsumeTacticalZoomCancel() && g_tactical_zoom.zoomed) {
     g_tactical_zoom.zoomed = false;
     g_tactical_zoom.interp_active = true;
-    // Never snap camera target back when the player moves the camera manually.
-    g_tactical_zoom.has_target_pan = false;
-    g_tactical_zoom.pan_active = false;
-    SetTacticalZoomHidesHud(false);
-    mfmtw::qol::DiagLog("camera", "tactical zoom OFF (movement)");
+    g_tactical_zoom.has_last_tick = false;
+    SetTacticalZoomActive(false);
+    mfmtw::qol::DiagLog("camera", "tactical zoom OFF (Escape)");
   }
 
   if (g_tactical_zoom.interp_active) {
-    float target = g_tactical_zoom.base_fov;
-    if (g_tactical_zoom.zoomed) {
-      target = g_tactical_zoom.base_fov * 0.38f;
-      if (target < 0.28f) target = 0.28f;
-      if (target > 0.50f) target = 0.50f;
-    }
-    const float clamped_dt = (dt > 0.0f && dt < 0.1f) ? dt : 0.016f;
-    const float alpha = 1.0f - std::exp(-14.0f * clamped_dt);
-    g_tactical_zoom.cur_fov += (target - g_tactical_zoom.cur_fov) * alpha;
-    bool fov_done = false;
-    if (std::fabs(g_tactical_zoom.cur_fov - target) < 0.002f) {
-      g_tactical_zoom.cur_fov = target;
-      fov_done = true;
-    }
-    set_fov(cam_mgr, g_tactical_zoom.cur_fov);
-
-    bool pan_done = true;
-    if (g_tactical_zoom.pan_active && IsRtsBattleCameraActive()) {
-      auto* rts_target = GamePtr<float>(addr::kBattleRtsTargetXyz);
-      if (rts_target) {
-        const float* goal =
-            g_tactical_zoom.zoomed ? g_tactical_zoom.aim_target : g_tactical_zoom.base_target;
-        float max_err = 0.0f;
-        for (int i = 0; i < 3; ++i) {
-          g_tactical_zoom.cur_target[i] += (goal[i] - g_tactical_zoom.cur_target[i]) * alpha;
-          max_err = std::max(max_err, std::fabs(goal[i] - g_tactical_zoom.cur_target[i]));
-        }
-        if (max_err < 0.05f) {
-          for (int i = 0; i < 3; ++i) g_tactical_zoom.cur_target[i] = goal[i];
-          g_tactical_zoom.pan_active = false;
-        } else {
-          pan_done = false;
-        }
-        float xz[2] = {g_tactical_zoom.cur_target[0], g_tactical_zoom.cur_target[2]};
-        GameFn<void (*)(float*)>(addr::kFnBattleClampMapXz)(xz);
-        rts_target[0] = xz[0];
-        rts_target[1] = g_tactical_zoom.cur_target[1];
-        rts_target[2] = xz[1];
-      } else {
-        g_tactical_zoom.pan_active = false;
+    const float target = g_tactical_zoom.zoomed
+                             ? mfmtw::qol::ComputeTacticalZoomTargetFov(g_tactical_zoom.base_fov)
+                             : g_tactical_zoom.base_fov;
+    const auto now = std::chrono::steady_clock::now();
+    float step_dt = 0.016f;
+    if (g_tactical_zoom.has_last_tick) {
+      const float elapsed =
+          std::chrono::duration<float>(now - g_tactical_zoom.last_tick).count();
+      if (elapsed > 0.0005f && elapsed < 0.05f) {
+        step_dt = elapsed;
       }
     }
+    g_tactical_zoom.last_tick = now;
+    g_tactical_zoom.has_last_tick = true;
 
-    if (fov_done && pan_done) {
+    const float alpha = 1.0f - std::exp(-12.0f * step_dt);
+    g_tactical_zoom.cur_fov += (target - g_tactical_zoom.cur_fov) * alpha;
+    if (std::fabs(g_tactical_zoom.cur_fov - target) < 0.0015f) {
+      g_tactical_zoom.cur_fov = target;
       g_tactical_zoom.interp_active = false;
+      g_tactical_zoom.has_last_tick = false;
+    }
+    set_fov(cam_mgr, g_tactical_zoom.cur_fov);
+  } else if (g_tactical_zoom.zoomed) {
+    // Keep the zoomed lens locked if the engine resets FOV on a camera mode or event update.
+    if (std::fabs(*fov_ptr - g_tactical_zoom.cur_fov) > 0.002f) {
+      set_fov(cam_mgr, g_tactical_zoom.cur_fov);
     }
   }
+}
+
+float BattleCameraNearScale() { return g_battle_near_scale; }
+
+void ResetTacticalZoomState() {
+  SetTacticalZoomActive(false);
+  g_tactical_zoom_reset_req.store(true, std::memory_order_relaxed);
 }
 
 void HookedBattleStartBattle(uint8_t* battle) {
@@ -1219,7 +1223,7 @@ HookStats InstallCameraSpeedHooks() {
                            "CAM_CONTROLLER_RTS::HandleInput_free_look"));
   }
 
-  if (cfg.tactical_zoom || cfg.free_look) {
+  if (cfg.tactical_zoom || cfg.free_look || (cfg.m2ex_mode && cfg.improved_camera)) {
     static constexpr uint8_t kPreCamMgrUpdate[20] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
         0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x00, 0x00, 0x00};

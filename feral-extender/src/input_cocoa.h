@@ -87,10 +87,10 @@ bool IsFreeLookHeld();
 // Width / height of the game window's picture area.
 float GetGameViewAspect();
 
-// Battle camera tactical zoom (Z key), battle HUD hide (N key), and AI control toggle (F8 key).
+// Battle camera optical zoom (N key), battle HUD hide (K key), and AI control toggle (Cmd+U).
 bool ConsumeTacticalZoomToggle();
-bool ConsumeTacticalZoomMoveCancel();
-void SetTacticalZoomHidesHud(bool hidden);
+bool ConsumeTacticalZoomCancel();
+void SetTacticalZoomActive(bool active);
 bool IsBattleHudHidden();
 void SetBattleHudHidden(bool hidden);
 bool ConsumeBattleAiControlToggle();
