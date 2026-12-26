@@ -819,7 +819,8 @@ void HookedBattleMenuDtor0(void* menu) {
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
   SetBattleHudHidden(false);
-  SetTacticalZoomHidesHud(false);
+  ResetTacticalZoomState();
+  ResetBloodPoolsForBattleExit();
   ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
@@ -832,7 +833,8 @@ void HookedBattleMenuDtor1(void* menu) {
   g_battle_selected_count.store(0, std::memory_order_relaxed);
   g_battle_cursor_on_field.store(false, std::memory_order_relaxed);
   SetBattleHudHidden(false);
-  SetTacticalZoomHidesHud(false);
+  ResetTacticalZoomState();
+  ResetBloodPoolsForBattleExit();
   ResetBattleAiControlState();
   ResetBattleDragSession();
   if (g_drag_session.rmb_tuned_menu == menu) g_drag_session.rmb_tuned_menu = nullptr;
@@ -2293,7 +2295,7 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void**>(&g_orig_update_drag), "BATTLE_MENU::UpdateDrag"));
   }
 
-  if (cfg.hide_battle_hud || cfg.tactical_zoom) {
+  if (cfg.hide_battle_hud) {
     record(PatchVtableSlot(addr::kVtBattleHudRenderSlot, addr::kFnBattleHudRenderExpected,
                            reinterpret_cast<void*>(&HookedBattleHudRender),
                            reinterpret_cast<void**>(&g_orig_battle_hud_render),

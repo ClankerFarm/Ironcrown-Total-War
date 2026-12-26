@@ -6,7 +6,7 @@ enum AppConstants {
     static let repoOwner = "ClankerFarm"
     static let repoName = "Ironcrown-Total-War"
     static let repoSlug = "\(repoOwner)/\(repoName)"
-    static let defaultVersion = "0.4.7-beta.1"
+    static let defaultVersion = "0.5.0"
     static let feralBundleIdentifier = "com.feralinteractive.medieval2"
 
     static var appSupportDir: URL {
@@ -688,7 +688,7 @@ struct FeralInstallValidation: Equatable {
 
 struct LauncherSettings: Codable, Equatable {
     // Schema version for idempotent settings migrations
-    var settingsSchemaVersion: Int = 2
+    var settingsSchemaVersion: Int = 3
 
     // General
     var launchMode: LaunchModeOption = .vanilla
@@ -726,6 +726,10 @@ struct LauncherSettings: Codable, Equatable {
     var replenishEnabled: Bool = false
     var replenish: ReplenishOption = .normal
     var replenishScope: GarrisonScopeOption = .player
+
+    // Graphics (off until the player turns them on)
+    var enhancedGraphics: Bool = false
+    var bloodPools: Bool = false
 
     // Advanced (Launch & Diagnostics)
     var skipFeralLauncher: Bool = true
@@ -786,6 +790,9 @@ struct LauncherSettings: Codable, Equatable {
         replenish = (try? c.decodeIfPresent(ReplenishOption.self, forKey: .replenish)) ?? .normal
         replenishScope = try c.decodeIfPresent(GarrisonScopeOption.self, forKey: .replenishScope) ?? .player
 
+        enhancedGraphics = try c.decodeIfPresent(Bool.self, forKey: .enhancedGraphics) ?? false
+        bloodPools = try c.decodeIfPresent(Bool.self, forKey: .bloodPools) ?? false
+
         skipFeralLauncher = try c.decodeIfPresent(Bool.self, forKey: .skipFeralLauncher) ?? true
         diagnosticLogging = try c.decodeIfPresent(Bool.self, forKey: .diagnosticLogging) ?? false
         showSessionTimer = try c.decodeIfPresent(Bool.self, forKey: .showSessionTimer) ?? false
@@ -842,12 +849,20 @@ struct LauncherSettings: Codable, Equatable {
                 showFpsOverlay = false
                 showSessionTimer = false
                 skipIntroMovies = false
+                enhancedGraphics = false
+                bloodPools = false
             }
         } else {
             m2exMode = try c.decodeIfPresent(Bool.self, forKey: .m2exMode) ?? false
         }
 
-        settingsSchemaVersion = 2
+        // Schema 3: turn "Skip the Feral launcher" on once for everyone. Turning it off
+        // afterwards is saved with schema 3 and respected.
+        if schema < 3 {
+            skipFeralLauncher = true
+        }
+
+        settingsSchemaVersion = 3
     }
 
     func makeLaunchInput(
@@ -899,6 +914,8 @@ struct LauncherSettings: Codable, Equatable {
             showFpsOverlay: showFpsOverlay,
             showSessionTimer: showSessionTimer,
             fpsLimit: fpsLimit,
+            enhancedGraphics: enhancedGraphics,
+            bloodPools: bloodPools,
             modCompatibility: modCompatibility
         )
     }

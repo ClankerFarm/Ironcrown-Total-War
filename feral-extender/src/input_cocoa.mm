@@ -61,8 +61,8 @@ std::atomic<bool> g_pointer_hide_wanted{false};
 bool g_swizzled = false;
 
 std::atomic<bool> g_tactical_zoom_toggle{false};
-std::atomic<bool> g_tactical_zoom_move_cancel{false};
-std::atomic<bool> g_tactical_zoom_hides_hud{false};
+std::atomic<bool> g_tactical_zoom_cancel{false};
+std::atomic<bool> g_tactical_zoom_active{false};
 std::atomic<bool> g_battle_hud_hidden{false};
 std::atomic<bool> g_battle_ai_toggle{false};
 std::atomic<bool> g_mute_toggle{false};
@@ -70,6 +70,7 @@ bool g_swallow_m_up = false;
 bool g_swallow_n_up = false;
 bool g_swallow_k_up = false;
 bool g_swallow_u_up = false;
+bool g_swallow_esc_up = false;
 
 void* TopCameraController() {
   auto* depth_ptr = GamePtr<uint32_t>(addr::kCamStackDepth);
@@ -497,18 +498,17 @@ bool ProcessCocoaEvent(NSEvent* event) {
         if (g_battle_hud_hidden.load(std::memory_order_relaxed)) {
           g_battle_hud_hidden.store(false, std::memory_order_relaxed);
         }
-        if (g_tactical_zoom_hides_hud.load(std::memory_order_relaxed)) {
-          g_tactical_zoom_move_cancel.store(true, std::memory_order_relaxed);
+        if (g_tactical_zoom_active.load(std::memory_order_relaxed) && ![event isARepeat]) {
+          g_tactical_zoom_cancel.store(true, std::memory_order_relaxed);
+          g_swallow_esc_up = true;
+          return true;
         }
       }
-      if (cfg.tactical_zoom && in_battle && no_mods &&
-          (keycode == kVK_ANSI_W || keycode == kVK_ANSI_A ||
-           keycode == kVK_ANSI_S || keycode == kVK_ANSI_D ||
-           keycode == kVK_UpArrow || keycode == kVK_DownArrow ||
-           keycode == kVK_LeftArrow || keycode == kVK_RightArrow)) {
-        g_tactical_zoom_move_cancel.store(true, std::memory_order_relaxed);
-      }
     } else {
+      if (keycode == kVK_Escape && g_swallow_esc_up) {
+        g_swallow_esc_up = false;
+        return true;
+      }
       if (keycode == kVK_ANSI_N && g_swallow_n_up) {
         g_swallow_n_up = false;
         return true;
@@ -1007,17 +1007,16 @@ bool ConsumeTacticalZoomToggle() {
   return g_tactical_zoom_toggle.exchange(false, std::memory_order_relaxed);
 }
 
-bool ConsumeTacticalZoomMoveCancel() {
-  return g_tactical_zoom_move_cancel.exchange(false, std::memory_order_relaxed);
+bool ConsumeTacticalZoomCancel() {
+  return g_tactical_zoom_cancel.exchange(false, std::memory_order_relaxed);
 }
 
-void SetTacticalZoomHidesHud(bool hidden) {
-  g_tactical_zoom_hides_hud.store(hidden, std::memory_order_relaxed);
+void SetTacticalZoomActive(bool active) {
+  g_tactical_zoom_active.store(active, std::memory_order_relaxed);
 }
 
 bool IsBattleHudHidden() {
-  return g_battle_hud_hidden.load(std::memory_order_relaxed) ||
-         g_tactical_zoom_hides_hud.load(std::memory_order_relaxed);
+  return g_battle_hud_hidden.load(std::memory_order_relaxed);
 }
 
 void SetBattleHudHidden(bool hidden) {

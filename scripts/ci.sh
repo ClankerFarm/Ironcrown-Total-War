@@ -104,6 +104,24 @@ echo "== Late-faction storage unit test"
   -o "$out/faction_ext_codec_test"
 "$out/faction_ext_codec_test"
 
+echo "== Blood pool math and ring-buffer unit test"
+"${CXX:-clang++}" -std=c++20 -O1 -fsanitize=address,undefined -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/src/blood_pools.cpp \
+  feral-extender/tests/blood_pools_test.cpp \
+  -o "$out/blood_pools_test"
+"$out/blood_pools_test"
+
+echo "== Metal frame order test (blood and picture filter exactly once per frame)"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O1 -Wall -Wextra -Werror \
+  -I feral-extender/src \
+  feral-extender/tests/metal_frame_order_test.mm \
+  feral-extender/src/graphics_metal.mm \
+  feral-extender/src/blood_pools.cpp \
+  -framework Foundation -framework Metal -framework QuartzCore \
+  -o "$out/metal_frame_order_test"
+"$out/metal_frame_order_test"
+
 echo "== x86_64 hook engine unit test (Rosetta 2)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
@@ -144,11 +162,16 @@ echo "== Feral extender dylib compiles for x86_64"
   -I feral-extender/src \
   feral-extender/src/fps_overlay.mm \
   -o "$out/fps_overlay.o"
+"${CXX:-clang++}" -std=c++20 -arch x86_64 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Werror -c \
+  -I feral-extender/src \
+  feral-extender/src/graphics_metal.mm \
+  -o "$out/graphics_metal.o"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -dynamiclib -O2 -Wall -Wextra -Werror \
   -I feral-extender/src \
   "$out/input_cocoa.o" \
   "$out/window_cocoa.o" \
   "$out/fps_overlay.o" \
+  "$out/graphics_metal.o" \
   feral-extender/src/feral_extender_entry.cpp \
   feral-extender/src/hook_engine.cpp \
   feral-extender/src/hooks_input_battle.cpp \
@@ -161,6 +184,9 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/hooks_combat_fixes.cpp \
   feral-extender/src/hooks_character_voice.cpp \
   feral-extender/src/hooks_battle_terrain.cpp \
+  feral-extender/src/hooks_graphics.cpp \
+  feral-extender/src/blood_pools.cpp \
+  feral-extender/src/hooks_blood_pools.cpp \
   feral-extender/src/hooks_cas_fix.cpp \
   feral-extender/src/hooks_engine_safety.cpp \
   feral-extender/src/hooks_sound_watch.cpp \
@@ -176,7 +202,7 @@ echo "== Feral extender dylib compiles for x86_64"
   feral-extender/src/feralex_config.cpp \
   feral-extender/src/qol_features.cpp \
   feral-extender/src/garrison.cpp \
-  -framework AppKit -framework Foundation \
+  -framework AppKit -framework Foundation -framework Metal -framework QuartzCore \
   -o "$out/libironcrown_feral.dylib"
 dylib_arch="$(file "$out/libironcrown_feral.dylib")"
 echo "   $dylib_arch"

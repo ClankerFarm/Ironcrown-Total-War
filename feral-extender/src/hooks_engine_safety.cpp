@@ -11,6 +11,7 @@
 
 #include "engine_safety_helpers.h"
 #include "feral_addresses.h"
+#include "qol_features.h"
 #include "stability.h"
 #include "unit_group_relocs.h"
 
@@ -707,6 +708,9 @@ uint8_t HookedProjectileDbLoadModels(void* db_raw) {
 void* HookedSelectRigidLod(const safety::RigidLodSet* set, float dist_sq) {
   const auto* detail_ptr = GamePtr<uint32_t>(0x101faefa4ULL);
   const uint32_t detail = detail_ptr ? *detail_ptr : 5u;
+  if (mfmtw::qol::GetConfig().enhanced_graphics) {
+    dist_sq *= 0.3025f;  // 0.55^2: keep high-detail rigid models ~1.82x further out without CPU stutter.
+  }
   bool guarded;
   void* model = safety::SelectRigidLodSafe(set, dist_sq, detail, &guarded);
   if (guarded) ironstats::Record(ironstats::LodGuard);
@@ -1348,6 +1352,21 @@ void ApplyPackSafetyPatches(HookStats* stats) {
 
 // Checks every site of a group before writing any of them: a half-moved table would be worse than
 // the stock one.
+// Quick Battle time-of-day roll (0x1006cb9bc inside CustomBattleConfig::RandomiseQuickBattle):
+// Stock passes max=5 to rand_int(rng, 0, 5), where 0..4 are {7:00 Sunrise, 8:00 Morning,
+// 12:00 Midday, 17:00 Afternoon, 18:00 Sunset} and 5 selects 22:00 pitch-black Night.
+// Lowering the upper bound to 4 keeps Quick Battles in readable lighting while leaving Custom
+// Battle's manual Time of Day dropdown untouched.
+void ApplyQuickBattleNoNightPatch(HookStats* s) {
+  static constexpr uint8_t kExpMax5[5] = {0xba, 0x05, 0x00, 0x00, 0x00};
+  static constexpr uint8_t kPatMax4[5] = {0xba, 0x04, 0x00, 0x00, 0x00};
+  if (PatchBytes(0x1006cb9bcULL, kExpMax5, kPatMax4, sizeof(kExpMax5), "QuickBattle_NoNight")) {
+    ++s->installed;
+  } else {
+    ++s->failed;
+  }
+}
+
 template <typename Apply>
 void ApplyAllOrNothing(HookStats* total, const char* what, Apply apply) {
   HookStats check{};
@@ -1399,6 +1418,7 @@ HookStats InstallEngineSafetyHooks() {
   ApplyAllOrNothing(&stats, "mod data path resolution", ApplyModDataPathResolutionPatches);
   ApplyAllOrNothing(&stats, "rigid model & projectile safety guards", ApplyRigidModelSafetyPatches);
   ApplyAllOrNothing(&stats, "pack file & binary stream bounds guards", ApplyPackSafetyPatches);
+  ApplyAllOrNothing(&stats, "quick battle no pitch-black night", ApplyQuickBattleNoNightPatch);
 
   std::fprintf(stderr, "[ironcrown-feral][safety] engine overflow fixes: installed=%d failed=%d\n",
                stats.installed, stats.failed);

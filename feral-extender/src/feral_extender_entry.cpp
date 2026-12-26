@@ -635,6 +635,9 @@ __attribute__((constructor)) void IroncrownFeralInit() {
       mfmtw::feral::InstallCrossModLimitGuards();
       mfmtw::feral::InstallBattleAllianceSafetyHooks();
       mfmtw::feral::InstallBattleTerrainGuardHooks();
+      mfmtw::feral::InstallGraphicsHooks();
+      mfmtw::feral::InstallBloodPoolHooks();
+      mfmtw::feral::InstallMetalGraphicsHooks();
     }
     return;
   }
@@ -691,6 +694,9 @@ __attribute__((constructor)) void IroncrownFeralInit() {
   accumulate(mfmtw::feral::InstallBattleAllianceSafetyHooks());
   accumulate(mfmtw::feral::InstallMovieInputHooks());
   accumulate(mfmtw::feral::InstallBattleTerrainGuardHooks());
+  accumulate(mfmtw::feral::InstallGraphicsHooks());
+  accumulate(mfmtw::feral::InstallBloodPoolHooks());
+  mfmtw::feral::InstallMetalGraphicsHooks();
   accumulate(mfmtw::feral::InstallTeardownGuardHook());
   accumulate(mfmtw::feral::InstallSoundWatchHooks());
   if (cfg.m2ex_mode) {
