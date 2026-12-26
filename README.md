@@ -2,6 +2,8 @@
 
 **Ironcrown** is a macOS launcher and runtime extension library for **Feral Interactive's native macOS version of *Medieval II: Total War***. It makes large Windows total-conversion mods playable on macOS, extends built-in engine limits, fixes common mod crashes, and adds modern quality-of-life features — all without touching your original game or mod folders.
 
+**[Join the Ironcrown Discord](https://discord.gg/NFXEuRcybS)** for help, bug reports, suggestions, and release news.
+
 ## Upgrading from `0.3.3` or Earlier?
 
 Starting with **`0.4.0`**, Ironcrown is built directly on **Feral Interactive's native macOS version** of *Medieval II: Total War*. This migration was a necessary step: targeting Feral's native macOS engine provides significantly better stability, performance, and mod compatibility on Apple silicon while letting Ironcrown focus on extending engine limits, resolving mod crashes, and adding new gameplay features.
