@@ -22,7 +22,7 @@ Your existing mods work with Ironcrown `0.4.0`. The previous Windows-binary nati
 
 ## Getting Started
 
-1. Download `Ironcrown-v0.5.0-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
+1. Download `Ironcrown-v0.5.1-arm64.dmg` from [Releases](https://github.com/ClankerFarm/Ironcrown-Total-War/releases), open it, and drag `Ironcrown.app` into `/Applications`.
 2. Open **Ironcrown.app**. On first launch, macOS may ask you to confirm opening an unsigned app via **Right-click → Open** or **System Settings → Privacy & Security → Open Anyway**.
 3. In **Setup**, verify your *Medieval II: Total War* installation path (Steam installs are detected automatically).
 4. In **Play**, choose **Base Game** or a **Mod** (`.cfg` files are discovered automatically), configure any toggles you want in **Features** or **Advanced**, and click **Play**.
@@ -52,12 +52,13 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 - **Disable Adoption Offers:** Stops turn-start adoption offers and Man of the Hour adoption pop-ups for the player so your family grows only through births and marriages (AI factions still adopt).
 - **Group Army Cards:** Sorts your army's unit cards: faction leader, heir, other generals by unit strength, then matching troops together, with melee infantry before ranged infantry and cavalry.
 - **Gradual Replenishment:** Depleted units refill turn by turn on friendly territory, faster when camped or inside settlements and forts.
-- **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, `tdebug` (ids, owners, models and meshes under the mouse), and more ([docs/console-commands.md](docs/console-commands.md)).
+- **Expanded Console Commands (`~` key):** Uncapped treasury and population edits, instant settlement queue completion, diplomacy overrides, settlement annexation, `always_win`, `unlimited_movement`, `tdebug` (ids, owners, models and meshes under the mouse), and more ([docs/console-commands.md](docs/console-commands.md)).
 - **Universal Armour Upgrades** & **Population on Disband** support.
 
 ### Battle, Camera & Controls
 - **Unit Health & Ammo Bars:** Optional unit health bars in battle, plus a half-thickness blue ammo bar above the health bar for missile units.
 - **Universal Input Rescue:** Automatically recovers dropped mouse clicks and keyboard keys (`Escape`, `Space`, `Shift`, `Control`, `Alt/Option`, arrows, `F1–F12`, etc.) and the battle pause key (`P`) if macOS input delivery stalls.
+- **Escape Menu Camera Freeze & Free Pointer:** Opening the Escape menu in battle or on the campaign map freezes camera movement, lets the mouse pointer leave the game in every display mode, and allows the macOS menu bar and Dock to appear at the screen edges in fullscreen.
 - **WASD Camera:** Move the camera with `WASD` (automatically pauses in console and text input).
 - **Formation Drag & Rotate:** Hold `⌘ Command` and drag to reposition fixed formations in battle; hold `⌃ Control` (or optionally `⌥ Option`) to rotate formations smoothly. Over a spot where a unit does not fit, the formation slides to the nearest one that does.
 - **Battle AI Control (`⌘ Command` + `U`):** Optional toggle that hands your whole army to the battle AI so you can watch, and takes it back.

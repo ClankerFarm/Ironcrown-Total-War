@@ -364,6 +364,7 @@ struct ParsedExtraCommand {
     RefillMp,
     UnlimitedMovement,
     MovementStatus,
+    AlwaysWin,            // always_win [on|off]: the player wins every auto battle (target: on, off, toggle)
     MaxPopulation,
     FinishBuildings,      // <settlement>: the whole construction queue (vanilla process_cq)
     FinishRecruitment,    // <settlement>: the whole recruitment queue (vanilla process_rq)
@@ -388,6 +389,10 @@ struct ParsedExtraCommand {
   bool valid = false;
   std::string error;
 };
+
+// Who must win an auto battle under always_win: 1 attacker, 0 defender, -1 leave it to the game
+// (no human in it, humans on both sides, or a winner already chosen with auto_win).
+int AlwaysWinSide(bool attacker_human, bool defender_human, bool already_forced);
 
 ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline);
 
@@ -533,11 +538,41 @@ inline constexpr uint32_t kBattleTypeSally = 4;
 uint32_t AlwaysAttackSituation(uint32_t situation, uint32_t battle_type, bool deployed,
                                bool human_side);
 
+// An attacking AI army lines up first, and the game sets no limit on that: it stands still for as long
+// as too few soldiers are in their places. With "AI always attacks" on, this decides when it has to go.
+enum AttackStep : uint32_t {  // feral AI_TACTIC_ATTACK_BATTLEGROUP +0x2770
+  kStepChangeFormation = 0,
+  kStepReform = 1,
+  kStepMoveToFormUp = 2,
+  kStepMoveToTarget = 3,
+  kStepShootout = 4,
+  kStepFight = 5,
+};
+struct AttackProgress {
+  bool seen = false;
+  uint32_t tick = 0;      // when it was last looked at
+  uint32_t waiting = 0;   // ticks spent lining up since the last fight
+  uint32_t shooting = 0;  // ticks spent exchanging missiles since the last fight
+  bool march = false;     // go without waiting for the formation
+  bool charge = false;    // stop exchanging missiles and close in
+};
+inline constexpr uint32_t kAttackMaxWaitTicks = 300;    // 30 seconds of battle time
+inline constexpr uint32_t kAttackMaxShootTicks = 1200;  // two minutes
+inline constexpr uint32_t kAttackGapTicks = 100;        // longer unseen: another army or battle
+void TrackAttack(AttackProgress& p, uint32_t step, uint32_t tick);
+// Is this side one that "AI always attacks" may push on? The AI's, attacking, in an open battle.
+bool AlwaysAttackMayPush(uint32_t battle_type, uint32_t plan, bool human_side);
+// Campaign scripts can fix the AI's plan (ai_gta_plan_set), and the game then ignores its own reading of
+// the battle. True when that plan keeps an enemy army from attacking in an open battle.
+bool AlwaysAttackDropsScriptedPlan(uint32_t battle_type, uint32_t plan, bool deployed, bool human_side);
+
 // The plan the game's battle AI follows (feral GTA +0xc).
 enum BattlePlan : uint32_t {
   kPlanAttack = 1,
   kPlanDefend = 2,
+  kPlanDefendCrossing = 3,  // DEFEND_FEATURE in scripts
   kPlanHide = 4,
+  kPlanAmbush = 5,
   kPlanScout = 6,
   kPlanWithdraw = 7,
   kPlanAttackSettlement = 8,

@@ -225,6 +225,7 @@ game="${IRONCROWN_FERAL_BINARY:-../Medieval II Total War/Medieval II Total War.a
 "$out/console_game_test" "$game" "" region-tags 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 "$out/console_game_test" "$game" "" map-figures 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 "$out/console_game_test" "$game" "" always-attack 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
+"$out/console_game_test" "$game" "" escape-menu 2>"$out/console.log" || { tail -20 "$out/console.log" >&2; exit 1; }
 
 echo "== Battle data through the real game code (IRONCROWN_MOD_DATA=<staged mod>/data checks a mod too)"
 "${CXX:-clang++}" -std=c++20 -arch x86_64 -O1 -Wall -Wextra -Werror \

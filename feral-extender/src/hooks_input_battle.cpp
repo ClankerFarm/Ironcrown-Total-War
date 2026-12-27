@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "feral_addresses.h"
@@ -554,7 +555,40 @@ void DrawSelectionBoxWhileHudHidden() {
   GameFn<void (*)()>(addr::kFnUiBatchEnd)();
 }
 
+}  // namespace
+
+std::atomic<bool> g_escape_menu_open{false};
+
+bool IsEscapeMenuOpen() { return g_escape_menu_open.load(std::memory_order_relaxed); }
+
+void UpdateEscapeMenuState(const void* ui_mgr) {
+  static std::chrono::steady_clock::time_point last_apply{};
+  bool open = false;
+  if (ui_mgr) {
+    const auto* u = static_cast<const uint8_t*>(ui_mgr);
+    const void* modal = *reinterpret_cast<void* const*>(u + 0x88u);
+    const auto* widgets = *reinterpret_cast<void* const* const*>(u + 0x30u);
+    const uint16_t count = *reinterpret_cast<const uint16_t*>(u + 0x3au);
+    // Only a listed widget is certain to be alive.
+    if (modal && widgets && count <= 4096u && std::find(widgets, widgets + count, modal) != widgets + count) {
+      open = IsEscapeMenuOpen();  // Its own dialogs (save, options, are you sure) keep it open.
+      const uint64_t vt = *static_cast<const uint64_t*>(modal);
+      for (const uint64_t menu : addr::kVtEscapeMenus) open = open || vt == GameAddr(menu);
+    }
+  }
+  const auto now = std::chrono::steady_clock::now();
+  const bool changed = g_escape_menu_open.exchange(open) != open;
+  // Repeated while open: the game takes the screen back when it is switched to again.
+  if (!changed && (!open || now - last_apply < std::chrono::milliseconds(500))) return;
+  last_apply = now;
+  if (changed) mfmtw::qol::DiagLog("input", "Escape menu %s", open ? "open" : "closed");
+  SetPointerFreeForMenu(open);
+}
+
+namespace {
+
 void HookedUiManagerRender(void* ui_mgr) {
+  UpdateEscapeMenuState(ui_mgr);
   if (ui_mgr && IsBattleHudHidden() && IsBattleCameraActive()) {
     auto* b = static_cast<uint8_t*>(ui_mgr);
     auto* mode = reinterpret_cast<int32_t*>(b + 0x74u);
@@ -606,20 +640,32 @@ bool AllianceHasHuman(const uint8_t* alliance) {
   return false;
 }
 
+void LogEnemyPlan(const uint8_t* gta);
+
 // "AI always attacks": the game reads the battle as usual, then an AI side that would hold, hide or
 // withdraw in the open is told to attack. The game's own code turns that into orders.
 void HookedBattleAnalyserUpdate(uint8_t* analyser) {
   g_orig_battle_analyser_update(analyser);
-  const uint8_t* gta = *reinterpret_cast<uint8_t* const*>(analyser);
+  uint8_t* gta = *reinterpret_cast<uint8_t**>(analyser);
   const uint8_t* battle = *GamePtr<const uint8_t*>(addr::kBattleStatePtr);
   if (!gta || !battle) return;
   const uint8_t* alliance = *reinterpret_cast<const uint8_t* const*>(gta);
   if (!alliance) return;
   auto* situation = reinterpret_cast<uint32_t*>(analyser + 8u);
   const uint32_t before = *situation;
+  const bool human = AllianceHasHuman(alliance);
+  if (!human && gta[0x863u] != 0u) LogEnemyPlan(gta);
+  // gta+8: a script fixed the plan. The caller looks at it right after this.
+  const uint32_t plan = *reinterpret_cast<const uint32_t*>(gta + 0x0cu);
+  if (gta[8] != 0u &&
+      mfmtw::qol::AlwaysAttackDropsScriptedPlan(*reinterpret_cast<const uint32_t*>(battle + 4u), plan,
+                                                gta[0x863u] != 0u, human)) {
+    gta[8] = 0u;
+    std::fprintf(stderr, "[ironcrown-feral][ai] always attack: the campaign script told the enemy to hold back "
+                 "(plan %u), told to attack instead\n", plan);
+  }
   const uint32_t after = mfmtw::qol::AlwaysAttackSituation(
-      before, *reinterpret_cast<const uint32_t*>(battle + 4u), gta[0x863u] != 0u,
-      AllianceHasHuman(alliance));
+      before, *reinterpret_cast<const uint32_t*>(battle + 4u), gta[0x863u] != 0u, human);
   if (after == before) return;
   *situation = after;
   static const uint8_t* logged_gta = nullptr;
@@ -632,6 +678,108 @@ void HookedBattleAnalyserUpdate(uint8_t* analyser) {
                  : before == mfmtw::qol::kSituationAmbush ? "lie in wait"
                                                           : "hold its ground");
   }
+}
+
+// "AI always attacks", second half: told to attack, the army still lines up before it marches, and the
+// game waits for that without a limit. Past the limit it goes on to the game's own "move to target" step.
+void (*g_orig_attack_set_flags)(uint8_t*, uint32_t) = nullptr;
+void* (*g_orig_attack_change_formation_next)(void*) = nullptr;
+void* (*g_orig_attack_reform_next)(void*) = nullptr;
+struct TrackedAttack {
+  mfmtw::qol::AttackProgress progress;
+  uint32_t logged_step = ~0u;
+};
+std::unordered_map<const uint8_t*, TrackedAttack> g_attacks;  // Battle AI runs on the game thread only.
+
+const uint8_t* AttackTacticGta(const uint8_t* tactic) {
+  const uint8_t* p = tactic;
+  for (int i = 0; i < 3 && p; ++i) p = *reinterpret_cast<const uint8_t* const*>(p + 8u);
+  return p;  // tactic -> detachment -> objective -> GTA
+}
+
+bool AttackMayBePushed(const uint8_t* gta) {
+  const uint8_t* battle = *GamePtr<const uint8_t*>(addr::kBattleStatePtr);
+  const uint8_t* alliance = gta ? *reinterpret_cast<const uint8_t* const*>(gta) : nullptr;
+  return battle && alliance &&
+         mfmtw::qol::AlwaysAttackMayPush(*reinterpret_cast<const uint32_t*>(battle + 4u),
+                                         *reinterpret_cast<const uint32_t*>(gta + 0x0cu),
+                                         AllianceHasHuman(alliance));
+}
+
+// Runs once per tactic update, right before its step is chosen.
+void HookedAttackSetFlags(uint8_t* tactic, uint32_t percent) {
+  g_orig_attack_set_flags(tactic, percent);
+  const uint8_t* gta = AttackTacticGta(tactic);
+  if (!AttackMayBePushed(gta)) {
+    g_attacks.erase(tactic);
+    return;
+  }
+  if (g_attacks.size() > 256u) g_attacks.clear();
+  TrackedAttack& t = g_attacks[tactic];
+  const uint32_t step = *reinterpret_cast<const uint32_t*>(tactic + 0x2770u);
+  const uint32_t tick = *reinterpret_cast<const uint32_t*>(gta + 0x858u);
+  const bool marched = t.progress.march, charged = t.progress.charge;
+  mfmtw::qol::TrackAttack(t.progress, step, tick);
+  const uint32_t formed = *reinterpret_cast<const uint32_t*>(tactic + 0x2700u);
+  const uint32_t units = *reinterpret_cast<const uint32_t*>(tactic + 0x54u);
+  if (t.logged_step != step) {
+    static constexpr const char* kNames[] = {"change formation", "line up",  "move to line-up",
+                                             "march",            "shoot out", "fight"};
+    t.logged_step = step;
+    mfmtw::qol::DiagLog("ai", "attack step: %s (tick %u, %u units, %u%% in place, %.0f m away)",
+                        step < 6u ? kNames[step] : "?", tick, units, formed,
+                        static_cast<double>(*reinterpret_cast<const float*>(tactic + 0x2720u)));
+  }
+  if (t.progress.march && !marched) {
+    std::fprintf(stderr, "[ironcrown-feral][ai] always attack: %u units stood %s too long (%u%% in place), "
+                 "sent forward\n", units, t.progress.charge ? "shooting" : "lining up", formed);
+  } else if (t.progress.charge && !charged) {
+    std::fprintf(stderr, "[ironcrown-feral][ai] always attack: %u units stood shooting too long, "
+                 "sent forward\n", units);
+  }
+  if (t.progress.march) tactic[0x2751u] = tactic[0x2752u] = 0u;  // The formation is not needed.
+  if (t.progress.charge) tactic[0x2756u] = 0u;                   // No missile exchange first.
+}
+
+void* PushedAttackStep(void* next) {
+  auto* at = *GamePtr<uint8_t*>(addr::kAttackTacticCurrent);
+  if (!at) return next;
+  const auto it = g_attacks.find(at - 0x60);
+  if (it == g_attacks.end() || !it->second.progress.march) return next;
+  return GamePtr<void>(addr::kAttackStepMoveToTarget);
+}
+
+void* HookedAttackChangeFormationNext(void* step) {
+  return PushedAttackStep(g_orig_attack_change_formation_next(step));
+}
+
+void* HookedAttackReformNext(void* step) { return PushedAttackStep(g_orig_attack_reform_next(step)); }
+
+// What the enemy AI is busy with, once a minute, for issue reports.
+void LogEnemyPlan(const uint8_t* gta) {
+  if (!mfmtw::qol::GetConfig().diagnostic_log) return;
+  static std::unordered_map<const uint8_t*, uint32_t> next_log;
+  const uint32_t tick = *reinterpret_cast<const uint32_t*>(gta + 0x858u);
+  uint32_t& next = next_log[gta];
+  if (tick < next && next - tick <= 600u) return;
+  next = tick + 600u;
+  auto* const* list = *reinterpret_cast<uint8_t* const* const*>(gta + 0x7c0u);
+  const uint32_t count = *reinterpret_cast<const uint32_t*>(gta + 0x7ccu);
+  char goals[160] = "";
+  size_t used = 0u;
+  for (uint32_t i = 0u; list && i < count && i < 12u; ++i) {
+    uint8_t* goal = list[i];
+    if (!goal) continue;
+    auto type = (*reinterpret_cast<uint32_t (***)(void*)>(goal))[8];
+    used += static_cast<size_t>(std::snprintf(goals + used, sizeof(goals) - used, " %u:%u", type(goal),
+                                              *reinterpret_cast<const uint32_t*>(goal + 0x2cu)));
+    if (used >= sizeof(goals)) break;
+  }
+  mfmtw::qol::DiagLog("ai", "enemy tick %u plan %u, sees %u groups, strength %d against %d, goals (type:units)%s",
+                      tick, *reinterpret_cast<const uint32_t*>(gta + 0x0cu),
+                      *reinterpret_cast<const uint32_t*>(gta + 0x1b4u),
+                      *reinterpret_cast<const int32_t*>(gta + 0x8d4u),
+                      *reinterpret_cast<const int32_t*>(gta + 0x90cu), goals);
 }
 
 void ResetBattleAiControlState() {
@@ -1990,8 +2138,19 @@ void HookedApplyMouseAssociated(void* mouse_mgr) {
   g_orig_apply_mouse_associated(mouse_mgr);
 }
 
-void HookedWarpCursor(void* /*mouse_mgr*/, const void* /*pt*/) {
-  // Suppress cursor warping back inside the window when running in windowed mode.
+void HookedWarpCursor(void* mouse_mgr, const void* pt) {
+  // Never pull the pointer back inside in windowed mode or while the Escape menu is open.
+  if (mfmtw::qol::GetConfig().windowed || IsEscapeMenuOpen()) return;
+  g_orig_warp_cursor(mouse_mgr, pt);
+}
+
+// (window, wanted point, allowed point, move the pointer too): returns whether it was held back.
+uint32_t (*g_orig_constrain_cursor)(void*, const float*, float*, uint32_t) = nullptr;
+uint32_t HookedConstrainCursor(void* window, const float* wanted, float* allowed, uint32_t warp) {
+  if (!IsEscapeMenuOpen()) return g_orig_constrain_cursor(window, wanted, allowed, warp);
+  allowed[0] = wanted[0];
+  allowed[1] = wanted[1];
+  return 0u;
 }
 
 using UiMgrDispatchMouseFn = void (*)(void* ui_mgr, void* ev);
@@ -2304,10 +2463,6 @@ HookStats InstallInputBattleHooks() {
                            reinterpret_cast<void*>(&HookedMinimalHudRender),
                            reinterpret_cast<void**>(&g_orig_minimal_hud_render),
                            "MINIMAL_HUD::Render_hide_hud"));
-    record(PatchVtableSlot(addr::kVtUiManagerRenderSlot, addr::kFnUiManagerRenderExpected,
-                           reinterpret_cast<void*>(&HookedUiManagerRender),
-                           reinterpret_cast<void**>(&g_orig_ui_mgr_render),
-                           "UI_MANAGER::Render_hide_hud"));
 
     static constexpr uint8_t kPreGetBottomHudCrop[16] = {
         0x55, 0x48, 0x89, 0xe5, 0x41, 0x56, 0x53, 0x48,
@@ -2339,6 +2494,25 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void*>(&HookedBattleAnalyserUpdate),
                          reinterpret_cast<void**>(&g_orig_battle_analyser_update),
                          "BATTLE_ANALYSER::Update_always_attack"));
+    static constexpr uint8_t kPreAttackSetFlags[16] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+                                                       0x53, 0x48, 0x81, 0xec, 0x68, 0x01, 0x00, 0x00};
+    record(InstallDetour(addr::kFnAttackTacticSetFlags, 16, kPreAttackSetFlags,
+                         sizeof(kPreAttackSetFlags), reinterpret_cast<void*>(&HookedAttackSetFlags),
+                         reinterpret_cast<void**>(&g_orig_attack_set_flags),
+                         "AI_TACTIC_ATTACK_BATTLEGROUP::SetFlags_always_attack"));
+    static constexpr uint8_t kPreAttackChangeFormation[14] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41,
+                                                              0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x50};
+    record(InstallDetour(addr::kFnAttackChangeFormationNext, 14, kPreAttackChangeFormation,
+                         sizeof(kPreAttackChangeFormation),
+                         reinterpret_cast<void*>(&HookedAttackChangeFormationNext),
+                         reinterpret_cast<void**>(&g_orig_attack_change_formation_next),
+                         "AI_TACTIC_ATTACK_BATTLEGROUP::CHANGE_FORMATION_next"));
+    static constexpr uint8_t kPreAttackReform[15] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56,
+                                                     0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x10};
+    record(InstallDetour(addr::kFnAttackReformNext, 15, kPreAttackReform, sizeof(kPreAttackReform),
+                         reinterpret_cast<void*>(&HookedAttackReformNext),
+                         reinterpret_cast<void**>(&g_orig_attack_reform_next),
+                         "AI_TACTIC_ATTACK_BATTLEGROUP::REFORM_next"));
   }
 
   if (cfg.cmd_drag || cfg.m2ex_mode) {
@@ -2410,6 +2584,24 @@ HookStats InstallInputBattleHooks() {
                          "SetRenderStateFlags"));
   }
 
+  // Escape menu: the pointer may leave the game while it is open, in every display mode.
+  record(PatchVtableSlot(addr::kVtUiManagerRenderSlot, addr::kFnUiManagerRenderExpected,
+                         reinterpret_cast<void*>(&HookedUiManagerRender),
+                         reinterpret_cast<void**>(&g_orig_ui_mgr_render),
+                         "UI_MANAGER::Render"));
+  static constexpr uint8_t kPreConstrainCursor[18] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41,
+      0x54, 0x53, 0x48, 0x83, 0xec, 0x30, 0x41, 0x89, 0xce};
+  record(InstallDetour(addr::kFnConstrainCursorToWindow, 18, kPreConstrainCursor,
+                       sizeof(kPreConstrainCursor), reinterpret_cast<void*>(&HookedConstrainCursor),
+                       reinterpret_cast<void**>(&g_orig_constrain_cursor), "ConstrainCursorToWindow"));
+  static constexpr uint8_t kPreWarpCursor[20] = {
+      0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+      0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38, 0x49, 0x89, 0xf7};
+  record(InstallDetour(addr::kFnWarpCursor, 20, kPreWarpCursor, sizeof(kPreWarpCursor),
+                       reinterpret_cast<void*>(&HookedWarpCursor),
+                       reinterpret_cast<void**>(&g_orig_warp_cursor), "WarpCursor"));
+
   if (cfg.windowed) {
     // Allow SetMouseBoundsRect (0x100eb68e0) to keep mouse_mgr+0x0C updated, then jump to
     // the unconstrained exit (`xorl %r15d, %r15d; jmp 0x100e0cb31`).
@@ -2429,13 +2621,6 @@ HookStats InstallInputBattleHooks() {
                          reinterpret_cast<void*>(&HookedApplyMouseAssociated),
                          reinterpret_cast<void**>(&g_orig_apply_mouse_associated),
                          "ApplyMouseAssociated"));
-
-    static constexpr uint8_t kPreWarpCursor[20] = {
-        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
-        0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x38, 0x49, 0x89, 0xf7};
-    record(InstallDetour(addr::kFnWarpCursor, 20, kPreWarpCursor, sizeof(kPreWarpCursor),
-                         reinterpret_cast<void*>(&HookedWarpCursor),
-                         reinterpret_cast<void**>(&g_orig_warp_cursor), "WarpCursor"));
   }
 
   return stats;

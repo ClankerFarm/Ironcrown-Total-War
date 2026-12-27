@@ -69,8 +69,16 @@ queued, and the answer says why (not enough money, no free recruitment slot, or 
 | Command | Does |
 | --- | --- |
 | `refill_mp [faction]` | Full movement points for every character of a faction. |
-| `unlimited_movement [on\|off]` | Refills your faction's movement and disables movement charges until turned off or the game exits. Impassable terrain and other campaign restrictions still apply. |
+| `unlimited_movement` | Toggles free movement for your faction. Turning it on also refills movement. Off at every game start. Impassable terrain and other campaign restrictions still apply. |
 | `movement_status` | Shows whether unlimited movement is active for your faction. |
+
+## Battles
+
+| Command | Does |
+| --- | --- |
+| `always_win` | Toggles winning every auto battle on the campaign map, attacking or defending. Off at every game start. Battles between other factions, battles you fight yourself and player against player are not changed. |
+
+The game's own `auto_win <attacker\|defender>` works too, but only for the next auto battle, and you must name the winning side.
 
 ## Diplomacy
 

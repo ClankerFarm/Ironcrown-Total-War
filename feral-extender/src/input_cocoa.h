@@ -24,6 +24,12 @@ void InstallCocoaDisplayDiagnostics();
 
 // Live runtime context queries against Feral globals.
 bool IsTextInputActive();
+// The Escape menu (battle or campaign) is on screen. UpdateEscapeMenuState runs once per drawn frame.
+bool IsEscapeMenuOpen();
+void UpdateEscapeMenuState(const void* ui_mgr);
+// Lets the pointer leave the game and shows the menu bar and Dock at the screen edges, or puts the
+// game's own full screen back. Safe to repeat.
+void SetPointerFreeForMenu(bool free);
 bool IsStratCameraActive();
 bool IsBattleCameraActive();
 bool IsRtsBattleCameraActive();

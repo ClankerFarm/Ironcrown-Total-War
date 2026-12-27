@@ -46,6 +46,8 @@ ParseEduEntryFn g_orig_parse_edu_entry = nullptr;
 UiDisbandUnitFn g_orig_ui_disband_unit = nullptr;
 DevconExecuteFn g_orig_devcon_execute = nullptr;
 CharacterDebitMpFn g_orig_character_debit_mp = nullptr;
+using AutoBattleRunFn = void (*)(void*, uint32_t);
+AutoBattleRunFn g_orig_auto_battle_run = nullptr;
 WeatherSelectPatternFn g_orig_weather_select_pattern = nullptr;
 FeralPrefsGetBoolFn g_orig_feral_prefs_get_bool = nullptr;
 AvailConstrPopFn g_orig_avail_constr_pop = nullptr;
@@ -61,6 +63,7 @@ uint32_t g_weather_reroll_state = 0x5a17c391u;
 // Faction number whose moves are free, or -1. A number, not the FACTION pointer: that one changes
 // when a save is loaded, and could then belong to another faction.
 int32_t g_unlimited_movement_id = -1;
+bool g_always_win = false;  // always_win: in memory only, so off at every game start
 bool g_faction_names_loaded = false;
 
 void WriteConsoleOut(char* out_buf, const std::string& text) {
@@ -577,6 +580,45 @@ void HookedCharacterDebitMp(void* ch, uint8_t sync_army, float cost) {
     }
   }
   g_orig_character_debit_mp(ch, sync_army, cost);
+}
+
+bool AllianceHasHuman(const uint8_t* alliance) {
+  if (!alliance) return false;
+  auto human = [](const uint8_t* slot) {
+    void* army = *reinterpret_cast<void* const*>(slot);
+    void* faction = army ? GameFn<void* (*)(void*)>(addr::kFnArmyGetFaction)(army) : nullptr;
+    return faction && *reinterpret_cast<const int32_t*>(static_cast<const char*>(faction) + 0x1A0) == 1;
+  };
+  const uint32_t armies = *reinterpret_cast<const uint32_t*>(alliance + addr::kAllianceArmyCount);
+  for (uint32_t i = 0; i < armies && i < 64u; ++i) {
+    if (human(alliance + addr::kAllianceArmies + i * 0x80u)) return true;
+  }
+  const uint32_t late = *reinterpret_cast<const uint32_t*>(alliance + addr::kAllianceLateArmyCount);
+  for (uint32_t i = 0; i < late && i < 8u; ++i) {
+    if (human(alliance + addr::kAllianceLateArmies + i * 0x18u)) return true;
+  }
+  return false;
+}
+
+// always_win: names the player's side as the winner, exactly as the game's own auto_win does, just
+// before an auto battle on the campaign map is worked out. A fought battle left early is not touched.
+void HookedAutoBattleRun(void* resolver, uint32_t campaign) {
+  auto* battle = *GamePtr<uint8_t*>(addr::kBattlePtr);
+  if (g_always_win && (campaign & 0xFFu) != 0u && battle &&
+      resolver == battle + addr::kBattleAutoResolver) {
+    auto* res = static_cast<uint8_t*>(resolver);
+    const bool attacker = AllianceHasHuman(GameFn<uint8_t* (*)(void*)>(addr::kFnBattleAttackers)(battle));
+    const bool defender = AllianceHasHuman(GameFn<uint8_t* (*)(void*)>(addr::kFnBattleDefenders)(battle));
+    const int side = mfmtw::qol::AlwaysWinSide(attacker, defender, res[addr::kAutoBattleForced] != 0u);
+    if (side >= 0) {
+      res[addr::kAutoBattleForced] = 1u;
+      res[addr::kAutoBattleAttackerWins] = static_cast<uint8_t>(side);
+      res[addr::kAutoBattleQuitter] = 0u;
+      mfmtw::qol::DiagLog("console", "always_win: your side (%s) wins this auto battle",
+                          side == 1 ? "attacker" : "defender");
+    }
+  }
+  g_orig_auto_battle_run(resolver, campaign);
 }
 
 uint32_t RefillFactionMovement(void* faction) {
@@ -1290,8 +1332,10 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
         }
         break;
       }
-      case K::UnlimitedMovement:
-        if (parsed.target == "off") {
+      case K::UnlimitedMovement: {
+        void* player = LookupPlayerFaction();
+        const bool is_on = player && FactionNumber(player) == g_unlimited_movement_id;
+        if (parsed.target == "off" || (parsed.target == "toggle" && is_on)) {
           g_unlimited_movement_id = -1;
           WriteConsoleOut(out_buf, "Unlimited movement is off.");
           ok = true;
@@ -1300,12 +1344,18 @@ uint8_t HookedDevconExecuteCommand(void* devcon, const char* cmdline, char* out_
           if (void* fac = FindFactionByNameOrPlayer({}, err, sizeof(err))) {
             RefillFactionMovement(fac);
             g_unlimited_movement_id = FactionNumber(fac);
-            WriteConsoleOut(out_buf, "Unlimited movement is on for your faction.");
+            WriteConsoleOut(out_buf, "Unlimited movement is on.");
             ok = true;
           } else {
             WriteConsoleOut(out_buf, err);
           }
         }
+        break;
+      }
+      case K::AlwaysWin:
+        g_always_win = parsed.target == "on" || (parsed.target == "toggle" && !g_always_win);
+        WriteConsoleOut(out_buf, g_always_win ? "Always win is on." : "Always win is off.");
+        ok = true;
         break;
       case K::MovementStatus: {
         void* player = LookupPlayerFaction();
@@ -1769,6 +1819,14 @@ HookStats InstallCampaignUiHooks() {
                          reinterpret_cast<void*>(&HookedCharacterDebitMp),
                          reinterpret_cast<void**>(&g_orig_character_debit_mp),
                          "CHARACTER::DebitMp"));
+
+    static constexpr uint8_t kPreAutoBattle[20] = {
+        0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
+        0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0x88, 0x08, 0x00, 0x00};
+    record(InstallDetour(addr::kFnAutoBattleRun, 20, kPreAutoBattle, sizeof(kPreAutoBattle),
+                         reinterpret_cast<void*>(&HookedAutoBattleRun),
+                         reinterpret_cast<void**>(&g_orig_auto_battle_run),
+                         "AUTO_BATTLE::Run_always_win"));
   }
 
   if (cfg.no_adoption_offers) {

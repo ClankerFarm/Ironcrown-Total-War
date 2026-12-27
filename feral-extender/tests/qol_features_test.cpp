@@ -579,11 +579,23 @@ void TestConsoleParser() {
   using K = ParsedExtraCommand::Kind;
   {
     auto p = ParseExtraConsoleCommand("unlimited_movement");
+    assert(p.kind == K::UnlimitedMovement && p.valid && p.target == "toggle");
+    p = ParseExtraConsoleCommand("unlimited_movement on");
     assert(p.kind == K::UnlimitedMovement && p.valid && p.target == "on");
     p = ParseExtraConsoleCommand("infinite_mp OFF");
     assert(p.kind == K::UnlimitedMovement && p.valid && p.target == "off");
     assert(!ParseExtraConsoleCommand("unlimited_movement sometimes").valid);
+    assert(!ParseExtraConsoleCommand("unlimited_movement toggle").valid);
     assert(!ParseExtraConsoleCommand("unlimited_movement on extra").valid);
+    p = ParseExtraConsoleCommand("always_win");
+    assert(p.kind == K::AlwaysWin && p.valid && p.target == "toggle");
+    p = ParseExtraConsoleCommand("always_win OFF");
+    assert(p.kind == K::AlwaysWin && p.valid && p.target == "off");
+    assert(!ParseExtraConsoleCommand("always_win defender").valid);
+    assert(!ParseExtraConsoleCommand("always_win on extra").valid);
+    assert(AlwaysWinSide(true, false, false) == 1 && AlwaysWinSide(false, true, false) == 0);
+    assert(AlwaysWinSide(false, false, false) == -1 && AlwaysWinSide(true, true, false) == -1);
+    assert(AlwaysWinSide(true, false, true) == -1);
     p = ParseExtraConsoleCommand("movement_status");
     assert(p.kind == K::MovementStatus && p.valid);
   }
@@ -1529,6 +1541,41 @@ void TestBatch1Helpers() {
   for (const uint32_t other : {0u, 3u, 5u, 6u, 7u, 8u, 10u}) {
     assert(AlwaysAttackSituation(other, 2u, true, false) == other);
   }
+
+  // An attack may not stand still: it marches after 30 seconds of lining up, also when split in parts.
+  {
+    AttackProgress p;
+    for (uint32_t t = 1000; t < 1300; ++t) TrackAttack(p, kStepReform, t);
+    assert(!p.march);
+    TrackAttack(p, kStepReform, 1300);
+    assert(p.march && !p.charge);
+    TrackAttack(p, kStepMoveToTarget, 1350);
+    assert(p.march);  // No going back to lining up.
+    TrackAttack(p, kStepFight, 1360);
+    assert(!p.march && p.waiting == 0u);
+    for (uint32_t t = 1360; t <= 1360 + kAttackMaxShootTicks; t += 10) TrackAttack(p, kStepShootout, t);
+    assert(p.march && p.charge);
+    TrackAttack(p, kStepReform, 5);  // A new battle starts from nothing.
+    assert(!p.march && !p.charge);
+    for (uint32_t t = 5; t < 5000; t += 10) TrackAttack(p, kStepMoveToTarget, t);
+    assert(!p.march);  // Marching is not standing still.
+  }
+  for (const uint32_t open : {0u, 1u, 2u}) {
+    assert(AlwaysAttackMayPush(open, kPlanAttack, false));
+    assert(!AlwaysAttackMayPush(open, kPlanAttack, true));
+    assert(!AlwaysAttackMayPush(open, kPlanDefend, false));
+  }
+  // A campaign script may not hold an enemy army back in the open, but may in sieges and sallies.
+  for (const uint32_t passive : {kPlanDefend, kPlanDefendCrossing, kPlanHide, kPlanAmbush, kPlanWithdraw}) {
+    assert(AlwaysAttackDropsScriptedPlan(2u, passive, true, false));
+    assert(!AlwaysAttackDropsScriptedPlan(2u, passive, false, false));
+    assert(!AlwaysAttackDropsScriptedPlan(2u, passive, true, true));
+    assert(!AlwaysAttackDropsScriptedPlan(kBattleTypeSiege, passive, true, false));
+    assert(!AlwaysAttackDropsScriptedPlan(kBattleTypeSally, passive, true, false));
+  }
+  assert(!AlwaysAttackDropsScriptedPlan(2u, kPlanAttack, true, false));
+  assert(!AlwaysAttackMayPush(kBattleTypeSiege, kPlanAttack, false));
+  assert(!AlwaysAttackMayPush(kBattleTypeSally, kPlanAttack, false));
 
   // Command+U: the army never leaves or hides, and the AI's own choice to attack or hold is kept.
   for (const uint32_t idle : {kPlanWithdraw, kPlanHide, kPlanScout}) {
