@@ -794,9 +794,16 @@ ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline) {
     return parse_opt_faction(K::RefillMp, "err: usage: refill_mp [faction]");
   if (cmd == "unlimited_movement" || cmd == "infinite_mp") {
     out.kind = K::UnlimitedMovement;
-    out.target = toks.size() > 1 ? ToLower(toks[1]) : "on";
-    out.valid = toks.size() <= 2 && (out.target == "on" || out.target == "off");
-    if (!out.valid) out.error = "err: usage: unlimited_movement [on|off]";
+    out.target = toks.size() > 1 ? ToLower(toks[1]) : "toggle";
+    out.valid = toks.size() == 1 || (toks.size() == 2 && (out.target == "on" || out.target == "off"));
+    if (!out.valid) out.error = "err: usage: unlimited_movement";
+    return out;
+  }
+  if (cmd == "always_win") {
+    out.kind = K::AlwaysWin;
+    out.target = toks.size() > 1 ? ToLower(toks[1]) : "toggle";
+    out.valid = toks.size() == 1 || (toks.size() == 2 && (out.target == "on" || out.target == "off"));
+    if (!out.valid) out.error = "err: usage: always_win";
     return out;
   }
   if (cmd == "movement_status") {
@@ -882,6 +889,11 @@ ParsedExtraCommand ParseExtraConsoleCommand(const std::string& cmdline) {
   return out;
 }
 
+int AlwaysWinSide(bool attacker_human, bool defender_human, bool already_forced) {
+  if (already_forced || attacker_human == defender_human) return -1;
+  return attacker_human ? 1 : 0;
+}
+
 const std::vector<std::string>& ExtraHelpLines() {
   static const std::vector<std::string> lines = {
       "-- Ironcrown Feral: expanded console --",
@@ -890,7 +902,8 @@ const std::vector<std::string>& ExtraHelpLines() {
       "Testing: build_everything <sett> | recruit_everything <sett> (free, all it can have)",
       "Realm-wide: finish_all_buildings [faction] | finish_all_recruitment [faction]",
       "People: add_population <sett> <amt> | max_population [faction] | refill_pools [faction]",
-      "Movement: refill_mp [faction] | unlimited_movement [on|off] | movement_status",
+      "Movement: refill_mp [faction] | unlimited_movement | movement_status",
+      "Battles: always_win (you win every auto battle)",
       "Diplomacy: force_ally | force_peace | force_war <faction> [other]",
       "Diplomacy: ally_all | peace_all | war_all [faction] | yesman [on|off]",
       "Conquest: annex <settlement> (it becomes yours)",
@@ -1421,6 +1434,37 @@ uint32_t AlwaysAttackSituation(uint32_t situation, uint32_t battle_type, bool de
     default:
       return situation;
   }
+}
+
+void TrackAttack(AttackProgress& p, uint32_t step, uint32_t tick) {
+  if (!p.seen || tick < p.tick || tick - p.tick > kAttackGapTicks) {
+    p = AttackProgress{};
+    p.seen = true;
+    p.tick = tick;
+  }
+  const uint32_t passed = tick - p.tick;
+  p.tick = tick;
+  if (step == kStepFight) {
+    p.waiting = p.shooting = 0u;
+    p.march = p.charge = false;
+  } else if (step == kStepShootout) {
+    p.shooting += passed;
+  } else if (step != kStepMoveToTarget) {
+    p.waiting += passed;
+  }
+  if (p.waiting >= kAttackMaxWaitTicks) p.march = true;
+  if (p.shooting >= kAttackMaxShootTicks) p.march = p.charge = true;
+}
+
+bool AlwaysAttackMayPush(uint32_t battle_type, uint32_t plan, bool human_side) {
+  return !human_side && plan == kPlanAttack && battle_type != kBattleTypeSiege &&
+         battle_type != kBattleTypeSally;
+}
+
+bool AlwaysAttackDropsScriptedPlan(uint32_t battle_type, uint32_t plan, bool deployed, bool human_side) {
+  if (human_side || !deployed) return false;
+  if (battle_type == kBattleTypeSiege || battle_type == kBattleTypeSally) return false;
+  return plan >= kPlanDefend && plan <= kPlanWithdraw;  // Defend, hide, lie in wait, scout, leave.
 }
 
 uint32_t HandedOverPlan(uint32_t plan, uint32_t battle_type, bool defender) {

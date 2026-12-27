@@ -84,12 +84,18 @@ void HookedComputeCameraEyeLook(void* view, float out_eye[3], float out_look[3],
   bool reset_yaw = false;
   float mmb_dx = 0.0f;
   ConsumeStratCameraInput(&q_down, &e_down, &mmb_dx, &reset_yaw);
+  const bool frozen = IsEscapeMenuOpen();
+  if (frozen) {
+    q_down = e_down = reset_yaw = false;
+    mmb_dx = 0.0f;
+  }
 
   const auto& cfg = mfmtw::qol::GetConfig();
   const bool enabled = cfg.campaign_rotate_camera || cfg.free_look;
   bool look_moved = false;
   if (cfg.free_look) {
-    const FreeLookInput look = ConsumeFreeLookInput();
+    FreeLookInput look = ConsumeFreeLookInput();
+    if (frozen) look = {};
     if (look.reset || reset_yaw) g_strat_returning = true;
     reset_yaw = false;  // Ease back instead of jumping.
     look_moved = look.dx != 0.0f || look.dy != 0.0f;
@@ -468,6 +474,7 @@ RtsCamHandleInputFn g_orig_rts_handle_input = nullptr;
 // The RTS camera moves by the view direction flattened to the ground, so a steep tilt would make
 // it crawl. Moves are given the direction of the normal tilt instead.
 void HookedRtsHandleInput(void* cam, int32_t cmd, float amount) {
+  if (IsEscapeMenuOpen()) return;
   auto* mgr = *GamePtr<uint8_t*>(addr::kCameraManagerPtr);
   if (!g_look.pitch_set || !mgr) {
     g_orig_rts_handle_input(cam, cmd, amount);
@@ -485,6 +492,14 @@ void HookedRtsHandleInput(void* cam, int32_t cmd, float amount) {
   g_orig_rts_handle_input(cam, cmd, amount);
   dir[0] = saved_x;
   dir[2] = saved_z;
+}
+
+// Every other camera the player steers, by vtable: no moving while the Escape menu is open.
+template <int kCamera>
+RtsCamHandleInputFn g_orig_cam_input = nullptr;
+template <int kCamera>
+void HookedCamInput(void* cam, int32_t cmd, float amount) {
+  if (!IsEscapeMenuOpen()) g_orig_cam_input<kCamera>(cam, cmd, amount);
 }
 
 void TurnRtsCamera(float dyaw) {
@@ -521,6 +536,7 @@ bool TickBattleFreeLook(void* cam_mgr, float dt) {
   if (gap || !IsBattleCameraActive()) g_look = {};  // A new battle starts with the normal view.
 
   const FreeLookInput in = ConsumeFreeLookInput();
+  if (IsEscapeMenuOpen()) return false;
   const bool rts = IsRtsBattleCameraActive();
   if (!rts && !IsTotalWarBattleCameraActive()) return false;
   if (g_look.active && g_look.rts != rts) g_look = {};
@@ -1216,12 +1232,33 @@ HookStats InstallCameraSpeedHooks() {
                       "CAM_MGR::PushAboveObstacles_skip_buildings"));
   }
 
-  if (cfg.free_look) {
-    record(PatchVtableSlot(addr::kVtRtsCamHandleInputSlot, addr::kFnRtsCamHandleInputExpected,
-                           reinterpret_cast<void*>(&HookedRtsHandleInput),
-                           reinterpret_cast<void**>(&g_orig_rts_handle_input),
-                           "CAM_CONTROLLER_RTS::HandleInput_free_look"));
-  }
+  record(PatchVtableSlot(addr::kVtRtsCamHandleInputSlot, addr::kFnRtsCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedRtsHandleInput),
+                         reinterpret_cast<void**>(&g_orig_rts_handle_input),
+                         "CAM_CONTROLLER_RTS::HandleInput"));
+  record(PatchVtableSlot(addr::kVtTwCamHandleInputSlot, addr::kFnTwCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<0>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<0>), "CAM_CONTROL_TW::HandleInput"));
+  record(PatchVtableSlot(addr::kVtRtmCamHandleInputSlot, addr::kFnRtmCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<1>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<1>), "RTM_CAM::HandleInput"));
+  record(PatchVtableSlot(addr::kVtTrackUnitCamHandleInputSlot, addr::kFnTrackCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<2>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<2>),
+                         "CAM_CONTROL_TRACK_UNIT::HandleInput"));
+  record(PatchVtableSlot(addr::kVtTrackGeneralCamHandleInputSlot, addr::kFnTrackCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<3>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<3>),
+                         "CAM_CONTROL_TRACK_GENERAL::HandleInput"));
+  record(PatchVtableSlot(addr::kVtTrackProjectileCamHandleInputSlot,
+                         addr::kFnTrackProjectileCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<4>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<4>),
+                         "CAM_CONTROL_TRACK_PROJECTILE::HandleInput"));
+  record(PatchVtableSlot(addr::kVtStratCamHandleInputSlot, addr::kFnStratCamHandleInputExpected,
+                         reinterpret_cast<void*>(&HookedCamInput<5>),
+                         reinterpret_cast<void**>(&g_orig_cam_input<5>),
+                         "CAM_CONTROL_STRATMAP::HandleInput"));
 
   if (cfg.tactical_zoom || cfg.free_look || (cfg.m2ex_mode && cfg.improved_camera)) {
     static constexpr uint8_t kPreCamMgrUpdate[20] = {

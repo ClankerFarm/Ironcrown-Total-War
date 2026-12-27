@@ -233,6 +233,13 @@ inline constexpr uint64_t kFnGtaUpdatePlans = 0x100293d20ULL;            // 17B 
 // BATTLE_ANALYSER::Update(gta + 0x18): +0 GTA*, +8 situation (see qol BattleSituation). Its only caller,
 // 0x100293bc0, turns the situation into the plan at gta+0xc unless a script fixed the plan (gta+8).
 inline constexpr uint64_t kFnBattleAnalyserUpdate = 0x1003b17e0ULL;      // 17B clean
+// AI_TACTIC_ATTACK_BATTLEGROUP. Its steps are objects with vtable +0 = "which step next" (null: stay).
+// ReformNext only leaves once enough soldiers are in place; there is no time limit in the game.
+inline constexpr uint64_t kFnAttackTacticSetFlags = 0x100a509d0ULL;     // 16B clean, (tactic, percent)
+inline constexpr uint64_t kFnAttackChangeFormationNext = 0x100a53170ULL;  // 14B clean
+inline constexpr uint64_t kFnAttackReformNext = 0x100a533c0ULL;           // 15B clean
+inline constexpr uint64_t kAttackTacticCurrent = 0x103a6abe0ULL;  // *: running tactic + 0x60
+inline constexpr uint64_t kAttackStepMoveToTarget = 0x101fb5770ULL;
 inline constexpr uint64_t kFnUnitResetAiOrderState = 0x100336950ULL;
 inline constexpr uint64_t kFnUnitIsActive = 0x1002a9cd0ULL;
 inline constexpr uint64_t kFnUnitIsRoutingOrWithdrawing = 0x1002a9cb0ULL;
@@ -384,6 +391,20 @@ inline constexpr uint64_t kFnCharacterReleaseArmy = 0x1008afd40ULL; // void(char
 inline constexpr uint64_t kFnCharacterRetireCaptain = 0x1008b02e0ULL;  // void(character), as on entering a town
 inline constexpr uint64_t kFnArmySetFaction = 0x100bc8270ULL;
 inline constexpr uint64_t kFnArmyGetFaction = 0x100bbe220ULL;
+// Auto battles. Resolver = battle + 0x11480; run(resolver, u8 campaign): 1 for an auto battle on the
+// campaign map, 0 when a fought battle was left early. Console auto_win fills the forced winner.
+inline constexpr uint64_t kFnAutoBattleRun = 0x10076a190ULL;  // 20B clean
+inline constexpr uint64_t kBattlePtr = 0x103a11198ULL;
+inline constexpr uint64_t kBattleAutoResolver = 0x11480ULL;
+inline constexpr uint64_t kAutoBattleForced = 0x58ULL;        // u8, cleared after each battle
+inline constexpr uint64_t kAutoBattleAttackerWins = 0x59ULL;  // u8
+inline constexpr uint64_t kAutoBattleQuitter = 0x5AULL;       // u8, a battle left early
+inline constexpr uint64_t kFnBattleAttackers = 0x100132c20ULL;  // alliance*(battle)
+inline constexpr uint64_t kFnBattleDefenders = 0x100132c40ULL;
+inline constexpr uint64_t kAllianceArmies = 0x88ULL;            // army* every 0x80
+inline constexpr uint64_t kAllianceArmyCount = 0x2080ULL;
+inline constexpr uint64_t kAllianceLateArmies = 0x20F0ULL;      // army* every 0x18
+inline constexpr uint64_t kAllianceLateArmyCount = 0x21B0ULL;
 inline constexpr uint64_t kFnArmyCreateCaptain = 0x100bc5c80ULL;
 inline constexpr uint64_t kFnBattleRegisterArmy = 0x10012dc30ULL;  // 20B clean
 inline constexpr uint64_t kFnArmyMerge = 0x100bcdd70ULL;           // 17B clean
@@ -436,6 +457,7 @@ inline constexpr uint64_t kPatchSlashScanSites[4] = {
 // ── Windowed-mode mouse confinement & warp hooks ─────────────────────────────
 // Feral's mouse manager; its first byte is 1 while the pointer follows the mouse.
 inline constexpr uint64_t kMouseManager = 0x103979560ULL;
+inline constexpr uint64_t kFnSetMouseAssociated = 0x100e92be0ULL;      // (mouse_mgr, u8): stores and applies
 inline constexpr uint64_t kFnConstrainCursorToWindow = 0x100e0c870ULL; // 18B clean
 inline constexpr uint64_t kFnApplyMouseAssociated = 0x100eb6be0ULL;    // 18B clean
 inline constexpr uint64_t kFnWarpCursor = 0x100eb68f0ULL;              // 20B clean
@@ -787,6 +809,21 @@ inline constexpr uint64_t kScriptCounterTablePtrPtr = 0x1038cd7a8ULL;
 inline constexpr uint64_t kBattleCamHeight = 0x101faf29cULL;
 inline constexpr uint64_t kBattleRtsTargetXyz = 0x103a69d68ULL;      // float[3] RTS camera focus target
 inline constexpr uint64_t kBattleRtsYaw = 0x103a69d74ULL;            // uint16 heading, 0 = +z, grows to +x
+// The Escape menu: END_BATTLE_DIALOG, END_STRAT_DIALOG and the two editor variants. While open it is the
+// UI manager's modal widget (+0x88).
+inline constexpr uint64_t kVtEscapeMenus[4] = {0x101e8abc8ULL, 0x101e8a720ULL, 0x101ead838ULL, 0x101e619f0ULL};
+// CAM_CONTROLLER vtable +0x28, HandleInput(cam, int32 cmd, float amount): keys, wheel and screen edges.
+inline constexpr uint64_t kVtTwCamHandleInputSlot = 0x101e382a0ULL;
+inline constexpr uint64_t kFnTwCamHandleInputExpected = 0x1003912f0ULL;
+inline constexpr uint64_t kVtRtmCamHandleInputSlot = 0x101e5f3a0ULL;
+inline constexpr uint64_t kFnRtmCamHandleInputExpected = 0x1005ba6c0ULL;
+inline constexpr uint64_t kVtTrackUnitCamHandleInputSlot = 0x101e7eac8ULL;
+inline constexpr uint64_t kVtTrackGeneralCamHandleInputSlot = 0x101e7eb98ULL;
+inline constexpr uint64_t kFnTrackCamHandleInputExpected = 0x10078def0ULL;  // both of the above
+inline constexpr uint64_t kVtTrackProjectileCamHandleInputSlot = 0x101e7eb30ULL;
+inline constexpr uint64_t kFnTrackProjectileCamHandleInputExpected = 0x10078e820ULL;
+inline constexpr uint64_t kVtStratCamHandleInputSlot = 0x101e249b0ULL;
+inline constexpr uint64_t kFnStratCamHandleInputExpected = 0x100357060ULL;
 inline constexpr uint64_t kVtRtsCamHandleInputSlot = 0x101e38308ULL; // CAM_CONTROLLER_RTS vtable +0x28
 inline constexpr uint64_t kFnRtsCamHandleInputExpected = 0x100391f50ULL; // void (cam, int32 cmd, float amount)
 inline constexpr uint64_t kFnCamMgrSetEyeLook = 0x100505110ULL;      // void (cam_mgr, eye[3], look[3], u8 smooth)

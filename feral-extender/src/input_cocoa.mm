@@ -174,6 +174,48 @@ void SetPointerCaptured(bool captured) {
   CGAssociateMouseAndMouseCursorPosition(!captured);
 }
 
+}  // namespace
+
+void SetPointerFreeForMenu(bool free) {
+  dispatch_async(dispatch_get_main_queue(), ^{
+    static bool options_changed = false, was_detached = false;
+    static NSApplicationPresentationOptions before = 0;
+    constexpr NSApplicationPresentationOptions kReveal =
+        NSApplicationPresentationAutoHideDock | NSApplicationPresentationAutoHideMenuBar;
+    constexpr NSApplicationPresentationOptions kHidden =
+        NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar;
+    if (free != IsEscapeMenuOpen()) return;  // Already out of date.
+    auto* mouse = GamePtr<uint8_t>(addr::kMouseManager);
+    auto associate = GameFn<void (*)(void*, uint8_t)>(addr::kFnSetMouseAssociated);
+    @try {
+      if (free) {
+        SetPointerCaptured(false);
+        if (*mouse == 0) {
+          was_detached = true;
+          associate(mouse, 1u);
+        }
+        const NSApplicationPresentationOptions now = NSApp.currentSystemPresentationOptions;
+        if (NSApp.active && (now & kHidden) != 0 && (now & NSApplicationPresentationFullScreen) == 0) {
+          before = now;
+          options_changed = true;
+          NSApp.presentationOptions = kReveal;
+          mfmtw::qol::DiagLog("display", "Escape menu: pointer free (options %lu, detached %d)",
+                              static_cast<unsigned long>(now), was_detached ? 1 : 0);
+        }
+      } else {
+        if (options_changed) NSApp.presentationOptions = before;
+        options_changed = false;
+        if (was_detached && *mouse != 0) associate(mouse, 0u);
+        was_detached = false;
+      }
+    } @catch (NSException* e) {
+      std::fprintf(stderr, "[ironcrown-feral] Escape menu: %s\n", e.reason.UTF8String);
+    }
+  });
+}
+
+namespace {
+
 // Only clicks the game window itself takes: a focus-acquiring click (window not yet key)
 // and clicks outside the content view are left to Feral, as is the release of such a press.
 bool g_rescue_down_noted[2] = {false, false};

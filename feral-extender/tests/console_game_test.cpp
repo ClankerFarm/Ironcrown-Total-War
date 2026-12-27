@@ -3,7 +3,7 @@
 // and typed lines go through its real DEVCON::execute_command with the Ironcrown hook installed.
 // The campaign is a small stand-in. Skipped (exit 0) when no game executable is given.
 //
-//   console_game_test <path to the Medieval II executable> [<a mod's data folder> [many-factions | return-to-city | animations | region-tags | map-figures | always-attack]]
+//   console_game_test <path to the Medieval II executable> [<a mod's data folder> [many-factions | return-to-city | animations | region-tags | map-figures | always-attack | escape-menu]]
 #include <dlfcn.h>
 #include <mach-o/loader.h>
 #include <signal.h>
@@ -1702,8 +1702,65 @@ uint32_t PlanOf(const BattleSide& s) {
   return Get<uint32_t>(gta, 0xC);
 }
 
+// The game's own attack tactic, lining up with `formed` percent of its soldiers in place, looked at every
+// second for `seconds`. Returns true when it goes on to march, and at which second.
+struct LineUp {
+  uint32_t type = 2, plan = 1;
+  bool human = false;
+  uint32_t formed = 50;
+  uint32_t first_step = 1;  // 0 change formation, 1 line up
+};
+int MarchesAfter(const LineUp& s, int seconds) {
+  alignas(16) static char battle[0x12000], alliance[0x21e0], gta[0x968], army[0x400], faction[0x400];
+  alignas(16) static char tactic[0x2800], detachment[0x100], objective[0x240], group[0x200], tmpl[0x100];
+  alignas(16) static char config[0x100], phase[0x100], unit[0x10];
+  static void* config_ptr = config;
+  static void* groups[1] = {group};
+  for (auto [p, n] : {std::pair<char*, size_t>{battle, sizeof(battle)}, {alliance, sizeof(alliance)},
+                      {gta, sizeof(gta)}, {army, sizeof(army)}, {faction, sizeof(faction)},
+                      {tactic, sizeof(tactic)}, {detachment, sizeof(detachment)}, {phase, sizeof(phase)},
+                      {objective, sizeof(objective)}, {group, sizeof(group)}, {unit, sizeof(unit)}}) {
+    std::memset(p, 0, n);
+  }
+  config[0x68] = 1;
+  *GamePtr<void*>(0x101dcb0a8ULL) = &config_ptr;
+  *GamePtr<void*>(addr::kBattleStatePtr) = battle;
+  Set(battle, 4, s.type);
+  Set(alliance, 0x2080, uint32_t{1});
+  Set(alliance, 0x88, static_cast<void*>(army));
+  Set(army, 0x70, static_cast<void*>(faction));
+  Set(faction, 0x1A0, uint32_t{s.human ? 1u : 0u});
+  Set(gta, 0, static_cast<void*>(alliance));
+  Set(gta, 0x0C, s.plan);
+  GameFn<void (*)(void*)>(0x1008811b0ULL)(group);  // the enemy, an empty group
+  Set(group, 0, uint32_t{7});
+  Set(gta, 0x1A8, static_cast<void*>(groups));
+  Set(gta, 0x1B0, uint32_t{1});
+  Set(gta, 0x1B4, uint32_t{1});
+  Set(objective, 8, static_cast<void*>(gta));
+  Set(detachment, 8, static_cast<void*>(objective));
+  Set(tactic, 0, GamePtr<void>(0x101ed10a0ULL));
+  Set(tactic, 8, static_cast<void*>(detachment));
+  Set(tactic, 0x54, uint32_t{12});
+  Set(tactic, 0x58, uint32_t{7});
+  Set(tactic, 0xA0 + 0x48, static_cast<void*>(tmpl));  // the formation it is in ...
+  Set(tactic, 0xA0 + 0x50, uint8_t{1});
+  Set(tactic, 0x2748, static_cast<void*>(tmpl));       // ... is the one it wants
+  Set(tactic, 0x2700, s.formed);
+  Set(tactic, 0x2770, s.first_step);
+  *GamePtr<void*>(addr::kAttackTacticCurrent) = tactic + 0x60;
+  void* const march = GamePtr<void>(addr::kAttackStepMoveToTarget);
+  for (int second = 0; second <= seconds; ++second) {
+    Set(gta, 0x858, uint32_t(1000 + second * 10));
+    GameFn<void (*)(void*, uint32_t)>(addr::kFnAttackTacticSetFlags)(tactic, 0u);
+    const uint64_t next = s.first_step == 0 ? addr::kFnAttackChangeFormationNext : addr::kFnAttackReformNext;
+    if (GameFn<void* (*)(void*)>(next)(nullptr) == march) return second;
+  }
+  return -1;
+}
+
 int TestAlwaysAttack() {
-  enum : uint32_t { kAttack = 1, kDefend = 2, kWithdraw = 7, kStorm = 8, kHoldTown = 9, kSally = 10 };
+  enum : uint32_t { kAttack = 1, kDefend = 2, kFeature = 3, kWithdraw = 7, kStorm = 8, kHoldTown = 9, kSally = 10 };
   struct Case {
     const char* what;
     BattleSide side;
@@ -1721,7 +1778,12 @@ int TestAlwaysAttack() {
       {"besieger during a sally", {.type = 4}, kDefend, kDefend},
       {"garrison sallying out", {.type = 4, .defender = false}, kSally, kSally},
       {"the player's own side", {.human = true}, kDefend, kDefend},
-      {"plan fixed by a script", {.scripted_plan = kDefend}, kDefend, kDefend},
+      {"told to defend by a script", {.scripted_plan = kDefend}, kDefend, kAttack},
+      {"told to defend a feature by a script", {.scripted_plan = kFeature}, kFeature, kAttack},
+      {"told to attack by a script", {.scripted_plan = kAttack}, kAttack, kAttack},
+      {"besieged and told to hold by a script", {.type = 3, .scripted_plan = kDefend}, kDefend, kDefend},
+      {"sally and told to hold by a script", {.type = 4, .scripted_plan = kDefend}, kDefend, kDefend},
+      {"the player's side, told by a script", {.human = true, .scripted_plan = kFeature}, kFeature, kFeature},
   };
   auto run = [&](bool on) {
     for (const Case& c : cases) {
@@ -1730,14 +1792,142 @@ int TestAlwaysAttack() {
             "plan " + std::to_string(plan));
     }
   };
+  auto lines_up = [](const std::string& what, const LineUp& s, int want) {
+    const int got = MarchesAfter(s, 600);
+    Check(got == want, what, "marched after " + std::to_string(got) + " s");
+  };
   run(false);
+  lines_up("stock: half in place never marches", {}, -1);
+  lines_up("stock: all in place marches", {.formed = 100}, 0);
   mfmtw::qol::Config cfg;
   cfg.ai_always_attacks = true;
   mfmtw::qol::SetConfigForTest(cfg);
   Check(InstallInputBattleHooks().failed == 0, "hooks installed");
   run(true);
+  lines_up("switched on: half in place marches in the end", {}, 30);
+  lines_up("switched on: nobody in place marches in the end", {.formed = 0}, 30);
+  lines_up("switched on: all in place marches at once", {.formed = 100}, 0);
+  lines_up("switched on: stuck before lining up", {.formed = 10, .first_step = 0}, 30);
+  lines_up("switched on: a siege is left alone", {.type = 3}, -1);
+  lines_up("switched on: a sally is left alone", {.type = 4}, -1);
+  lines_up("switched on: the player's own side", {.human = true}, -1);
+  lines_up("switched on: a plan other than attack", {.plan = 2}, -1);
   std::printf("console_game_test (always attack): %d checks, %d failed\n", g_checks, g_failed);
   return g_failed == 0 ? 0 : 1;
+}
+
+// The Escape menu: while it is open the camera takes no input and the pointer may leave the window.
+int TestEscapeMenu() {
+  Check(InstallCameraSpeedHooks().failed == 0, "camera hooks installed");
+  Check(InstallInputBattleHooks().failed == 0, "input hooks installed");
+  alignas(16) static char ui[0x100], menu[0x500], other[0x500];
+  static void* widgets[3] = {nullptr, other, menu};
+  auto show = [&](void* modal, uint16_t count) {
+    Set(ui, 0x30, static_cast<void*>(widgets));
+    Set(ui, 0x3A, count);
+    Set(ui, 0x88, modal);
+    UpdateEscapeMenuState(ui);
+    return IsEscapeMenuOpen();
+  };
+  Set(other, 0, GamePtr<void>(0x101e47650ULL));  // END_DEPLOYMENT_SCROLL
+  Check(!show(nullptr, 3), "no dialog");
+  Check(!show(other, 3), "another dialog is not the Escape menu");
+  const uint64_t cams[] = {addr::kVtRtsCamHandleInputSlot, addr::kVtTwCamHandleInputSlot,
+                           addr::kVtRtmCamHandleInputSlot, addr::kVtTrackUnitCamHandleInputSlot,
+                           addr::kVtTrackGeneralCamHandleInputSlot,
+                           addr::kVtTrackProjectileCamHandleInputSlot, addr::kVtStratCamHandleInputSlot};
+  for (const uint64_t vt : addr::kVtEscapeMenus) {
+    Set(menu, 0, GamePtr<void>(vt));
+    Check(show(menu, 3), "the Escape menu is open");
+    for (const uint64_t slot : cams) {  // The game's own code would crash on this camera.
+      for (int32_t cmd = 0; cmd < 14; ++cmd) {
+        (*GamePtr<void (*)(void*, int32_t, float)>(slot))(nullptr, cmd, 1.0f);
+      }
+    }
+    const float wanted[2] = {-300.0f, 2000.0f};
+    float allowed[2] = {};
+    const uint32_t held = GameFn<uint32_t (*)(void*, const float*, float*, uint32_t)>(
+        addr::kFnConstrainCursorToWindow)(reinterpret_cast<void*>(8), wanted, allowed, 1u);
+    Check(!held && allowed[0] == wanted[0] && allowed[1] == wanted[1], "the pointer may leave the window");
+    Check(show(other, 3), "a dialog on top keeps it open");
+    Check(!show(nullptr, 3), "closed again");
+    Check(!show(menu, 2), "a dialog that is gone is not read");
+  }
+  std::printf("console_game_test (escape menu): %d checks, %d failed\n", g_checks, g_failed);
+  return g_failed == 0 ? 0 : 1;
+}
+
+// always_win through its hook on the game's auto battle. The body of that function is cut to its
+// return; what matters is the winner it is handed, and that the game's own end check respects it.
+void TestAlwaysWin() {
+  static constexpr uint8_t kReturn[] = {0x48, 0x81, 0xc4, 0x88, 0x08, 0x00, 0x00, 0x5b, 0x41,
+                                        0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0x5d, 0xc3};
+  WriteMemory(GameAddr(addr::kFnAutoBattleRun) + 20, kReturn, sizeof(kReturn), true);
+  alignas(16) static char battle[addr::kBattleAutoResolver + 0x100];
+  static char armies[4][0x200];
+  static char human[0x400];
+  static char ai[0x400];
+  Set(human, 0x1A0, int32_t{1});
+  Set(ai, 0x1A0, int32_t{0});
+  char* resolver = battle + addr::kBattleAutoResolver;
+  auto** current = GamePtr<char*>(addr::kBattlePtr);
+  char* before = *current;
+  *current = battle;
+  Set(battle, 0x24, uint32_t{1});  // the attacker is not simply the first side
+  Set(battle, 0x28, uint32_t{0});
+  auto side = [&](uint64_t getter) { return GameFn<char* (*)(void*)>(getter)(battle); };
+  char* attackers = side(addr::kFnBattleAttackers);
+  char* defenders = side(addr::kFnBattleDefenders);
+  Check(attackers != defenders, "two sides");
+  // Returns 1 attacker forced, 0 defender forced, -1 left to the game.
+  auto run = [&](char* attacker, char* defender, uint32_t campaign) {
+    Set(armies[0], 0x70, static_cast<void*>(attacker));
+    Set(armies[1], 0x70, static_cast<void*>(defender));
+    Set(attackers, addr::kAllianceArmies, static_cast<void*>(armies[0]));
+    Set(attackers, addr::kAllianceArmyCount, uint32_t{1});
+    Set(defenders, addr::kAllianceArmies, static_cast<void*>(armies[1]));
+    Set(defenders, addr::kAllianceArmyCount, uint32_t{1});
+    std::memset(resolver + addr::kAutoBattleForced, 0, 3);
+    GameFn<void (*)(void*, uint32_t)>(addr::kFnAutoBattleRun)(resolver, campaign);
+    if (!Get<uint8_t>(resolver, addr::kAutoBattleForced)) return -1;
+    return static_cast<int>(Get<uint8_t>(resolver, addr::kAutoBattleAttackerWins));
+  };
+  Check(run(human, ai, 1) == -1, "off at the start: the game decides");
+  Expect("always_win", "Always win is on.");
+  Check(run(human, ai, 1) == 1, "you attack: the attacker wins");
+  Check(run(ai, human, 1) == 0, "you defend: the defender wins");
+  Check(run(human, ai, 1) == 1, "and the next battle too");
+  Check(run(ai, ai, 1) == -1, "battles between other factions are left alone");
+  Check(run(human, human, 1) == -1, "player against player is left alone");
+  Check(run(human, ai, 0) == -1, "a fought battle you left early is left alone");
+  Set(armies[2], 0x70, static_cast<void*>(human));
+  Set(defenders, addr::kAllianceArmies + 0x80, static_cast<void*>(armies[2]));
+  Set(defenders, addr::kAllianceLateArmies, static_cast<void*>(armies[2]));
+  Set(defenders, addr::kAllianceLateArmyCount, uint32_t{1});
+  Check(run(ai, ai, 1) == 0, "your army arriving as reinforcement counts");
+  Set(defenders, addr::kAllianceLateArmyCount, uint32_t{0});
+
+  // The game's own check for the end of the battle: your side is broken, the enemy is not.
+  Check(run(human, ai, 1) == 1, "you attack");
+  static char sides[2][0x30];
+  static char units[2][0x168];
+  Set(units[0], 0x158, uint8_t{1});
+  for (int i = 0; i < 2; ++i) {
+    Set(sides[i], 8, static_cast<void*>(units[i]));
+    Set(sides[i], 0x14, uint32_t{1});
+    Set(sides[i], 0x28, static_cast<uint8_t>(i == 0));
+  }
+  Set(resolver, 0x10, static_cast<void*>(sides));
+  Set(resolver, 0x1C, uint32_t{2});
+  Check(GameFn<uint8_t (*)(void*)>(0x10076bd10ULL)(resolver) == 0, "a broken army of yours does not lose the battle");
+
+  Expect("always_win off", "Always win is off");
+  Check(run(human, ai, 1) == -1, "off: the game decides again");
+  Expect("always_win on", "Always win is on.");
+  Expect("always_win", "Always win is off");
+  Check(run(ai, human, 1) == -1, "the same command again turns it off");
+  Expect("always_win maybe", "usage: always_win");
+  *current = before;
 }
 
 int main(int argc, char** argv) {
@@ -1761,6 +1951,7 @@ int main(int argc, char** argv) {
   if (argc > 3 && std::strcmp(argv[3], "region-tags") == 0) return TestRegionTags();
   if (argc > 3 && std::strcmp(argv[3], "map-figures") == 0) return TestMapFigures();
   if (argc > 3 && std::strcmp(argv[3], "always-attack") == 0) return TestAlwaysAttack();
+  if (argc > 3 && std::strcmp(argv[3], "escape-menu") == 0) return TestEscapeMenu();
   if (argc > 3 && std::strcmp(argv[3], "many-factions") == 0) {
     mfmtw::qol::Config big;
     big.expanded_console = big.m2ex_mode = big.extended_compat = true;
@@ -1881,13 +2072,21 @@ int main(int argc, char** argv) {
   }
   Expect("refill_mp", "Refilled movement points for 1");
   Check(Get<float>(g_man, 0x12C) == 125.0f, "movement full");
-  Expect("unlimited_movement", "is on for your faction");
+  Expect("unlimited_movement", "Unlimited movement is on.");
   Expect("movement_status", "is on");
   auto spend = GameFn<void (*)(void*, uint8_t, float)>(addr::kFnCharacterDebitMp);
   spend(g_man, 0, 25.0f);
   Check(Get<float>(g_man, 0x12C) == 125.0f, "moving is free");
+  Expect("unlimited_movement", "is off");
+  Expect("movement_status", "is off");
+  spend(g_man, 0, 25.0f);
+  Check(Get<float>(g_man, 0x12C) == 100.0f, "moving costs again");
+  Expect("unlimited_movement on", "Unlimited movement is on.");
+  Expect("unlimited_movement on", "Unlimited movement is on.");
+  Expect("unlimited_movement off", "is off");
   Expect("unlimited_movement off", "is off");
   Expect("movement_status", "is off");
+  TestAlwaysWin();
   Expect("add_money 500", "Treasury updated: 1500");
   Expect("set_money england 70000", "Treasury updated: 70000");
   Expect("adjust_treasury england 0.5", "70000 -> 35000");
