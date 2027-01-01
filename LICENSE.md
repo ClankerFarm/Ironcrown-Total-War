@@ -1,61 +1,59 @@
 Copyright (c) 2026 ClankerFarm (https://github.com/ClankerFarm)
 
-# PolyForm Strict License 1.0.0
+# Ironcrown Personal Use License 1.0
 
-<https://polyformproject.org/licenses/strict/1.0.0>
+**In short:** use it for free, and edit it for yourself if you want. Do not earn anything from it, and do not upload or share it, edited or not, without ClankerFarm's explicit permission.
 
-## Acceptance
-
-In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
-
-## Copyright License
-
-The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose, other than distributing the software or making changes or new works based on the software.
-
-## Patent License
-
-The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
-
-## Noncommercial Purposes
-
-Any noncommercial purpose is a permitted purpose.
-
-## Personal Uses
-
-Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
-
-## Noncommercial Organizations
-
-Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
-
-## Fair Use
-
-You may have "fair use" rights for the software under the law. These terms do not limit them.
-
-## No Other Rights
-
-These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
-
-## Patent Defense
-
-If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
-
-## Violations
-
-The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
-
-## No Liability
-
-***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
+The full terms below are what counts.
 
 ## Definitions
 
-The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
+- **The software** is Ironcrown: the source code, apps, documentation and other files that ClankerFarm makes available under this license, in whole or in part.
+- **A changed version** is anything you make by editing the software or by building on its code or files.
+- **You** are the person or organization using the software.
 
-**You** refers to the individual or entity agreeing to these terms.
+## Acceptance
 
-**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization.  **Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
+You may only use, copy or change the software if you follow these terms. If you do not agree to them, you have no permission to do so.
 
-**Your licenses** are all the licenses granted to you for the software under these terms.
+## What you may do
 
-**Use** means anything you do with the software requiring one of your licenses.
+As long as you follow the rest of this license, you may, free of charge:
+
+1. Download, install and use the software for any purpose that does not earn money.
+2. Read and study the source code.
+3. Edit the software and build changed versions for your own personal use.
+4. Make the copies you need for the things above, including private backups.
+
+## No earning money
+
+You may not earn money or anything else of value from the software or a changed version in any way. This includes:
+
+- selling, renting or licensing it
+- charging for access to it, for installing it or for support
+- earning from ads, donations, subscriptions or sponsorships connected to it
+- including it in a paid product or service, or using it in a business
+
+## No uploading or sharing
+
+You may not upload, publish, share, send or otherwise distribute the software or a changed version to anyone else, whether or not it is free. This includes other repositories, mod sites, file hosts, torrents, chat servers and mod packs.
+
+You may link to the official page: https://github.com/ClankerFarm/Ironcrown-Total-War
+
+## Asking for permission
+
+ClankerFarm can allow something these terms forbid. The permission must be explicit, in writing and given before you do it. It covers only what it says. No answer means no.
+
+## Other rights
+
+- This license does not limit rights you have by law, such as fair use, or rights that GitHub's Terms of Service give GitHub users.
+- All rights not given here are reserved. You may not pass your permission on to others.
+- This license gives you no rights to Medieval II: Total War, to mods made by others, or to any name or trademark.
+
+## If you break these terms
+
+Your permission under this license ends if you break these terms. The first time, you get it back if you follow the terms again and undo what you can, such as taking down uploads, within 32 days of being told in writing.
+
+## No warranty
+
+***As far as the law allows, the software comes as is, without any warranty or condition, and ClankerFarm is not liable to you for any damages arising from these terms or from the software or its use, under any kind of legal claim.***
