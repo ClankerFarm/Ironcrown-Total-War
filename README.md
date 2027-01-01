@@ -98,4 +98,4 @@ Launcher settings, staged mods, logs, and diagnostics live in `~/Library/Applica
 
 ## License
 
-PolyForm Strict 1.0.0 (see [`LICENSE.md`](LICENSE.md)).
+Free to use, and you can edit it for your own personal use. You may not earn anything from it, and you may not upload or share it, edited or not, without explicit permission from ClankerFarm. Full terms: [`LICENSE.md`](LICENSE.md).
